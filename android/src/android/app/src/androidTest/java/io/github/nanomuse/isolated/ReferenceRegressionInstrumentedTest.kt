@@ -14,18 +14,18 @@ import ai.tama.router.AutoModelStore
 import ai.tama.router.ImageShortcutContext
 import ai.tama.router.ImageShortcutEligibility
 import ai.tama.tools.ImageGenerationTool
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -214,9 +214,11 @@ class ReferenceRegressionInstrumentedTest {
             }
             compose.setContent {
                 MinisTheme {
-                    CompositionLocalProvider(LocalMarkdownSessionId provides sid) {
-                        if (markdown.isNotEmpty()) StreamingMarkdownText(markdown, isStreaming = false)
-                        OffloadPermissionDialog()
+                    Box(Modifier.fillMaxSize()) {
+                        CompositionLocalProvider(LocalMarkdownSessionId provides sid) {
+                            if (markdown.isNotEmpty()) StreamingMarkdownText(markdown, isStreaming = false)
+                            OffloadPermissionDialog()
+                        }
                     }
                 }
             }
@@ -242,12 +244,20 @@ class ReferenceRegressionInstrumentedTest {
             val url = reply.text.substringAfter("](").substringBefore(')')
             assertArrayEquals(image, checkNotNull(resolveMdMediaFile(context, url, sid)).readBytes())
             compose.runOnIdle { markdown = reply.text }
+            val window = InstrumentationRegistry.getInstrumentation().uiAutomation
+            val evidence = ReferenceEmulatorEvidence(context)
             compose.waitUntil(15_000) {
-                val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
-                try { ReferenceEmulatorEvidence.visibleColor(bitmap, ReferenceEmulatorEvidence.blueShirt) }
-                finally { bitmap.recycle() }
+                // The permission dialog and Markdown have different windows. Capture the
+                // device after the transition instead of cropping a transient Compose root.
+                val bitmap = window.takeScreenshot() ?: return@waitUntil false
+                if (ReferenceEmulatorEvidence.visibleColor(bitmap, ReferenceEmulatorEvidence.blueShirt)) {
+                    evidence.capture("generation-result", bitmap)
+                    true
+                } else {
+                    bitmap.recycle()
+                    false
+                }
             }
-            ReferenceEmulatorEvidence(context).screen(compose, "generation-result")
             assertFalse(ModelCostGuard.permits())
         } finally {
             permission.clearSessionGrants(sid)
