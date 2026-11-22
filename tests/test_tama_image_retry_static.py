@@ -50,6 +50,15 @@ class ImageRetryIntegration(unittest.TestCase):
         self.assertIn("all.takeWhile { it.referenceEdit == null }", text)
         self.assertIn("next.referenceEdit?.let { edit ->", text)
 
+    def test_stored_reference_cannot_be_loaded_into_the_chat_composer(self):
+        text = VM.read_text()
+        editor = text.split("fun editMessage(messageId: String)", 1)[1]
+        self.assertLess(editor.index("msg.isLocalReferenceEdit) return null"),
+                        editor.index("var text = msg.content"))
+        screen = VM.with_name("ChatScreen.kt").read_text()
+        self.assertIn("onRetry = if (isStreaming || item.message.isLocalReferenceEdit) null", screen)
+        self.assertIn("onEdit = if (isStreaming || item.message.isQueued || item.message.isLocalReferenceEdit) null", screen)
+
     def test_legacy_agnes_bindings_are_rejected_before_chat_client_creation(self):
         text = VM.read_text()
         restore = text.split('private fun restoreFromBinding(', 1)[1].split('private fun resolveProviderFromGroup', 1)[0]

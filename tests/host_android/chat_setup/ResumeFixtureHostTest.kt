@@ -17,7 +17,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import testfixtures.resume.ChatMessage
 import testfixtures.resume.LLMMessage
+import testfixtures.resume.QueuedPrompt
 import testfixtures.resume.ResumeFixture
 import testfixtures.resume.ResumeRepository
 
@@ -25,6 +27,59 @@ import testfixtures.resume.ResumeRepository
 class ResumeFixtureHostTest {
     private fun id() = UUID.randomUUID().toString()
     private fun parallel() { BuildConfig.APPLICATION_ID = "ai.tama.assistant.tamav2test" }
+
+    @Test fun aStoppedLocalEditCannotLaunchChatOnResumeEvenWithAnotherPromptQueued() = runBlocking {
+        parallel()
+        val repo = ResumeRepository()
+        val fixture = ResumeFixture(this, repo, id())
+        fixture._messages.value = listOf(
+            ChatMessage("user", isLocalReferenceEdit = true),
+            ChatMessage("user", isQueued = true),
+        )
+        fixture.resume()
+        assertEquals(null, fixture.streamJob)
+        assertTrue(repo.cleared.isEmpty())
+        assertTrue(repo.appended.isEmpty())
+        assertFalse(fixture.streamStarted.isCompleted)
+    }
+
+    @Test fun chatBatchEndsBeforeTheEditorAndOnlyTheFinishedOwnerCanHandItOff() = runBlocking {
+        parallel()
+        val fixture = ResumeFixture(CoroutineScope(coroutineContext + Dispatchers.Unconfined), ResumeRepository(), id())
+        val first = QueuedPrompt("chat before edit")
+        val edit = QueuedPrompt("edit with its own original", referenceEdit = "editor")
+        val last = QueuedPrompt("chat after edit")
+        fixture._promptQueue.value = listOf(first, edit, last)
+        fixture._isStreaming.value = true
+        val owner = Job().apply { complete() }
+        fixture.streamJob = owner
+        assertEquals(listOf(first), fixture.takeChatBatch())
+        assertTrue(fixture.takeChatBatch().isEmpty())
+        assertEquals(listOf(edit, last), fixture._promptQueue.value)
+
+        fixture.finishStream(Job().apply { complete() }) // an earlier stream lost ownership
+        assertTrue(fixture._isStreaming.value)
+        assertTrue(fixture.handedOff.isEmpty())
+        fixture.finishStream(owner)
+        assertEquals(listOf(edit), fixture.handedOff)
+        assertFalse(fixture._isStreaming.value)
+        fixture.finishStream(owner) // Stop or repeat completion has already published idle
+        assertEquals(listOf(edit), fixture.handedOff)
+    }
+
+    @Test fun cancellationDoesNotStartAnEditorFromTheCompletionCallback() = runBlocking {
+        parallel()
+        val fixture = ResumeFixture(CoroutineScope(coroutineContext + Dispatchers.Unconfined), ResumeRepository(), id())
+        val edit = QueuedPrompt("queued reference", referenceEdit = "editor")
+        fixture._promptQueue.value = listOf(edit)
+        fixture._isStreaming.value = true
+        val owner = Job().apply { cancel() }
+        fixture.streamJob = owner
+        fixture.finishStream(owner)
+        assertFalse(fixture._isStreaming.value)
+        assertTrue(fixture.handedOff.isEmpty())
+        assertEquals(listOf(edit), fixture._promptQueue.value)
+    }
 
     @Test fun cleanupBeforeDispatchDoesNotWriteOrAddAReminder() = runBlocking {
         parallel()

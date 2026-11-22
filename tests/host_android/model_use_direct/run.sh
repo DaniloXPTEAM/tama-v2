@@ -24,7 +24,7 @@ CP="$JUNIT_JAR:$HAMCREST_JAR:$OKIO_JAR:$OKHTTP_JAR:$MOCKWEB_JAR:$JSON_JAR:$COROU
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 # The following fixture extracts real row serializers but replaces persistence and UI blocks.
-python3 "$ROOT/tests/host_android/chat_setup/prepare_serialization.py" "$OUT/serialization"
+python3 "$ROOT/tests/host_android/chat_setup/prepare_serialization.py" "$OUT/serialization" --with-model-history
 python3 "$HERE/prepare_response.py" "$OUT/response"
 kotlinc -nowarn -cp "$CP" -include-runtime -d "$OUT/model-use-host.jar" \
     "$HERE"/stubs/*.kt "$HERE/ModelUseHandlerHostTest.kt" "$HERE/StreamReceiptHostTest.kt" "$OUT/response/"*.kt \

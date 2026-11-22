@@ -14,14 +14,17 @@ Anthropic and Gemini parsers. Their finish reasons and tool IDs feed the real
 strict `HeadlessTurn` and the extracted saved-row serializers. They cover the
 Laguna typed tool call and continuation, text pretending to be a tool call,
 text-only cost refusal before a pixel request, byte-preserving native vision
-versus text projection, row reconstruction, and injected exception/cancellation
-of the extracted collection path. The agent loop assembles nothing in these
-fixtures; tool results, UI and writes are substituted. In the normal identity,
-Gemini's legacy `end_turn` when the reason is missing remains a control.
+versus text projection, and injected exception/cancellation of the extracted
+collection path. The saved-row decoder keeps a marked edit's photo in the UI
+without including it in a later vision request; an unmarked attachment with the
+same caption still reaches native vision. The agent loop assembles nothing in
+these fixtures; tool results, UI and writes are substituted. In the normal
+identity, the marker does not change history and Gemini's legacy `end_turn`
+when the reason is missing remains a control.
 
-The latest run reported **115 passes in Test and 81 in normal**, with 1 and 12
-assumption failures respectively, and no JUnit failures. The `run` counts include
-`Assume` cases in JUnit; those cases are not passes.
+The latest run reported **117 passes in Test and 82 in normal**, with 1 and 12
+assumption skips respectively, and no JUnit failures. The total `run` counts are
+118 and 94; they include skipped cases.
 
 **This is not an Android build or end-to-end test.** Android Context, preferences,
 `BuildConfig`, the provider repository, `ProviderFactory`, offload socket, PRoot,

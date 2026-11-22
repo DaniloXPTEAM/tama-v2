@@ -5,11 +5,13 @@ copied from production. UI models, route metadata, URIs and database writes are
 fakes; this does not run the whole agent loop, Room, or the Android UI.
 """
 
-import sys
+import argparse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-VM = ROOT / "android/src/android/app/src/main/java/com/openminis/app/ui/chat/ChatViewModel.kt"
+MAIN = ROOT / "android/src/android/app/src/main/java"
+VM = MAIN / "com/openminis/app/ui/chat/ChatViewModel.kt"
+REFERENCE_ATTACHMENT = MAIN / "ai/tama/media/ReferenceEditAttachment.kt"
 
 
 def section(source: str, start: str, end: str) -> str:
@@ -18,7 +20,7 @@ def section(source: str, start: str, end: str) -> str:
     return start + source.split(start, 1)[1].split(end, 1)[0]
 
 
-def prepare(output: Path) -> None:
+def prepare(output: Path, with_model_history: bool = False) -> None:
     source = VM.read_text(encoding="utf-8")
     rewind = section(
         source,
@@ -53,15 +55,37 @@ def prepare(output: Path) -> None:
         VM.with_name("ChatModels.kt").read_text(encoding="utf-8"),
         "enum class ToolBlockStatus", "/** Slash command descriptor",
     )
+    # The marker is part of the saved-row contract. Copy its actual declaration
+    # and predicate, not the Android ContentResolver/MediaStore code.
+    attachment = REFERENCE_ATTACHMENT.read_text(encoding="utf-8")
+    marker = section(attachment, "    const val LOCAL_EDIT_FIELD", "    data class Saved(")
+    local_edit = section(attachment, "    fun isLocalEdit(", "\n}\n")
+    history_import = ""
+    history_code = ""
+    if with_model_history:
+        history_import = "import com.openminis.app.data.model.LLMMessage\n"
+        pasted = VM.with_name("PastedTextBuffer.kt").read_text(encoding="utf-8")
+        history_code = (
+            section(pasted, "object PastedMedia {", "\n/**\n * [T-android-paste-oversize]")
+            + """
+    private object AppLogger { fun warning(tag: String, message: String) = Unit }
+    private fun visionPlaceholderFor(linuxPath: String?): String? = null
+    fun modelHistory(row: MessageEntity): LLMMessage = row.toLLMMessage()
+"""
+            + section(source, "    private fun MessageEntity.toLLMMessage():", "    /**\n     * Extract a string value")
+        )
     output.mkdir(parents=True, exist_ok=True)
     (output / "SerializationFixture.kt").write_text(
         """package testfixtures.serialization
 import com.openminis.app.data.db.MessageEntity
 import com.openminis.app.data.model.AgentContentPart
-import org.json.JSONObject
+""" + history_import + """import org.json.JSONObject
 import java.io.File
 
 """ + statuses + """
+private object ReferenceEditAttachment {
+""" + marker + local_edit + """
+}
 internal data class AssistantBlock(
     val id: String, val kind: String, val content: String = "", val toolName: String = "",
     val toolTitle: String? = null, val browserURL: String? = null, val imageFilePath: String? = null,
@@ -76,6 +100,7 @@ internal data class ChatMessage(
     val id: String, val role: String, val content: String, val imageUris: List<Uri>,
     val attachmentNames: List<String>, val attachmentUris: List<Uri>,
     val toolBlocks: List<AssistantBlock>, val sourceDbIds: List<String>, val error: String?,
+    val isLocalReferenceEdit: Boolean = false,
 )
 internal class FakeRepository {
     val rows = mutableListOf<MessageEntity>()
@@ -114,6 +139,7 @@ internal class SerializationFixture(private val mediaBaseDir: File? = null) {
         + result
         + escape
         + reopen
+        + history_code
         + "}\n",
         encoding="utf-8",
     )
@@ -121,6 +147,7 @@ internal class SerializationFixture(private val mediaBaseDir: File? = null) {
         """package ai.tama.router
 internal object ModelRouteHistory {
     fun validFingerprint(value: String?) = value != null && Regex("[0-9a-f]{64}").matches(value)
+    fun fingerprintFromPartsJson(partsJson: String): String? = null
 }
 """,
         encoding="utf-8",
@@ -128,4 +155,8 @@ internal object ModelRouteHistory {
 
 
 if __name__ == "__main__":
-    prepare(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--with-model-history", action="store_true")
+    args = parser.parse_args()
+    prepare(args.output, args.with_model_history)

@@ -3,7 +3,7 @@
 `run.sh` compiles the process-local reservation, promotion-witness,
 setup-launch, `HeadlessTurn`, `HubTasks`, context-budget/maintenance helpers,
 `MessageEntity`, `AgentContentPart` and the persistent Hub journal on the JVM.
-The latest run passed **123 JUnit tests**. There are no model or network calls.
+The latest run passed **126 JUnit tests**. There are no model or network calls.
 
 The scripts extract actual method bodies or selected statements into fixtures:
 
@@ -11,9 +11,10 @@ The scripts extract actual method bodies or selected statements into fixtures:
   and account collaborators. Five tests include a deliberately non-cooperative
   insert: cancellation prevents subsequent steps, not the insert already begun.
 - `prepare_resume.py` copies preparation, ownership and `finally` wiring while
-  replacing the stream with a signal. Seven tests cover cleanup before dispatch,
-  two fake writes, ownership and the legacy path. A write already in flight can
-  still persist.
+  replacing the stream with a signal. The suite also copies the queue boundary
+  and stream-completion checks: a chat batch stops before the reference edit,
+  only the finished owner hands it off, and a stopped edit cannot resume as
+  chat. A write already in flight can still persist.
 - `prepare_send.py` copies the user-row persistence section with blocking fakes.
   Seven tests cover checkpoints, paste consumption, and a remote receipt's row
   identity. One fake write deliberately completes after Stop.

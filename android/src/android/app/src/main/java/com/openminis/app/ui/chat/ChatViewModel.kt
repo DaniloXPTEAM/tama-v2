@@ -1206,9 +1206,25 @@ class ChatViewModel(
         scope = scope,
         enabled = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test",
         onOwner = { streamJob = it },
-        onFinished = ::nmIdleWhenOwnerEnds,
+        onFinished = ::nmFinishChatStream,
         block = block,
     )
+
+    // nanoMuse: in Test, retire the old stream and hand an edit the slot on Main.
+    // Publishing idle on IO first would let a new composer send overtake the queue.
+    private fun nmFinishChatStream(owner: Job) {
+        viewModelScope.launch {
+            if (streamJob !== owner) return@launch
+            val handOff = _isStreaming.value && !owner.isCancelled && _promptQueue.value.firstOrNull()?.referenceEdit != null
+            _isStreaming.value = false
+            if (handOff) nmContinueShortcutQueue()
+        }
+    }
+
+    private fun nmFinishNormalStream(owner: Job?) {
+        if (com.openminis.app.BuildConfig.APPLICATION_ID != "ai.tama.assistant.tamav2test" && streamJob === owner)
+            _isStreaming.value = false
+    }
 
     // Identifies the direct-image lifecycle for Stop/queue handling; it never owns another turn.
     @Volatile
@@ -6378,12 +6394,7 @@ class ChatViewModel(
             // already taken over would otherwise hide the Stop button while
             // the new turn is still streaming. See `var streamJob` KDoc and
             // XIN 2026-06-12 log (20:22:26 / 20:23:25).
-            if (streamJob === coroutineContext[Job]) {
-                AppLogger.info(TAG_STREAM, "$label _isStreaming=false (about to set)")
-                _isStreaming.value = false
-            } else {
-                AppLogger.info(TAG_STREAM, "$label _isStreaming SKIPPED (stale job; current=${streamJob?.hashCode()} this=${coroutineContext[Job]?.hashCode()})")
-            }
+            nmFinishNormalStream(coroutineContext[Job]) // nanoMuse: Test retires on Main after the slot is released.
             AppLogger.info(TAG_STREAM, "$label streamJob EXIT")
         }
         return true
@@ -6402,7 +6413,8 @@ class ChatViewModel(
     fun editMessage(messageId: String): String? {
         if (_isStreaming.value) return null
         val msg = _messages.value.firstOrNull { it.id == messageId } ?: return null
-        if (msg.role != "user") return null
+        // nanoMuse: editing the stored caption via chat would reattach the private original to inference.
+        if (msg.role != "user" || msg.isLocalReferenceEdit) return null
         var text = msg.content
         val startIdx = text.indexOf("<user-attached-files>")
         if (startIdx >= 0) {
@@ -6902,17 +6914,7 @@ class ChatViewModel(
     ) {
         while (_promptQueue.value.isNotEmpty()) {
             val queued = nmTakeQueuedBatch() // nanoMuse: preserve standalone reference-edit boundaries.
-            if (queued.isEmpty()) {
-                // Release the old turn's tracker/slot before the next local turn can own Stop.
-                val owner = requireNotNull(kotlin.coroutines.coroutineContext[Job])
-                val sid = activeSessionId
-                owner.invokeOnCompletion { cause ->
-                    if (cause == null) viewModelScope.launch {
-                        if (streamJob === owner && activeSessionId == sid) nmContinueShortcutQueue()
-                    }
-                }
-                return
-            }
+            if (queued.isEmpty()) return // nanoMuse: nmFinishChatStream takes the edit after releasing the slot.
             Log.i(TAG, "📨[DRAIN] Draining ${queued.size} queued prompt(s): " +
                 queued.joinToString(", ") { "${it.id}=${it.text.length}ch" })
 
@@ -7253,8 +7255,20 @@ class ChatViewModel(
         text: String, petGeneration: Long, image: Shortcut, attachments: List<InputAttachment> = emptyList(),
         fromQueue: Boolean = false,
     ) {
+        // nanoMuse: restore an unsent edit as a pair, never mix the old photo and a new draft.
+        fun restoreUnsentDraft() {
+            if (fromQueue || _inputText.value.isNotEmpty()) return
+            if (image is Shortcut.ReferenceEdit) {
+                if (_attachments.value.isNotEmpty()) return
+                _attachments.value = attachments
+            }
+            _inputText.value = text
+        }
         // nanoMuse: reuse image Stop/tracker/serialization, without changing generation.
-        if (image is Shortcut.ReferenceEdit && !fromQueue) clearAttachments()
+        if (image is Shortcut.ReferenceEdit) {
+            _nmImageDiagnostic.value = null
+            if (!fromQueue) clearAttachments()
+        }
         _error.value = null
         _canResume.value = false
         _nmContinueAsk.value = null
@@ -7276,8 +7290,7 @@ class ChatViewModel(
                     nmImageShortcutPlaceholderId = null
                 }
                 if (streamJob === owner) {
-                    if (!fromQueue && _inputText.value.isEmpty()) _inputText.value = text
-                    if (!fromQueue && image is Shortcut.ReferenceEdit && _attachments.value.isEmpty()) _attachments.value = attachments
+                    restoreUnsentDraft()
                     _isStreaming.value = false
                 }
             } },
@@ -7374,17 +7387,14 @@ class ChatViewModel(
                     try { finishTrackedReply(sid, turnId) } finally { SessionConcurrencyManager.releaseSlot(slot) }
                 }
             } catch (e: CancellationException) {
-                if (!fromQueue && !userRowSaved && nmMayFinishSetup(ownJob) && _inputText.value.isEmpty()) _inputText.value = text // nanoMuse: never overwrite a newer setup.
                 throw e
             } catch (e: Exception) {
                 // No provider detail or image prompt is written to the log.
                 AppLogger.warning(TAG, "Image shortcut failed before it could be completed")
-                if (!fromQueue && !userRowSaved && nmMayFinishSetup(ownJob) && _inputText.value.isEmpty()) _inputText.value = text // nanoMuse
                 if (streamJob === ownJob) _error.value = context.getString(R.string.nm_image_request_failed)
             } finally {
                 if (!finished) _messages.value = _messages.value.filterNot { it.id == placeholderId }
-                if (!fromQueue && image is Shortcut.ReferenceEdit && !userRowSaved && nmMayFinishSetup(ownJob) && _attachments.value.isEmpty())
-                    _attachments.value = attachments // nanoMuse: don't consume an unsent reference.
+                if (!userRowSaved && nmMayFinishSetup(ownJob)) restoreUnsentDraft()
                 if (nmImageShortcutJob === ownJob) {
                     nmImageShortcutJob = null
                     nmImageShortcutPlaceholderId = null
@@ -8380,12 +8390,7 @@ class ChatViewModel(
                 }
                 // [T-android-stale-streamjob-clears-isstreaming] guard — see
                 // `var streamJob` KDoc; identical pattern as runRerunStreamTail.
-                if (streamJob === coroutineContext[Job]) {
-                    AppLogger.info(TAG_STREAM, "send _isStreaming=false (about to set)")
-                    _isStreaming.value = false
-                } else {
-                    AppLogger.info(TAG_STREAM, "send _isStreaming SKIPPED (stale job)")
-                }
+                nmFinishNormalStream(coroutineContext[Job]) // nanoMuse: Test retires on Main after the slot is released.
                 AppLogger.info(TAG_STREAM, "send streamJob EXIT")
             }
             streamLaunched = true // nanoMuse: a launch failure still resets this setup.
@@ -8835,12 +8840,7 @@ class ChatViewModel(
                     Log.d(TAG, "Cancelled while waiting for concurrency slot")
                 }
                 // [T-android-stale-streamjob-clears-isstreaming] guard.
-                if (streamJob === coroutineContext[Job]) {
-                    AppLogger.info(TAG_STREAM, "retryLast _isStreaming=false (about to set)")
-                    _isStreaming.value = false
-                } else {
-                    AppLogger.info(TAG_STREAM, "retryLast _isStreaming SKIPPED (stale job)")
-                }
+                nmFinishNormalStream(coroutineContext[Job]) // nanoMuse: Test retires on Main after the slot is released.
                 AppLogger.info(TAG_STREAM, "retryLast streamJob EXIT")
             }
             streamLaunched = true // nanoMuse: a launch failure still resets this setup.
@@ -15155,6 +15155,11 @@ class ChatViewModel(
             }
             val initialProvider = currentProvider
             if (initialProvider == null) {
+                if (parallelQueue && _promptQueue.value.any { it.referenceEdit != null }) {
+                    // nanoMuse: an earlier chat item must wait, not discard or be overtaken by the edit.
+                    _error.value = context.getString(R.string.nm_chat_no_model)
+                    return@launch
+                }
                 AppLogger.warning(TAG, "resumeQueueAfterCancel: no provider, dropping queue")
                 _promptQueue.value = emptyList()
                 _messages.value = _messages.value.filterNot { it.isQueued }
@@ -15258,12 +15263,7 @@ class ChatViewModel(
                     AppLogger.info(TAG_STREAM, "resumeQueueAfterCancel streamJob CANCELLED waiting for slot")
                 }
                 // [T-android-stale-streamjob-clears-isstreaming] guard.
-                if (streamJob === coroutineContext[Job]) {
-                    AppLogger.info(TAG_STREAM, "resumeQueueAfterCancel _isStreaming=false (about to set)")
-                    _isStreaming.value = false
-                } else {
-                    AppLogger.info(TAG_STREAM, "resumeQueueAfterCancel _isStreaming SKIPPED (stale job)")
-                }
+                nmFinishNormalStream(coroutineContext[Job]) // nanoMuse: Test retires on Main after the slot is released.
                 AppLogger.info(TAG_STREAM, "resumeQueueAfterCancel streamJob EXIT")
             }
             streamLaunched = true // nanoMuse: a launch failure still resets this setup.
@@ -15594,12 +15594,7 @@ class ChatViewModel(
                     Log.d(TAG, "Cancelled while waiting for concurrency slot (resume)")
                 }
                 // [T-android-stale-streamjob-clears-isstreaming] guard.
-                if (streamJob === coroutineContext[Job]) {
-                    AppLogger.info(TAG_STREAM, "resume _isStreaming=false (about to set)")
-                    _isStreaming.value = false
-                } else {
-                    AppLogger.info(TAG_STREAM, "resume _isStreaming SKIPPED (stale job)")
-                }
+                nmFinishNormalStream(coroutineContext[Job]) // nanoMuse: Test retires on Main after the slot is released.
                 AppLogger.info(TAG_STREAM, "resume streamJob EXIT")
             }
             streamLaunched = true // nanoMuse: a launch failure still resets this setup.

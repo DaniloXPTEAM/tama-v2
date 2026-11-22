@@ -2,15 +2,17 @@
 
 This JVM simulation compiles the repository's real `MediaOffloadHandler`, image
 and video attempt trackers, image dispatch and gate, permission manager, account
-and cost witnesses, and the media-service interfaces. The image and video
-services used in the tests are in-memory fakes: **there is no network or paid
-provider**. The two simulated package identities run the image and video handler
-test classes, including the late-worker/PID-reuse cases. Tests with `Assume` do
-not count as passed in that identity. The latest run reported 65 Test passes
-and 26 normal passes, with 1 and 40 assumption failures respectively and no
-JUnit failures. The Manual Agnes fixture reads an actual temporary session
-file, requires fresh permission and tests cost revocation at the simulated
-transport; the real editing service is not called.
+and cost witnesses, and the media-service interfaces. The tests use in-memory
+media services or a loopback Agnes transport; **no real account or provider**
+is contacted. The two simulated package identities run the image and video
+handlers, diagnostics and session-binding checks. The latest run reported
+85 Test passes and 33 normal passes, with 1 and 53 assumption skips respectively
+and no JUnit failures (86 cases in each identity, including skips).
+
+The reference editor tests use distinct synthetic PNGs, verify the original
+bytes and fresh permission, and exercise Stop before the transport boundary
+and during output encoding. The new PNG is removed if Stop wins during that
+write. The image service does not perform a real edit.
 
 The existing test classes use Mockito to create an Android `Context`. Because
 Mockito and the Android runtime are not part of this harness, `prepare_tests.py`

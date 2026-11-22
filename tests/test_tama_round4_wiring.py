@@ -20,7 +20,10 @@ class Round4WiringTest(unittest.TestCase):
         self.assertIn('repo.tamaRecordPaymentRefusal(ep.instanceId, ep.model, snapshot.version)', image_gen)
         self.assertIn('return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)', image_gen)
         handler = (MAIN / 'io/github/nanomuse/media/MediaOffloadHandler.kt').read_text()
-        self.assertIn('save(sessionId, name) { out -> check(picture.writeTo(out)) }', handler)
+        save_image = handler.split('val name = fileName(requestedName, "png")', 1)[1]
+        save_image = save_image.split('val model =', 1)[0]
+        self.assertRegex(save_image, r'save\(sessionId, name\) \{ out ->\s*check\(picture.writeTo\(out\)\)')
+        self.assertIn('if (origin == ImageOrigin.CHAT_REFERENCE) attempt?.requireActive()', save_image)
         self.assertIn('picture.aspectRatio?.let { ratio -> result.put("aspect_ratio", ratio) }', handler)
         studio = (MAIN / 'io/github/nanomuse/avatar/AvatarStudio.kt').read_text()
         self.assertIn('ImageGen.generate(context, ep, prompt, allowFormatRetry', studio)

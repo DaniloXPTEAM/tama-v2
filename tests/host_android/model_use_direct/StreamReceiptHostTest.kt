@@ -13,6 +13,7 @@ import com.openminis.app.provider.gemini.GeminiProvider
 import com.openminis.app.provider.openai.OpenAIProvider
 import io.github.nanomuse.hub.HeadlessTurn
 import java.io.IOException
+import java.nio.file.Files
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
@@ -228,6 +229,58 @@ class StreamReceiptHostTest {
             assertSame(photo, history.first().contentParts.last())
         }
         assertEquals(2, server.requestCount)
+    }
+
+    @Test fun referenceEditOriginalReopensButDoesNotReachLaterVisionChat() = runBlocking {
+        val directory = Files.createTempDirectory("reference-history").toFile()
+        try {
+            val photo = Base64.getDecoder().decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==",
+            )
+            val original = directory.resolve("original.png").apply { writeBytes(photo) }
+            val caption = "Mantenha a mesma modelo, só mude a roupa dela"
+            val serializer = SerializationFixture(directory)
+            // The same caption without the marker is an ordinary saved attachment, not an edit.
+            for (marked in listOf(true, false)) {
+                val textPart = JSONObject().put("type", "text").put("value", caption)
+                if (marked) textPart.put("tamaLocalReferenceEdit", true)
+                val mediaPart = JSONObject().put("type", "mediaRef").put("value", JSONObject()
+                    .put("relativePath", original.name).put("originalFileName", "reference.png").put("mimeType", "image/png"))
+                val saved = row("original", "user", JSONArray().put(mediaPart).put(textPart).toString())
+                val reopened = serializer.reopen(listOf(saved)).single()
+                assertEquals(parallel && marked, reopened.isLocalReferenceEdit)
+                assertEquals(caption, reopened.content)
+                assertEquals(listOf("reference.png"), reopened.attachmentNames)
+                assertEquals(original.toURI().toString(), reopened.imageUris.single().value)
+                assertArrayEquals(photo, original.readBytes())
+
+                val history = serializer.modelHistory(saved)
+                assertEquals(caption, history.content)
+                val body = listOf(textEvent(Wire.CHAT), completeEvent(Wire.CHAT)).joinToString("") { "data: $it\n\n" }
+                server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(body))
+                val vision = LLMModel.gpt4oMini.copy(inputModalities = listOf("text", "image"))
+                val client = OpenAIProvider("fixture", vision, server.url("/v1").toString().trimEnd('/'))
+                val chunks = withTimeout(5000) { client.streamMessage(listOf(history, messages.single()), null, 32).toList() }
+                assertEquals("stop", finish(chunks))
+                val req = checkNotNull(server.takeRequest(1, TimeUnit.SECONDS))
+                assertEquals("/v1/chat/completions", req.path)
+                val wire = JSONObject(req.body.readUtf8()).getJSONArray("messages").getJSONObject(0)
+                if (parallel && marked) {
+                    assertTrue(history.imageParts.isEmpty())
+                    assertEquals(listOf(AgentContentPart.Text(caption)), history.contentParts)
+                    assertEquals(caption, wire.getString("content"))
+                    assertFalse(wire.toString().contains("image_url"))
+                    assertFalse(wire.toString().contains(original.name))
+                } else {
+                    val attachment = wire.getJSONArray("content").getJSONObject(0)
+                    val data = attachment.getJSONObject("image_url").getString("url")
+                    assertArrayEquals(photo, Base64.getDecoder().decode(data.substringAfter(',')))
+                }
+            }
+            assertEquals(2, server.requestCount)
+        } finally {
+            directory.deleteRecursively()
+        }
     }
 
     @Test fun transcriptDoesNotSwallowAnUpstreamExceptionOrCancellation() = runBlocking {

@@ -101,20 +101,32 @@ de outros modelos da conta. Não é o arquivo original utilizado num teste.
   envio de pixels. Sem rota apta dentro das proteções de custo, o Test informa
   o motivo da recusa. O Grupo de visão Manual continua separado.
 - **Voltar ao chat:** a referência local continua no balão e não volta como
-  pixels no histórico do modelo. Um Stop antes do envio não pode virar
-  retomada por chat, e a edição não é repetida ao reabrir. Um pedido já
-  submetido pode ter custo, mesmo se a pessoa parar ou não receber a imagem.
+  pixels no histórico do modelo. Para refazer, faça um novo pedido com o
+  original anexado; as ações de editar e repetir do balão não convertem o
+  pedido anterior em chat. Um Stop antes do envio não pode virar retomada
+  por chat, e a edição não é repetida ao reabrir. Um pedido já submetido pode
+  ter custo, mesmo se a pessoa parar ou não receber a imagem.
+- **Fila e rascunho:** uma edição é um item separado, nunca parte de um lote
+  de chat. Quando o turno anterior termina, a edição seguinte só assume depois
+  da liberação do slot. Ao parar antes de salvar o turno, texto e anexo podem
+  voltar juntos ao compositor vazio, sem misturar a foto com um novo rascunho.
 
 ### Verificação isolada e aceite no aparelho
 
 A regressão inclui a legenda exata da captura, originais sintéticos com saída
 PNG diferente, consentimento por operação, controles de custo e de revisão, o
-corpo de referência no POST loopback, recusa sem novo envio e resolução do
-arquivo para renderização. O teste `ReferenceEditJourneyInstrumentedTest`
-conduz o envio no `ChatViewModel`, o diálogo real, a gravação Room, a exibição
-pelo renderizador Markdown/Coil, Stop e reabertura em emulador isolado. Ele
-usa um retorno sintético do editor, não a conta real. Compilar o teste não
-comprova que a imagem foi exibida em um aparelho.
+corpo de referência no POST loopback, recusa sem novo envio, Stop antes da
+fronteira e durante a gravação do PNG, e resolução do arquivo para renderização.
+O teste de histórico com transporte loopback usa o decodificador dos registros
+salvos: o original reabre no balão, mas não aparece no `image_url` de uma
+requisição posterior para um modelo de visão. Um anexo comum continua a passar
+como controle positivo.
+
+O teste `ReferenceEditJourneyInstrumentedTest` conduz o envio no `ChatViewModel`,
+o diálogo real, a gravação Room, a exibição pelo renderizador Markdown/Coil, a
+fila com outro rascunho, Stop e reabertura em emulador isolado. Ele usa um retorno
+sintético do editor, não a conta real. Compilar o teste não comprova que a imagem
+foi exibida em um aparelho.
 
 Para o aceite no Poco, somente após autorização e confirmação do pacote:
 

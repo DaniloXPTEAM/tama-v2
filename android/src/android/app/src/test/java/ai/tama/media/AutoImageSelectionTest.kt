@@ -506,7 +506,9 @@ class AutoImageSelectionTest {
 
     @Test fun `parallel selection does not survive consent capability or account ABA`() {
         assumeTrue(BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test")
-        val (context, identity) = fixture()
+        val f = fixture()
+        val context = f.context
+        val identity = f.identity
         val first = requireNotNull(AutoImageSelection.choose(context))
         assertNotNull(AutoImageSelection.endpointIfStillAllowed(context, first))
         AutoModelStore.setImageApproved(context, identity, false)
@@ -528,7 +530,9 @@ class AutoImageSelectionTest {
 
     @Test fun `normal selection keeps its previous revalidation behavior`() {
         assumeTrue(BuildConfig.APPLICATION_ID != "ai.tama.assistant.tamav2test")
-        val (context, identity) = fixture()
+        val f = fixture()
+        val context = f.context
+        val identity = f.identity
         val selection = requireNotNull(AutoImageSelection.choose(context))
         AutoModelStore.setImageApproved(context, identity, false)
         AutoModelStore.setImageApproved(context, identity, true)

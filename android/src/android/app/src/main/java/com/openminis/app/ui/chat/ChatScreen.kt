@@ -4135,7 +4135,8 @@ fun ChatScreen(
                                 // option reappears. Gating execution alone
                                 // wasn't enough — users still saw a tappable
                                 // Retry that silently no-op'd.
-                                onRetry = if (isStreaming) null else ({
+                                // nanoMuse: reference edits require a fresh person send and one-time consent.
+                                onRetry = if (isStreaming || item.message.isLocalReferenceEdit) null else ({
                                     coroutineScope.launch {
                                         tracedScrollToItem("RETRY-FROM-MSG", 0, 0)
                                     }
@@ -4155,7 +4156,8 @@ fun ChatScreen(
                                 // from this turn (inclusive) before persisting
                                 // the edited content. Gated on isStreaming the
                                 // same way Retry is.
-                                onEdit = if (isStreaming || item.message.isQueued) null else ({
+                                // nanoMuse: do not turn a private edit reference into a chat attachment.
+                                onEdit = if (isStreaming || item.message.isQueued || item.message.isLocalReferenceEdit) null else ({
                                     val prefill = viewModel.editMessage(item.message.id)
                                     if (prefill != null) {
                                         viewModel.setInputText(prefill)

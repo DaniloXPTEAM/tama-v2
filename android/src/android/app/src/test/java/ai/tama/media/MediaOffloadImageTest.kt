@@ -661,6 +661,7 @@ class MediaOffloadImageTest {
         var approvalCount = 0
         var failure: Exception? = null
         var beforeSend: () -> Unit = {}
+        var duringSave: () -> Unit = {}
         var allowEdit = true
         var decode = true
         var api: AgnesImageApi? = null
@@ -682,7 +683,7 @@ class MediaOffloadImageTest {
                 val output = api?.request(endpoint.apiKey, endpoint.model, prompt, size, references, boundary)
                     ?: run { boundary(); bytes }
                 failure?.let { throw it }
-                return picture { it.write(output); true }
+                return picture { it.write(output); duringSave(); true }
             }
         }
         val gate = testGate { supplied, prompt, _, owner, fresh ->
@@ -863,6 +864,29 @@ class MediaOffloadImageTest {
         assertEquals(0, fixture.base.selects)
         assertEquals(0, fixture.base.generateCalls)
         assertFalse(fixture.root.listFiles().orEmpty().any { it.extension == "png" })
+    }
+
+    @Test fun `reference Stop before the request boundary cannot submit or try a second route`() = runBlocking {
+        val fixture = referenceFixture()
+        fixture.beforeSend = { assertFalse(ImageAttemptTracker.cancelSession(fixture.sid)) }
+        assertTrue(fixture.run() is ReferenceImageEditor.Result.Blocked)
+        assertEquals(1, fixture.approvalCount)
+        assertEquals(0, fixture.editorPostCount)
+        assertEquals(DispatchEvidence.NOT_SENT, fixture.evidence?.dispatch)
+        assertTrue(fixture.root.listFiles().orEmpty().isEmpty())
+        assertArrayEquals(fixture.bytes, fixture.original.readBytes())
+    }
+
+    @Test fun `reference Stop during encoding leaves no new PNG or false success receipt`() = runBlocking {
+        val fixture = referenceFixture()
+        fixture.duringSave = { assertTrue(ImageAttemptTracker.cancelSession(fixture.sid)) }
+        assertEquals(R.string.nm_image_request_failed, (fixture.run() as ReferenceImageEditor.Result.Blocked).message)
+        assertEquals(1, fixture.approvalCount)
+        assertEquals(1, fixture.editorPostCount)
+        assertEquals(DispatchEvidence.BOUNDARY_PASSED, fixture.evidence?.dispatch)
+        assertEquals(ImageOutcome.EDIT_UNCONFIRMED, fixture.evidence?.outcome)
+        assertTrue(fixture.root.listFiles().orEmpty().isEmpty())
+        assertArrayEquals(fixture.bytes, fixture.original.readBytes())
     }
 
     @Test fun `T14 editing does not replace the input files or model and permission choices`() = runBlocking {

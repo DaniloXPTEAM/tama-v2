@@ -399,8 +399,11 @@ class MediaOffloadHandler internal constructor(
                 return failed("image", context.getString(com.openminis.app.R.string.nm_image_request_failed), noRetry = true)
             }
             val name = fileName(requestedName, "png")
-            val file = save(sessionId, name) { out -> check(picture.writeTo(out)) }
-                ?: return failed("image", "cannot write to /var/minis/attachments without replacing an existing file", noRetry = true)
+            val file = save(sessionId, name) { out ->
+                check(picture.writeTo(out))
+                // nanoMuse: if Stop won during PNG encoding, save removes only this new file.
+                if (origin == ImageOrigin.CHAT_REFERENCE) attempt?.requireActive()
+            } ?: return failed("image", "cannot write to /var/minis/attachments without replacing an existing file", noRetry = true)
             val model = if (automatic) safeAttribution(ep.model, ep.apiKey) else ep.model
             val provider = if (automatic) safeAttribution(ep.label, ep.apiKey) else ep.label
             if (automatic && origin != ImageOrigin.CHAT_REFERENCE) AutoImageNotices.published(sessionId, model, provider)

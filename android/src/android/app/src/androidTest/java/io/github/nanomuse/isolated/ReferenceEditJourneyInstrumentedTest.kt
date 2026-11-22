@@ -137,11 +137,11 @@ class ReferenceEditJourneyInstrumentedTest {
                         it.nmReferenceEditorFixture = ReferenceImageEditor(context, images = services)
                         it.nmSetProfileOverride(null)
                     }
-                    fun send() {
+                    fun send(text: String = caption) {
                         val model = checkNotNull(vm)
                         model.addAttachment(InputAttachment(fileName = "reference.png", uri = Uri.fromFile(localPhoto),
                             mimeType = "image/png", kind = InputAttachment.Kind.IMAGE))
-                        model.sendMessage(caption)
+                        model.sendMessage(text)
                     }
                     compose.runOnUiThread { vm = createVm(); send() }
                     compose.setContent {
@@ -177,20 +177,50 @@ class ReferenceEditJourneyInstrumentedTest {
                     val user = checkNotNull(vm?.messages?.value?.firstOrNull { it.isLocalReferenceEdit })
                     assertArrayEquals(photo, File(checkNotNull(user.imageUris.single().path)).readBytes())
                     assertEquals(DiagnosticReport.ImageRoute.AUTOMATIC_AGNES_EDIT, vm?.nmImageDiagnostic?.value?.route)
-                    // A fresh edit prompts again. Stop this one before sending, then reload the orphaned user row.
+                    // Stop the second edit before sending. Only the distinct queued edit may ask next.
                     compose.runOnIdle { send() }
                     compose.waitUntil(15_000) { approvals.pendingRequest.value?.sessionId == session }
-                    compose.runOnIdle { vm?.cancelStream() }
+                    val stoppedRequest = checkNotNull(approvals.pendingRequest.value)
+                    val queuedCaption = "Troque a roupa por um casaco azul"
+                    val draft = InputAttachment(fileName = "draft.png", uri = Uri.fromFile(localPhoto),
+                        mimeType = "image/png", kind = InputAttachment.Kind.IMAGE)
+                    val draftText = "Rascunho ainda não enviado"
+                    compose.runOnIdle {
+                        val model = checkNotNull(vm)
+                        send(queuedCaption)
+                        assertEquals(queuedCaption, model.promptQueue.value.single().text)
+                        model.setInputText(draftText)
+                        model.addAttachment(draft)
+                        model.cancelStream()
+                    }
+                    compose.waitUntil(15_000) {
+                        approvals.pendingRequest.value?.let { it.sessionId == session && it.requestId != stoppedRequest.requestId } == true
+                    }
+                    compose.runOnIdle {
+                        val model = checkNotNull(vm)
+                        assertTrue(checkNotNull(approvals.pendingRequest.value).oneTimeOnly)
+                        assertEquals(1, submissions.get())
+                        assertTrue(model.promptQueue.value.isEmpty())
+                        assertEquals(queuedCaption, model.messages.value.last { it.isLocalReferenceEdit }.content)
+                        assertEquals(draftText, model.inputText.value)
+                        assertEquals(listOf(draft), model.attachments.value)
+                        model.cancelStream()
+                    }
                     compose.waitUntil(10_000) { approvals.pendingRequest.value == null }
+                    checkBlueDisplayed()
                     compose.runOnIdle { vm?.viewModelScope?.cancel(); vm = createVm() }
-                    compose.waitUntil(15_000) { vm?.messages?.value?.count { it.isLocalReferenceEdit } == 2 }
+                    compose.waitUntil(15_000) { vm?.messages?.value?.count { it.isLocalReferenceEdit } == 3 }
                     checkBlueDisplayed()
                     compose.runOnIdle {
                         val restored = checkNotNull(vm)
                         assertFalse(restored.canResume.value)
                         restored.resume()
                         restored.retryLast()
-                        restored.retryFromMessage(restored.messages.value.last { it.isLocalReferenceEdit }.id)
+                        val saved = restored.messages.value.filter { it.isLocalReferenceEdit }
+                        assertEquals(listOf(caption, caption, queuedCaption), saved.map { it.content })
+                        saved.forEach { assertArrayEquals(photo, File(checkNotNull(it.imageUris.single().path)).readBytes()) }
+                        assertNull(restored.editMessage(saved.last().id))
+                        restored.retryFromMessage(saved.last().id)
                         assertFalse(restored.isStreaming.value)
                     }
                     assertEquals(1, submissions.get())
