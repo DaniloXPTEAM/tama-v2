@@ -59,7 +59,7 @@ def prepare(output: Path) -> None:
     if len(tail) != 2:
         raise RuntimeError("Cannot uniquely locate the send loop")
     send_loop = tail[1].split(
-        "                        if (!completedImageShortcut) nmAfterTurn()", 1
+        "                        if (!handledLocally) nmAfterTurn()", 1
     )[0]
     callback_start = "                            onTerminalFailure = {"
     callback_end = (

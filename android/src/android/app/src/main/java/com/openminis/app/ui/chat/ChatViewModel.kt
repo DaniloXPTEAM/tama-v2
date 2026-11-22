@@ -6312,16 +6312,15 @@ class ChatViewModel(
                     }
                     val fallbackProviders = buildFallbackProviders(launchedProvider)
                     AppLogger.info(TAG_STREAM, "$label runAgentLoop CALL")
-                    val completedImageShortcut = runAgentLoop(
+                    val handledLocally = runAgentLoop(
                         provider = launchedProvider,
                         promptInput = nmPromptInput,
                         fallbackProviders = fallbackProviders,
                         fallbackStrategy = activeFallbackStrategy,
                         onTerminalFailure = { SessionActivityTracker.markStreamError(trackedSessionId, trackedTurnId) },
                     )
-                    // A prompt may have arrived while the queued shortcut waited
-                    // for approval. Do not leave it stranded after a rerun.
-                    if (completedImageShortcut) drainQueuedPrompts(launchedProvider, activeFallbackStrategy) {
+                    // Do not strand prompts queued while a local terminal result was pending.
+                    if (handledLocally) drainQueuedPrompts(launchedProvider, activeFallbackStrategy) {
                         SessionActivityTracker.markStreamError(trackedSessionId, trackedTurnId)
                     }
                     AppLogger.info(TAG_STREAM, "$label runAgentLoop RETURN normal")
@@ -6983,7 +6982,7 @@ class ChatViewModel(
                     }
                 } else {
                     val imageRequested = personWithoutMedia && nmExplicitImageRequest(person!!.text)
-                    val completedImageShortcut = runAgentLoop(
+                    val handledLocally = runAgentLoop(
                         provider = this@ChatViewModel.currentProvider ?: provider,
                         promptInput = nmCapturePromptInput(),
                         fallbackProviders = buildFallbackProviders(this@ChatViewModel.currentProvider ?: provider),
@@ -6991,7 +6990,7 @@ class ChatViewModel(
                         explicitImageRequest = imageRequested,
                         onTerminalFailure = onTerminalFailure,
                     )
-                    if (!completedImageShortcut) nmAfterTurn() // model turns only
+                    if (!handledLocally) nmAfterTurn() // model turns only
                 }
             } catch (e: CancellationException) {
                 Log.d(TAG, "Agent loop (queued-drain) cancelled")
@@ -8163,7 +8162,7 @@ class ChatViewModel(
                         var headlessTerminal: io.github.nanomuse.hub.HeadlessTurn.TerminalAssistant? = null // nanoMuse: witness the actual terminal write.
 
                         AppLogger.info(TAG_STREAM, "send runAgentLoop CALL")
-                        val completedImageShortcut = runAgentLoop(
+                        val handledLocally = runAgentLoop(
                             provider = provider,
                             promptInput = nmPromptInput,
                             fallbackProviders = fallbackProviders,
@@ -8191,7 +8190,7 @@ class ChatViewModel(
                             if (strictFailure || _canResume.value || !_messages.value.lastOrNull { it.role == "assistant" }?.error.isNullOrBlank()) headless.fail()
                             else headless.complete(chatRepository.dao.loadMessages(activeSessionId), headlessTerminal) // nanoMuse: strict receipts require this witness.
                         }
-                        if (!completedImageShortcut) nmAfterTurn() // model-specific completion hooks
+                        if (!handledLocally) nmAfterTurn() // model-specific completion hooks
                         // Drain any prompts the user queued while this loop was running.
                         // Skipped on cancel: cancelled job won't reach here.
                         drainQueuedPrompts(provider, activeFallbackStrategy) {
@@ -8631,7 +8630,7 @@ class ChatViewModel(
                         }
                         val fallbackProviders = buildFallbackProviders(provider)
                         AppLogger.info(TAG_STREAM, "retryLast runAgentLoop CALL")
-                        val completedImageShortcut = runAgentLoop(
+                        val handledLocally = runAgentLoop(
                             provider = provider,
                             promptInput = nmPromptInput,
                             fallbackProviders = fallbackProviders,
@@ -8639,7 +8638,7 @@ class ChatViewModel(
                             onTerminalFailure = { SessionActivityTracker.markStreamError(trackedSessionId, trackedTurnId) },
                         )
                         AppLogger.info(TAG_STREAM, "retryLast runAgentLoop RETURN normal")
-                        if (!completedImageShortcut) nmAfterTurn() // model turns only
+                        if (!handledLocally) nmAfterTurn() // model turns only
                         drainQueuedPrompts(provider, activeFallbackStrategy) {
                             SessionActivityTracker.markStreamError(trackedSessionId, trackedTurnId)
                         }
@@ -9327,9 +9326,9 @@ class ChatViewModel(
             onTerminalFailure()
             return false
         }
-        // The caller skips model-specific completion hooks when a queued shortcut
-        // itself produced the final answer.
-        var completedImageShortcut = false
+        // nanoMuse: local receipts, diagnostics and shortcuts are not model replies.
+        // Goals, Feed and first-conversation hooks must not parse them as such.
+        var handledLocally = false
         // nanoMuse: every write in this loop belongs to the Pet present when its tracker run began.
         val petRunGeneration = nmPetGenerationForJob(kotlin.coroutines.coroutineContext[Job])
         AppLogger.info(TAG_STREAM, "runAgentLoop ENTER provider=${provider.javaClass.simpleName} historySize=${agentHistory.size}")
@@ -12048,6 +12047,7 @@ class ChatViewModel(
                 if (turn == 0) generateSessionTitleIfNeeded()
                 // nanoMuse: a local receipt is not a completed model synthesis.
                 if (browserReport != null) {
+                    handledLocally = true
                     onTerminalFailure()
                 } else {
                     onTerminalAssistantSaved(terminalAssistantId, turnFinishReason) // nanoMuse: only after this loop's final write.
@@ -12211,7 +12211,7 @@ class ChatViewModel(
                                 nmAppendAssistantLine(activeSessionId, reply.text)
                             }
                         }
-                        completedImageShortcut = true
+                        handledLocally = true
                         loopExitedNormally = true
                         break
                     }
@@ -12275,13 +12275,13 @@ class ChatViewModel(
         } else {
             AppLogger.info(TAG_STREAM, "runAgentLoop EXIT (loop body ended naturally)")
         }
-        return completedImageShortcut
+        return handledLocally
         } catch (blocked: LocalAttachmentVision) {
             // nanoMuse: save a local refusal on its own row. Do not attach the
             // failure to the last (possibly unrelated) saved assistant message.
             onTerminalFailure()
             kotlin.coroutines.coroutineContext.ensureActive()
-            if (nmLoopSession != realSessionId.ifEmpty { sessionId }) return false
+            if (nmLoopSession != activeSessionId) throw CancellationException("Chat changed before a local reply was saved")
             val text = blocked.explanation
             val parts = listOf(AgentContentPart.Text(text))
             val row = chatRepository.appendMessage(nmLoopSession, "assistant", buildAssistantPartsJson(parts, emptyMap()))
@@ -12293,7 +12293,7 @@ class ChatViewModel(
                 updateAssistantMessage(assistantId, visible, false, allToolBlocks)
                 _canResume.value = false
             }
-            return false
+            return true // nanoMuse: local explanation, not a continuation response.
         } finally {
             // nanoMuse: rollback also runs on cancellation. Compare and restore on the
             // UI dispatcher so a later selection/session cannot be overwritten between them.
@@ -15225,7 +15225,7 @@ class ChatViewModel(
                         }
                         val fallbackProviders = buildFallbackProviders(provider)
                         AppLogger.info(TAG_STREAM, "resume runAgentLoop CALL")
-                        val completedImageShortcut = runAgentLoop(
+                        val handledLocally = runAgentLoop(
                             provider = provider,
                             promptInput = nmPromptInput,
                             fallbackProviders = fallbackProviders,
@@ -15233,7 +15233,7 @@ class ChatViewModel(
                             onTerminalFailure = { SessionActivityTracker.markStreamError(trackedSessionId, trackedTurnId) },
                         )
                         AppLogger.info(TAG_STREAM, "resume runAgentLoop RETURN normal")
-                        if (!completedImageShortcut) nmAfterTurn() // model turns only
+                        if (!handledLocally) nmAfterTurn() // model turns only
                         drainQueuedPrompts(provider, activeFallbackStrategy) {
                             SessionActivityTracker.markStreamError(trackedSessionId, trackedTurnId)
                         }
