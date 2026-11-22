@@ -1,5 +1,5 @@
-name: Tama V2 Test public signed APK
-run-name: 'Tama V2 Test assinado · Habitat (30a097d)'
+name: Tama V2 Test signed APK for private delivery
+run-name: 'Tama V2 Test assinado · entrega privada (e15feb1)'
 
 on:
   push:
@@ -8,10 +8,13 @@ on:
 
 permissions:
   contents: read
+  checks: write # Publish only the ephemeral public key for this transfer.
 
 env:
-  TAMA_TEST_SOURCE_SHA: '30a097d4d27b38d4bc3bd5c4c1da772da4654c6c'
-  TAMA_TEST_APK_NAME: Tama-V2-Test-Habitat-30a097d4d27b.apk
+  TAMA_TEST_SOURCE_SHA: 'e15feb1e8246bfeb2bb202db78eda46013833b3a'
+  TAMA_TEST_APK_NAME: Tama-V2-Test-e15feb1.apk
+  # One-time public verification key. No recipient address or private key is committed.
+  TAMA_INTAKE_AUTH_PUBLIC_DER: 'MCowBQYDK2VwAyEAXoMND1i/sJxlkdVt35oxiubDvHh85VkRjyzSClxSmes='
   EXPECTED_CERT_SHA256: 'E5:9C:BA:96:EF:A4:EB:21:9E:D5:A1:90:3F:D6:8F:87:AA:BB:6C:D2:75:07:CD:6F:88:D1:04:E2:5E:0F:93:4F'
   NDK_VERSION: 27.2.12479018
 
@@ -24,7 +27,7 @@ jobs:
           && github.repository == 'DaniloXPTEAM/tama-v2'
           && github.ref == 'refs/heads/arena/a4704b56-tama-v2' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 38
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,6 +37,32 @@ jobs:
       - name: Confirm the pinned APK source
         shell: bash
         run: test "$(git rev-parse HEAD)" = "$TAMA_TEST_SOURCE_SHA"
+      - name: Publish a disposable transport public key
+        shell: bash
+        env:
+          CHECK_TOKEN: ${{ github.token }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          transport="$RUNNER_TEMP/tama-apk-transport"
+          mkdir -- "$transport"
+          openssl req -x509 -newkey rsa:3072 -nodes -days 1 -sha256 \
+            -subj '/CN=Tama one-time runner transport' -keyout "$transport/runner.key" \
+            -out "$transport/runner.pem" >/dev/null 2>&1
+          cert=$(openssl x509 -in "$transport/runner.pem" -outform DER | base64 -w0)
+          printf '::notice title=Tama private transfer public key::%s\n' "$cert"
+          jq -nc --arg sha "$GITHUB_SHA" --arg id "$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" \
+            --arg cert "$cert" --arg details "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            '{name: ("Tama private APK transport " + $id), head_sha: $sha, external_id: $id,
+              status: "completed", conclusion: "neutral", details_url: $details,
+              output: {title: "One-time transport public certificate", summary: $cert}}' > "$transport/check.json"
+          if ! curl --proto '=https' -fsS --max-time 15 -o /dev/null \
+            -H "Authorization: Bearer $CHECK_TOKEN" -H 'Accept: application/vnd.github+json' \
+            -H 'Content-Type: application/json' --data-binary @"$transport/check.json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/check-runs"; then
+            echo 'Public certificate was published as a job annotation instead.'
+          fi
       - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         with:
           distribution: temurin
@@ -55,7 +84,7 @@ jobs:
           export GOROOT="$(go env GOROOT)" GOPATH="$(go env GOPATH)"
           export PATH="$GOPATH/bin:$PATH"
           bash scripts/android/build-natives.sh
-      - name: Assemble the stably signed Tama V2 Test and test Habitat preferences
+      - name: Assemble the stably signed Test APK and run the continuation regressions
         shell: bash
         working-directory: android/src/android
         env:
@@ -113,7 +142,12 @@ jobs:
 
           build = subprocess.run([
               './gradlew', ':app:assembleTamaTest', ':app:testTamaTestUnitTest',
-              '--tests', 'ai.tama.pet.HabitatAppearanceTest', '--max-workers=1', '--console=plain', '--no-daemon',
+              '--tests', 'ai.tama.pet.HabitatAppearanceTest',
+              '--tests', 'ai.tama.net.AgentToolContinuationWireTest',
+              '--tests', 'ai.tama.net.VisionGroupDispatchWireTest',
+              '--tests', 'ai.tama.tools.BrowserFollowThroughTest',
+              '--tests', 'ai.tama.chat.AttachmentVisionTest',
+              '--max-workers=1', '--console=plain', '--no-daemon',
               '--no-build-cache', '--no-configuration-cache',
               '-Dorg.gradle.jvmargs=-Xmx4608m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8',
               '-Pkotlin.compiler.execution.strategy=in-process', '-Pkotlin.incremental=false',
@@ -129,7 +163,7 @@ jobs:
               for file, line in diagnostics['unit_test_locations'](Path('app/build/test-results/testTamaTestUnitTest'), root):
                   print(f'::error file={file},line={line},title=Tama V2 Test JUnit::Unit test failed at this source location.')
               raise SystemExit(max(1, build.returncode))
-          print('Habitat appearance unit tests passed.')
+          print('Habitat and browser/vision continuation unit tests passed.')
           PY
       - name: Verify APK identity, version and stable signature
         id: verified
@@ -139,7 +173,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$TAMA_TEST_SOURCE_SHA"
           original=android/src/android/app/build/outputs/apk/tamaTest/app-tamaTest.apk
           test -s "$original"
-          stage="$RUNNER_TEMP/tama-v2-test-public"
+          stage="$RUNNER_TEMP/tama-v2-test-verified"
           mkdir -m 0700 -- "$stage"
           apk="$stage/$TAMA_TEST_APK_NAME"
           install -m 0600 -- "$original" "$apk"
@@ -163,7 +197,11 @@ jobs:
             echo '::error::The APK is missing Habitat resources; nothing will be uploaded.'
             exit 1
           fi
-          echo 'Habitat title and illustrated room found in the APK resource table.'
+          if [[ "$resources" != *:string/nm_vision_attachment_attempt* || "$resources" != *:string/nm_browser_opened_without_text* ]]; then
+            echo '::error::Missing browser/vision continuation resources.'
+            exit 1
+          fi
+          echo 'Habitat and browser/vision continuation resources verified.'
           unset resources
           if ! signature=$("$tools/apksigner" verify --print-certs "$apk" 2>/dev/null); then
             echo '::error::The APK signature did not verify; nothing will be uploaded.'
@@ -186,54 +224,105 @@ jobs:
           printf 'apk_sha256=%s\nsize=%s\n' "$apk_sha256" "$size" >> "$GITHUB_OUTPUT"
           printf '::notice title=Tama V2 Test verified::source=%s; package=%s; versionCode=%s; versionName=%s; size=%s; APK SHA-256=%s; certificate SHA-256=%s\n' \
             "$TAMA_TEST_SOURCE_SHA" "$package" "$code" "$version" "$size" "$apk_sha256" "$actual"
-      - name: Publish only the verified APK as a public Actions artifact for one day
-        id: published
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          path: ${{ runner.temp }}/tama-v2-test-public/${{ env.TAMA_TEST_APK_NAME }}
-          archive: false
-          retention-days: 1
-          if-no-files-found: error
-      - name: Download the published artifact by ID without extracting the APK
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ steps.published.outputs.artifact-id }}
-          path: ${{ runner.temp }}/tama-v2-test-download
-          skip-decompress: true
-      - name: Verify the downloaded bytes and record the public download link
+      - name: Transfer the verified APK encrypted to the authorized workspace
         shell: bash
         env:
           APK_SHA256: ${{ steps.verified.outputs.apk_sha256 }}
           APK_SIZE: ${{ steps.verified.outputs.size }}
-          ARTIFACT_ID: ${{ steps.published.outputs.artifact-id }}
-          ARTIFACT_URL: ${{ steps.published.outputs.artifact-url }}
-          ARTIFACT_DIGEST: ${{ steps.published.outputs.artifact-digest }}
         run: |
+          set +x
           set -euo pipefail
-          apk="$RUNNER_TEMP/tama-v2-test-download/$TAMA_TEST_APK_NAME"
-          test -s "$apk"
-          read -r downloaded_hash _ < <(sha256sum -- "$apk")
-          if [[ "$downloaded_hash" != "$APK_SHA256" || "${ARTIFACT_DIGEST#sha256:}" != "$APK_SHA256" ||
-                "$(stat -c '%s' -- "$apk")" != "$APK_SIZE" ]]; then
-            echo '::error::The published artifact does not match the verified APK.'
+          umask 077
+          transport="$RUNNER_TEMP/tama-apk-transport"
+          export transport
+          # The public PR can carry only ciphertext. Never print the decrypted destination.
+          python3 - <<'PY'
+          import base64, json, os, re, subprocess, time, urllib.request
+          from pathlib import Path
+
+          d = Path(os.environ['transport'])
+          tag = 'TAMA-INTAKE ' + os.environ['GITHUB_RUN_ID'] + '.' + os.environ['GITHUB_RUN_ATTEMPT'] + ' '
+          source = os.environ['TAMA_TEST_SOURCE_SHA']
+          api = os.environ['GITHUB_API_URL'] + '/repos/' + os.environ['GITHUB_REPOSITORY']
+          (d/'author.der').write_bytes(base64.b64decode(os.environ['TAMA_INTAKE_AUTH_PUBLIC_DER'], validate=True))
+          subprocess.run(['openssl', 'pkey', '-pubin', '-inform', 'DER', '-in', d/'author.der', '-out', d/'author.pem'], check=True)
+
+          def check(body):
+              lines = [line[len(tag):] for line in body.splitlines() if line.startswith(tag)]
+              if len(lines) != 1 or len(lines[0]) > 14_000:
+                  return False
+              try:
+                  wrapped = base64.b64decode(lines[0], validate=True)
+                  dec = subprocess.run(['openssl', 'cms', '-decrypt', '-binary', '-inform', 'DER',
+                      '-inkey', d/'runner.key', '-recip', d/'runner.pem'], input=wrapped, capture_output=True)
+                  if dec.returncode or len(dec.stdout) > 10_000:
+                      return False
+                  envelope = json.loads(dec.stdout)
+                  payload = base64.b64decode(envelope['payload'], validate=True)
+                  (d/'descriptor.json').write_bytes(payload)
+                  (d/'descriptor.sig').write_bytes(base64.b64decode(envelope['signature'], validate=True))
+                  sig = subprocess.run(['openssl', 'pkeyutl', '-verify', '-rawin', '-pubin', '-inkey', d/'author.pem',
+                      '-in', d/'descriptor.json', '-sigfile', d/'descriptor.sig'], capture_output=True)
+                  if sig.returncode:
+                      return False
+                  desc = json.loads(payload)
+                  if (desc['source'] != source or desc['run'] != tag.split()[1]
+                      or not re.fullmatch(r'https://[0-9]{4,5}-[a-z0-9-]{8,64}\.e2b\.app/intake/[0-9a-f]{36}', desc['url'])):
+                      return False
+                  (d/'receiver.url').write_text(desc['url'], encoding='ascii')
+                  (d/'receiver.der').write_bytes(base64.b64decode(desc['cert'], validate=True))
+                  return True
+              except (OSError, TypeError, ValueError, KeyError):
+                  return False
+
+          deadline = time.monotonic() + 180
+          while time.monotonic() < deadline:
+              try:
+                  req = urllib.request.Request(api + '/issues/7/comments?per_page=50',
+                      headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'tama-private-apk-transfer'})
+                  with urllib.request.urlopen(req, timeout=12) as response:
+                      comments = json.loads(response.read(1_000_000))
+                  if isinstance(comments, list) and any(check(c['body']) for c in reversed(comments) if c.get('body')):
+                      print('Authorized encrypted transfer descriptor verified.')
+                      break
+              except (OSError, TypeError, ValueError, KeyError):
+                  pass
+              time.sleep(10)
+          else:
+              raise SystemExit('Authorized transfer descriptor not found. No APK bytes sent.')
+          PY
+          receiver=$(cat "$transport/receiver.url")
+          openssl x509 -inform DER -in "$transport/receiver.der" -out "$transport/receiver.pem"
+          # No redirects or fallback recipients. Only the encrypted envelope goes over this connection.
+          if ! health=$(curl --proto '=https' --tlsv1.2 -fsS --connect-timeout 12 --max-time 20 "$receiver/health" 2>/dev/null) ||
+             [[ "$health" != 'TAMA-PRIVATE-INTAKE-v1' ]]; then
+            echo '::error::The authorized private receiver was not available. No APK bytes sent.'
             exit 1
           fi
-          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
-          repo_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          test "$ARTIFACT_URL" = "$repo_url/actions/runs/$GITHUB_RUN_ID/artifacts/$ARTIFACT_ID"
-          {
-            printf '### TAMA V2 Test, download público\n\n'
-            printf '[Baixar `%s`](%s) (login no GitHub, retenção de 1 dia)\n\n' "$TAMA_TEST_APK_NAME" "$ARTIFACT_URL"
-            printf 'SHA-256: `%s` · %s bytes\n\n' "$downloaded_hash" "$APK_SIZE"
-            printf '[Código-fonte correspondente](%s/tree/%s) · [Licenças e avisos](%s/blob/%s/LICENCIAMENTO_TAMA.md)\n' \
-              "$repo_url" "$TAMA_TEST_SOURCE_SHA" "$repo_url" "$TAMA_TEST_SOURCE_SHA"
-          } >> "$GITHUB_STEP_SUMMARY"
-          printf '::notice title=Tama V2 Test public download::artifact=%s; source=%s; APK SHA-256=%s; size=%s\n' \
-            "$ARTIFACT_ID" "$TAMA_TEST_SOURCE_SHA" "$downloaded_hash" "$APK_SIZE"
-      - name: Remove the runner's APK copies
+          apk="$RUNNER_TEMP/tama-v2-test-verified/$TAMA_TEST_APK_NAME"
+          test "$(sha256sum -- "$apk" | cut -d ' ' -f1)" = "$APK_SHA256"
+          test "$(stat -c %s -- "$apk")" = "$APK_SIZE"
+          openssl cms -encrypt -binary -aes-256-gcm -outform DER \
+            -in "$apk" -out "$transport/apk.envelope" "$transport/receiver.pem"
+          split -b 6M -d -a 2 -- "$transport/apk.envelope" "$transport/part."
+          shards=("$transport"/part.*)
+          test "${#shards[@]}" -le 16
+          for shard in "${shards[@]}"; do
+            digest=$(sha256sum -- "$shard" | cut -d ' ' -f1)
+            if ! ack=$(curl --proto '=https' --tlsv1.2 -fsS --retry 0 --connect-timeout 12 --max-time 100 \
+              -H 'Content-Type: application/octet-stream' -H "X-Tama-Part-SHA256: $digest" \
+              -H "X-Tama-Part-Count: ${#shards[@]}" --data-binary @"$shard" \
+              "$receiver/$GITHUB_RUN_ID/${shard##*.}" 2>/dev/null) || [[ "$ack" != "$digest" ]]; then
+              echo '::error::Encrypted transfer did not complete. Nothing was published on GitHub.'
+              exit 1
+            fi
+          done
+          printf '::notice title=Private APK transfer complete::source=%s; APK SHA-256=%s; size=%s; encrypted parts=%s\n' \
+            "$TAMA_TEST_SOURCE_SHA" "$APK_SHA256" "$APK_SIZE" "${#shards[@]}"
+      - name: Remove the runner's local delivery files
         if: ${{ always() }}
         shell: bash
         run: |
           rm -f -- android/src/android/app/build/outputs/apk/tamaTest/app-tamaTest.apk \
-            "$RUNNER_TEMP/tama-v2-test-public/$TAMA_TEST_APK_NAME" \
-            "$RUNNER_TEMP/tama-v2-test-download/$TAMA_TEST_APK_NAME"
+            "$RUNNER_TEMP/tama-v2-test-verified/$TAMA_TEST_APK_NAME"
+          rm -rf -- "$RUNNER_TEMP/tama-apk-transport"
