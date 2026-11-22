@@ -10,6 +10,7 @@ import ai.tama.pricing.ModelCostGuard
 import ai.tama.providers.ProviderEndpoints
 import ai.tama.router.AutoModelStore
 import android.net.Uri
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -43,6 +44,9 @@ import com.openminis.app.data.model.ProviderInstance
 import com.openminis.app.data.model.ProviderType
 import com.openminis.app.data.storage.MediaStore
 import com.openminis.app.offload.OffloadPermissionManager
+import com.openminis.app.share.PendingShare
+import com.openminis.app.share.ShareCoordinator
+import com.openminis.app.share.SharedShareStore
 import com.openminis.app.ui.chat.ChatScreen
 import com.openminis.app.ui.chat.ChatViewModel
 import com.openminis.app.ui.chat.ChatViewModelStore
@@ -50,6 +54,7 @@ import com.openminis.app.ui.chat.FlatChatItem
 import com.openminis.app.ui.chat.InputAttachment
 import com.openminis.app.ui.chat.addAttachment
 import com.openminis.app.ui.chat.buildFlatChatItems
+import com.openminis.app.ui.chat.clearAttachments
 import com.openminis.app.ui.chat.resolveMdMediaFile
 import com.openminis.app.ui.theme.MinisTheme
 import io.github.nanomuse.avatar.ImageGen
@@ -95,7 +100,7 @@ class ReferenceEditScreenInstrumentedTest {
         val original = ReferenceEmulatorEvidence.portrait(ReferenceEmulatorEvidence.redShirt)
         val edited = ReferenceEmulatorEvidence.portrait(ReferenceEmulatorEvidence.blueShirt)
         val photo = File.createTempFile("synthetic-portrait-", ".png", context.cacheDir).apply { writeBytes(original) }
-        val caption = "Mantenha a mesma pessoa e o cenário, só mude a roupa dela."
+        val caption = "enviando de novo a imagens e referência.\nmantenha a mesma modelo só mude a roupa dela"
         val stopCaption = "Troque a roupa por um casaco verde."
         val queueCaption = "Troque a roupa por um colete azul."
         val heldBeforeSend = AtomicBoolean(false)
@@ -114,6 +119,7 @@ class ReferenceEditScreenInstrumentedTest {
                     val laguna = ModelEntry(text.id, LLMModel("poolside/laguna-xs-2.1", "Laguna XS 2.1", "fixture",
                         inputModalities = listOf("text"), outputModalities = listOf("text")))
                     providers.addEntry(laguna)
+                    AutoModelStore.setApproved(context, AutoModelStore.identity(laguna, text), true)
                     val compatible = providers.entriesFor(editor.id).single { it.model.id == AgnesImages.DEFAULT }
                     AutoModelStore.setImageApproved(context, AutoModelStore.identity(compatible, editor), true)
                     AutoModelStore.setEnabled(context, true)
@@ -154,12 +160,41 @@ class ReferenceEditScreenInstrumentedTest {
                             if (shown) ChatScreen(sid, chats, providers, onBack = { shown = false })
                         }
                     }
-                    fun send(prompt: String) {
-                        // Supply only the synthetic picker result. Text and Send use the real composer.
+                    fun sharePhoto(draft: ChatViewModel) {
+                        // Begin where MainActivity hands a staged share to the real ChatScreen.
+                        // This never opens the OS chooser or imports user data.
+                        val staged = File.createTempFile("synthetic-share-", ".png", SharedShareStore.sharedFileDirectory(context))
+                            .apply { writeBytes(original) }
+                        compose.runOnIdle {
+                            SharedShareStore.savePendingShare(context, PendingShare(
+                                listOf(PendingShare.Item(PendingShare.Item.Kind.ATTACHMENT, staged.name)),
+                                System.currentTimeMillis(),
+                            ))
+                            ShareCoordinator.processPendingShare(context)
+                        }
+                        // Wait for ChatScreen to also clean the staging file before testing the copy.
+                        compose.waitUntil(10_000) {
+                            draft.hasInjectedShareContent.value && draft.attachments.value.size == 1 && !staged.exists()
+                        }
+                        assertTrue(draft.attachments.value.single().isImage)
+                        assertArrayEquals(original, File(checkNotNull(draft.attachments.value.single().uri.path)).readBytes())
+                        assertNull(permission.pendingRequest.value)
+                        assertEquals(0, server.posts.size)
+                    }
+                    var lastSubmit = 0L
+                    fun submit(draft: ChatViewModel, prompt: String) {
+                        // ChatScreen ignores late IME commits for 300 ms after Send.
+                        compose.waitUntil(3_000) { SystemClock.elapsedRealtime() - lastSubmit >= 350 }
+                        compose.onNode(hasSetTextAction()).performTextInput(prompt)
+                        compose.runOnIdle { assertEquals(prompt, draft.inputText.value) }
+                        compose.onNodeWithContentDescription("Send").assertIsDisplayed().performClick()
+                        lastSubmit = SystemClock.elapsedRealtime()
+                    }
+                    fun sendFromPicker(prompt: String) {
+                        // Supply only the synthetic picker result; text and Send still use the real composer.
                         compose.runOnIdle { vm.addAttachment(InputAttachment(fileName = "synthetic.png", uri = Uri.fromFile(photo),
                             mimeType = "image/png", kind = InputAttachment.Kind.IMAGE)) }
-                        compose.onNode(hasSetTextAction()).performTextInput(prompt)
-                        compose.onNodeWithContentDescription("Send").assertIsDisplayed().performClick()
+                        submit(vm, prompt)
                     }
                     fun waitPermission() = run {
                         compose.waitUntil(20_000) { permission.pendingRequest.value?.sessionId == sid }
@@ -184,9 +219,12 @@ class ReferenceEditScreenInstrumentedTest {
                         assertTrue(AutoModelStore.enabled(context))
                         evidence.screen(compose, "reference-auto")
                     }
-                    val first = evidence.step("ROUTE_AND_APPROVAL") {
-                        send(caption)
+                    val first = evidence.step("SHARE_CAPTION_AND_APPROVAL") {
+                        sharePhoto(vm)
+                        assertEquals(0, submissions.get())
+                        submit(vm, "$caption\n")
                         val request = waitPermission()
+                        assertFalse(vm.hasInjectedShareContent.value)
                         assertTrue(request.oneTimeOnly)
                         assertTrue(request.toolTitle.contains(context.getString(R.string.nm_reference_edit_title)))
                         assertTrue(request.toolTitle.contains(AgnesImages.DEFAULT))
@@ -210,14 +248,18 @@ class ReferenceEditScreenInstrumentedTest {
                         captureEdited("reference-result")
                     }
                     evidence.step("FIFO_STOP_AND_DENIAL") {
-                        send(stopCaption)
+                        sendFromPicker(stopCaption)
                         val stopped = waitPermission()
                         assertTrue(stopped.oneTimeOnly)
                         assertNotEquals(first.requestId, stopped.requestId)
                         allowOnce()
                         compose.waitUntil(15_000) { heldBeforeSend.get() && permission.pendingRequest.value == null }
-                        send(queueCaption)
-                        assertEquals(listOf(queueCaption), vm.promptQueue.value.map { it.text })
+                        sharePhoto(vm)
+                        submit(vm, "$queueCaption\n")
+                        val queued = vm.promptQueue.value.single()
+                        assertEquals(queueCaption, queued.text)
+                        assertEquals(queueCaption, queued.referenceEdit?.prompt)
+                        assertFalse(vm.hasInjectedShareContent.value)
                         compose.onNodeWithContentDescription("Stop").assertIsDisplayed().performClick()
                         val next = waitPermission()
                         assertTrue(next.oneTimeOnly)
@@ -290,6 +332,34 @@ class ReferenceEditScreenInstrumentedTest {
                         assertTrue(AutoModelStore.enabled(context))
                         assertFalse(ModelCostGuard.permits())
                         assertFalse(AutoModelStore.allowUnverifiedAutomaticCost(context))
+                    }
+                    evidence.step("MIXED_ATTACHMENTS_STAY_IN_DRAFT") {
+                        sharePhoto(reopened)
+                        compose.runOnIdle { reopened.addAttachment(InputAttachment(fileName = "not-an-image.txt", uri = Uri.fromFile(photo),
+                            mimeType = "text/plain", kind = InputAttachment.Kind.DOCUMENT)) }
+                        submit(reopened, caption)
+                        compose.runOnIdle {
+                            assertEquals(caption, reopened.inputText.value)
+                            assertEquals(2, reopened.attachments.value.size)
+                            assertFalse(reopened.isStreaming.value)
+                            assertEquals(3, reopened.messages.value.count { it.isLocalReferenceEdit })
+                            assertNull(permission.pendingRequest.value)
+                            assertEquals(0, server.posts.size)
+                            reopened.setInputText("")
+                            reopened.clearAttachments()
+                            reopened.clearShareInjectedFlag()
+                        }
+                    }
+                    evidence.step("DESCRIPTION_STAYS_IN_VISION") {
+                        sharePhoto(reopened)
+                        submit(reopened, "Descreva a foto")
+                        compose.waitUntil(20_000) {
+                            !reopened.isStreaming.value && reopened.nmImageDiagnostic.value?.lane == DiagnosticReport.ImageLane.AUTOMATIC_VISION
+                        }
+                        assertEquals(DiagnosticReport.ImageDispatch.NOT_SENT, reopened.nmImageDiagnostic.value?.dispatch)
+                        assertNull(permission.pendingRequest.value)
+                        assertEquals(1, submissions.get())
+                        assertEquals(0, server.posts.size)
                     }
                 } finally { providers.removeInstance(text.id) }
             }

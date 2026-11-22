@@ -238,17 +238,17 @@ class StreamReceiptHostTest {
                 "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==",
             )
             val original = directory.resolve("original.png").apply { writeBytes(photo) }
-            val caption = "Mantenha a mesma modelo, só mude a roupa dela"
+            val edit = "enviando de novo a imagens e referência. mantenha a mesma modelo só mude a roupa dela"
             val serializer = SerializationFixture(directory)
-            // The same caption without the marker is an ordinary saved attachment, not an edit.
-            for (marked in listOf(true, false)) {
+            val cases = listOf(Triple(edit, true, true), Triple(edit, false, true), Triple("Descreva a foto", false, false))
+            for ((caption, marked, protected) in cases) {
                 val textPart = JSONObject().put("type", "text").put("value", caption)
                 if (marked) textPart.put("tamaLocalReferenceEdit", true)
                 val mediaPart = JSONObject().put("type", "mediaRef").put("value", JSONObject()
                     .put("relativePath", original.name).put("originalFileName", "reference.png").put("mimeType", "image/png"))
-                val saved = row("original", "user", JSONArray().put(mediaPart).put(textPart).toString())
+                val saved = row("original", "user", JSONArray().put(textPart).put(mediaPart).toString())
                 val reopened = serializer.reopen(listOf(saved)).single()
-                assertEquals(parallel && marked, reopened.isLocalReferenceEdit)
+                assertEquals(parallel && protected, reopened.isLocalReferenceEdit)
                 assertEquals(caption, reopened.content)
                 assertEquals(listOf("reference.png"), reopened.attachmentNames)
                 assertEquals(original.toURI().toString(), reopened.imageUris.single().value)
@@ -265,19 +265,20 @@ class StreamReceiptHostTest {
                 val req = checkNotNull(server.takeRequest(1, TimeUnit.SECONDS))
                 assertEquals("/v1/chat/completions", req.path)
                 val wire = JSONObject(req.body.readUtf8()).getJSONArray("messages").getJSONObject(0)
-                if (parallel && marked) {
+                if (parallel && protected) {
                     assertTrue(history.imageParts.isEmpty())
                     assertEquals(listOf(AgentContentPart.Text(caption)), history.contentParts)
                     assertEquals(caption, wire.getString("content"))
                     assertFalse(wire.toString().contains("image_url"))
                     assertFalse(wire.toString().contains(original.name))
                 } else {
-                    val attachment = wire.getJSONArray("content").getJSONObject(0)
+                    val content = wire.getJSONArray("content")
+                    val attachment = (0 until content.length()).map(content::getJSONObject).single { it.optString("type") == "image_url" }
                     val data = attachment.getJSONObject("image_url").getString("url")
                     assertArrayEquals(photo, Base64.getDecoder().decode(data.substringAfter(',')))
                 }
             }
-            assertEquals(2, server.requestCount)
+            assertEquals(cases.size, server.requestCount)
         } finally {
             directory.deleteRecursively()
         }

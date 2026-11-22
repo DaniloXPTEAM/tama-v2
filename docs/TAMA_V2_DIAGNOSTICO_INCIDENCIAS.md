@@ -147,3 +147,49 @@ Se bloquear, copie o diagnóstico pelo botão local. A seção `image_*` separa
 perfil selecionado, planejado e usado; etapa, rota, aprovação e desfecho. O
 campo `BOUNDARY_PASSED` não é prova de POST, recebimento ou fatura. Não envie
 chave, logs brutos, foto privada ou dados de cobrança.
+
+## Reincidência após a entrega (capturas #23–24)
+
+- **O aviso #23 é local.** “Entender imagens anexadas” é a recusa do seletor de
+  visão do chat quando não encontra um modelo autorizado para os pixels. Não
+  é uma resposta do editor Agnes nem evidência de chave inválida. A captura
+  não identifica o build instalado nem a origem ou os caracteres invisíveis
+  do rascunho. `INSTALLED_BUILD=UNKNOWN`. O APK Test entregue antes da
+  reincidência foi o de `297f1ff`; a entrega anterior permanece privada.
+- **Reprodução no código anterior.** A legenda visível, sem formatação, foi
+  selecionada para edição. Com um `LF` no final, o mesmo texto caiu em
+  `CHAT/TOOLS/VISION` antes de ser salvo com a quebra removida. O envio em fila
+  aplicava `trim()` antes da classificação; o botão do compositor passava o
+  texto bruto. A origem compartilhada também desclassificava uma edição mesmo
+  depois de a pessoa apertar Enviar: tanto o compartilhamento quanto **Mover
+  para…** marcavam essa origem. Nenhuma dessas duas causas foi identificada
+  com certeza no aparelho.
+- **Correção.** Envio direto e fila classificam o mesmo texto: quebras de
+  linha não confundem uma edição simples com leitura, mas uma segunda ação
+  reconhecida numa nova linha ainda descaracteriza o pedido isolado. Uma foto
+  compartilhada ou movida vale como anexo original após Enviar. Compartilhar
+  por si só não autoriza envio. Falta de foto única, anexo misto, edição de
+  mensagem antiga e resumo em andamento são tratados localmente para um
+  pedido reconhecido; o rascunho não vira chat. Ao reabrir, uma linha antiga
+  sem marcador com uma legenda de edição isolada e uma referência não é
+  tratada como uma autorização nova: a foto continua visível, fora do
+  histórico de inferência e sem Retry/Retomar daquele pedido. Isso não apaga
+  cópias históricas nem reclassifica outras conversas.
+- **Studio #24.** O exemplo com **Agnes Image 2.1 Flash** e `image` no corpo
+  confirma a diferença entre editar com referência e ler a foto. O contrato
+  exercitado é `POST /v1/images/generations`, com os bytes da única referência
+  em `image`; não é `/chat/completions`. A alternativa de esquema existente
+  só é possível após recusa explícita do campo. Timeout/envio incerto não
+  causa repetição. Seleção de conta/modelo, restrições de custo e **Permitir
+  uma vez** continuam obrigatórias conforme a política vigente. Este
+  trabalho não usa a credencial da captura nem chama a Agnes real.
+
+A primeira prova no emulador usava apenas o resultado simulado do seletor de
+fotos e uma legenda em uma linha. A regressão da reincidência usa uma foto
+sintética no recebimento de compartilhamento da tela, o botão **Enviar** e a
+legenda do caso com quebras de linha. Também verifica fila, Stop, negação,
+rascunho inválido, Room, renderização e uma pergunta de leitura separada.
+O emulador é isolado: a prova de transporte/bytes não mede fidelidade da
+edição na conta real. Para repetir o caso físico após confirmar um build
+novo, faça **uma nova mensagem** com a foto, não “Repetir” na antiga; confira
+se aparece **Editar com referência** e a Agnes, sem habilitar custo extra.

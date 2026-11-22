@@ -59,7 +59,7 @@ def prepare(output: Path, with_model_history: bool = False) -> None:
     # and predicate, not the Android ContentResolver/MediaStore code.
     attachment = REFERENCE_ATTACHMENT.read_text(encoding="utf-8")
     marker = section(attachment, "    const val LOCAL_EDIT_FIELD", "    data class Saved(")
-    local_edit = section(attachment, "    fun isLocalEdit(", "\n}\n")
+    local_edit = section(attachment, "    private fun isLocalEdit(", "\n}\n")
     history_import = ""
     history_code = ""
     if with_model_history:
@@ -79,7 +79,9 @@ def prepare(output: Path, with_model_history: bool = False) -> None:
         """package testfixtures.serialization
 import com.openminis.app.data.db.MessageEntity
 import com.openminis.app.data.model.AgentContentPart
-""" + history_import + """import org.json.JSONObject
+""" + history_import + """import ai.tama.router.ReferenceEditIntent
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 
 """ + statuses + """

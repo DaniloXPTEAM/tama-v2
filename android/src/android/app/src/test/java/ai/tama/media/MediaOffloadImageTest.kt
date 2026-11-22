@@ -740,6 +740,20 @@ class MediaOffloadImageTest {
         assertNull(ReferenceEditIntent.select(referenceCaption, true, true, false))
     }
 
+    @Test fun `T02b composer line endings do not swap edit and vision`() {
+        val caption = "enviando de novo a imagens e referência. mantenha a mesma modelo só mude a roupa dela"
+        val multiline = caption.replace(". mantenha", ".\r\nmantenha").replace(" só", "\nsó")
+        for (text in listOf("$caption\n", " \t$multiline\r\n")) {
+            assertEquals(Shortcut.ReferenceEdit(text.trim()), ReferenceEditIntent.select(text, true, true, true))
+            assertNull(ReferenceEditIntent.select(text, true, false, true))
+            assertNull(ReferenceEditIntent.select(text, true, true, false))
+        }
+        for (text in listOf("Descreva a foto", "Descreva a foto\n$caption", "$caption\nEnvie a foto",
+                "$caption\nDescreva o resultado", "$caption\nNão mude o rosto", "$caption\u0000", "\u001C$caption")) {
+            assertNull(text, ReferenceEditIntent.select(text, true, true, true))
+        }
+    }
+
     @Test fun `T03 Manual binds the configured Agnes route without selecting a chat or generation model`() = runBlocking {
         val fixture = referenceFixture()
         assertTrue(fixture.run() is ReferenceImageEditor.Result.Saved)

@@ -7,6 +7,9 @@ on:
       - .github/workflows/tama-reference-emulator.yml
       - scripts/android/tama-reference-emulator.sh
       - android/src/android/app/src/androidTest/**
+      - android/src/android/app/src/main/java/ai/tama/media/**
+      - android/src/android/app/src/main/java/ai/tama/router/**
+      - android/src/android/app/src/main/java/com/openminis/app/ui/chat/ChatViewModel.kt
 
 permissions:
   contents: read
@@ -16,26 +19,20 @@ jobs:
     if: ${{ !contains(github.event.head_commit.message, '[reference-previews-only]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 65
-    outputs:
-      evidence: ${{ steps.evidence.outputs.available }}
     env:
-      APP_SOURCE: 5cc278b8cc2a7f718d92c09f60170081161bfa49
+      APP_SOURCE: ${{ github.sha }}
       NDK_VERSION: 27.2.12479018
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
-          fetch-depth: 0
           persist-credentials: false
-      - name: Verify the validated app source is unchanged
+          ref: ${{ github.sha }}
+      - name: Verify the exact candidate app source
         run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          git merge-base --is-ancestor "$APP_SOURCE" "$GITHUB_SHA"
-          git diff --exit-code "$APP_SOURCE" "$GITHUB_SHA" -- . \
-            ':!.github/workflows/tama-reference-emulator.yml' \
-            ':!scripts/android/tama-reference-emulator.sh' \
-            ':!android/src/android/app/src/androidTest'
-          echo "Source: $APP_SOURCE. Test harness: $GITHUB_SHA."
+          test "$(git rev-parse HEAD)" = "$APP_SOURCE"
+          test "$APP_SOURCE" = "$GITHUB_SHA"
+          echo "Source and test harness: $APP_SOURCE."
       - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         with:
           distribution: temurin
@@ -94,7 +91,6 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
           script: bash scripts/android/tama-reference-emulator.sh
       - name: Summarize sanitized test results
-        id: evidence
         if: always()
         run: |
           evidence="$RUNNER_TEMP/tama-reference-evidence"
@@ -102,7 +98,6 @@ jobs:
             echo 'Emulator instrumentation did not produce evidence.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          echo "available=true" >> "$GITHUB_OUTPUT"
           {
             echo '## Disposable emulator · synthetic fixtures'
             echo '```text'
@@ -116,21 +111,10 @@ jobs:
             value=$(<"$log")
             printf '::notice title=tama-emulator-%s::%s\n' "$(basename "$log" .log)" "${value//$'\n'/%0A}"
           done
-      - name: Retain only screenshots and sanitized logs (no APKs)
-        if: always() && steps.evidence.outputs.available == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tama-reference-evidence-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/tama-reference-evidence/*.png
-            ${{ runner.temp }}/tama-reference-evidence/*.log
-          retention-days: 3
-          if-no-files-found: error
 
   preview-reference:
-    # Allow a preview-only retry of the verified run; never rebuild or change the app to recover evidence.
-    needs: isolated-reference
-    if: ${{ always() && github.repository == 'DaniloXPTEAM/tama-v2' && (needs.isolated-reference.outputs.evidence == 'true' || contains(github.event.head_commit.message, '[reference-previews-only]')) }}
+    # Historical evidence only; verification pushes never upload new artifacts.
+    if: ${{ github.repository == 'DaniloXPTEAM/tama-v2' && contains(github.event.head_commit.message, '[reference-previews-only]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 6
     permissions:
@@ -145,8 +129,8 @@ jobs:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ contains(github.event.head_commit.message, '[reference-previews-only]') && '45059602837' || github.run_id }}
-          name: ${{ contains(github.event.head_commit.message, '[reference-previews-only]') && 'tama-reference-evidence-45059602837-1' || format('tama-reference-evidence-{0}-{1}', github.run_id, github.run_attempt) }}
+          run-id: '45059602837'
+          name: tama-reference-evidence-45059602837-1
           path: ${{ runner.temp }}/tama-reference-png
       - name: Prepare a bounded preview of the synthetic images only
         run: |

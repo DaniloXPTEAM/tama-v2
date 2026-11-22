@@ -1459,6 +1459,8 @@
     <string name="nm_auto_image_changed">A autorização de imagem, a conta ou a configuração mudou. Nenhum pedido de imagem foi enviado; revise as permissões e tente novamente.</string>
     <string name="nm_reference_edit_title">Editar com referência</string>
     <string name="nm_reference_edit_attachment">Anexe uma única imagem original legível em PNG, JPEG ou WebP nesta mensagem. Nenhum pedido de edição foi enviado.</string>
+    <string name="nm_reference_edit_fresh_message">Anexe a foto original a uma nova mensagem em vez de substituir uma mensagem anterior. Nenhum pedido de edição foi enviado.</string>
+    <string name="nm_reference_edit_compacting">Aguarde o fim do resumo da conversa e envie a edição. Nenhum pedido de edição foi enviado.</string>
     <string name="nm_reference_edit_route">O modelo de imagem configurado não tem rota confirmada para esta edição com referência. Confira o modelo de imagem em Configurações.</string>
     <string name="nm_reference_edit_cost">A permissão geral para pedidos de custo não comprovado bloqueou esta edição Manual. A permissão de custo das rotas automáticas não se aplica. Nenhum pedido de edição foi enviado.</string>
     <string name="nm_reference_edit_diagnostic">Quando disponível, a seção de imagem mostra a rota local, os perfis, as permissões de custo e o resultado registrados na mesma tentativa.</string>

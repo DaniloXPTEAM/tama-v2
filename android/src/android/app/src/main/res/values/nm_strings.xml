@@ -1438,6 +1438,8 @@
     <string name="nm_auto_image_changed">Image permission, account or configuration changed. No image request was sent; review the model permissions and try again.</string>
     <string name="nm_reference_edit_title">Edit with a reference</string>
     <string name="nm_reference_edit_attachment">Attach one readable original PNG, JPEG or WebP to this message. No edit request was sent.</string>
+    <string name="nm_reference_edit_fresh_message">Attach the original photo to a new message instead of replacing a previous chat message. No edit request was sent.</string>
+    <string name="nm_reference_edit_compacting">Wait for the conversation summary to finish, then send the edit. No edit request was sent.</string>
     <string name="nm_reference_edit_route">The configured image model has no confirmed route for this reference edit. Check the image model in Settings.</string>
     <string name="nm_reference_edit_cost">The general permission for model requests with unverified cost blocked this Manual edit. Automatic cost permission does not apply. No edit request was sent.</string>
     <string name="nm_reference_edit_diagnostic">When available, the image section shows the local route, profiles, cost permissions and outcome recorded during the same attempt.</string>

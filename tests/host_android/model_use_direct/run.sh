@@ -67,7 +67,7 @@ kotlinc -nowarn -cp "$CP" -include-runtime -d "$OUT/model-use-host.jar" \
     "$MAIN/ai/tama/router/ModelRouter.kt" \
     "$MAIN/ai/tama/router/CapabilityEvidence.kt" \
     "$MAIN/ai/tama/router/Profile.kt" \
-    "$MAIN"/ai/tama/router/{GroupFallback,ImageTurnGuard,ShortcutParser,TurnRouter,TurnRequestPlanner}.kt \
+    "$MAIN"/ai/tama/router/{GroupFallback,ImageTurnGuard,ReferenceEditIntent,ShortcutParser,TurnRouter,TurnRequestPlanner}.kt \
     "$MAIN"/ai/tama/chat/{AttachmentVision,CompactFullPrompt,PromptProfiles,PromptSize}.kt \
     "$MAIN"/ai/tama/media/{ImageRawToolFilter,ImageToolStream}.kt \
     "$MAIN"/io/github/nanomuse/chat/{PromptCacheLayout,PromptDiet}.kt \

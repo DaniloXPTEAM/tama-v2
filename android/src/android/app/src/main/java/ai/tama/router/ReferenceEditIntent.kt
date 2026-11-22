@@ -2,8 +2,10 @@ package ai.tama.router
 
 /** A standalone local edit, not a model action or permission to send the file. */
 internal object ReferenceEditIntent {
-    private const val CLAUSE = "(?:^|[,.!]\\s*|\\b(?:mas|but|e|and|so|apenas|somente|just|only)\\s+)"
-    private val photo = Regex("\\b(?:foto|imagem|picture|image|photo)\\b")
+    // A new line can introduce an edit *or* another action. Apply the same
+    // boundary to both recognizers so formatting never hides a second action.
+    private const val CLAUSE = "(?:^|[,.!\\r\\n]\\s*|\\b(?:mas|but|e|and|so|apenas|somente|just|only)\\s+)"
+    private val photo = Regex("\\b(?:fotos?|imagem|imagens|pictures?|images?|photos?)\\b")
     private val edit = Regex(CLAUSE + "(?:(?:por favor|please)\\s+)?" +
         "(?:edita|edite|altera|altere|muda|mude|troca|troque|ajusta|ajuste|remove|remova|" +
         "substitui|substitua|retoca|retoque|edit|change|replace|remove|adjust|retouch)\\s+" +
@@ -19,12 +21,14 @@ internal object ReferenceEditIntent {
     private val conditionalOrNegated = Regex("\\b(?:nao|nunca|se|caso|talvez|not|never|if|unless|maybe|don'?t)\\b")
 
     fun select(text: String, hasImage: Boolean, person: Boolean, parallelTest: Boolean): Shortcut.ReferenceEdit? {
-        if (!parallelTest || !person || text.length !in 1..4_000 || text.contains("[Pasted#") ||
-            text.any { it in "\n\r?;`<>\"“”|&" || it.isISOControl() }) return null
-        val normalized = ShortcutParser.normalized(text.trim())
+        if (!parallelTest || !person || text.any { it.isISOControl() && it !in "\t\r\n" }) return null
+        val caption = text.trim()
+        if (caption.length !in 1..4_000 || caption.contains("[Pasted#") ||
+            caption.any { it in "\t?;`<>\"“”|&" }) return null
+        val normalized = ShortcutParser.normalized(caption)
         if (!hasImage && !photo.containsMatchIn(normalized)) return null
         if (conditionalOrNegated.containsMatchIn(normalized) || otherAction.containsMatchIn(normalized) ||
             !edit.containsMatchIn(normalized)) return null
-        return Shortcut.ReferenceEdit(text.trim())
+        return Shortcut.ReferenceEdit(caption)
     }
 }
