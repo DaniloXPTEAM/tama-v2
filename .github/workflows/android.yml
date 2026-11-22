@@ -3,9 +3,6 @@ name: Android verification without uploads
 on:
   push:
     branches: ["arena/d9e25272-tama-v2", "arena/a4704b56-tama-v2"]
-    paths-ignore:
-      - .github/workflows/tama-v2-test-download-once.yml
-      - .github/workflows/android.yml # one-shot packaging add/cleanup only
   workflow_dispatch:
     inputs:
       deliver_to_drive:
