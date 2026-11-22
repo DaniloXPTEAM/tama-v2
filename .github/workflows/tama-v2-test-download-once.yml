@@ -131,6 +131,7 @@ jobs:
               raise SystemExit('Encrypted Drive authorization not found. No APK bytes sent.')
           PY
           cat > "$transport/drive-upload.py" <<'PY'
+          from contextlib import closing
           import hashlib, http.client, re, sys
           from pathlib import Path
           from urllib.parse import parse_qs, urlsplit
@@ -208,7 +209,7 @@ jobs:
           def main():
               operation, uri, *args = sys.argv[1:]
               p = endpoint(Path(uri).read_text(encoding='ascii').strip())
-              with http.client.HTTPSConnection('www.googleapis.com', timeout=30) as conn:
+              with closing(http.client.HTTPSConnection('www.googleapis.com', timeout=30)) as conn:
                   if operation == 'check':
                       result, offset, mode = send(conn, p, None, 0, None, 'auto')
                       if result != 'active' or offset != 0:
