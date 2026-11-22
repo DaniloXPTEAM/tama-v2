@@ -1,5 +1,5 @@
 name: Tama V2 Test signed APK for private delivery
-run-name: 'Tama V2 Test assinado · entrega privada (e15feb1)'
+run-name: 'Tama V2 Test assinado · Drive restrito (e15feb1)'
 
 on:
   push:
@@ -21,7 +21,7 @@ env:
 jobs:
   tama-test-apk:
     # The push starts this one-time delivery; build and test only the pinned
-    # Habitat source above. Keep this separate from main delivery.
+    # Test source above. Keep this separate from main delivery.
     if: >-
       ${{ github.event_name == 'push'
           && github.repository == 'DaniloXPTEAM/tama-v2'
@@ -63,6 +63,201 @@ jobs:
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/check-runs"; then
             echo 'Public certificate was published as a job annotation instead.'
           fi
+      - name: Authorize the one-file restricted Drive upload
+        shell: bash
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          transport="$RUNNER_TEMP/tama-apk-transport"
+          export transport
+          # The URI is scoped to one new file in the owner's restricted Drive folder.
+          # It travels only encrypted to this run's public certificate.
+          python3 - <<'PY'
+          import base64, json, os, subprocess, time, urllib.request
+          from urllib.parse import urlsplit
+          from pathlib import Path
+
+          d = Path(os.environ['transport'])
+          tag = 'TAMA-INTAKE ' + os.environ['GITHUB_RUN_ID'] + '.' + os.environ['GITHUB_RUN_ATTEMPT'] + ' '
+          source = os.environ['TAMA_TEST_SOURCE_SHA']
+          api = os.environ['GITHUB_API_URL'] + '/repos/' + os.environ['GITHUB_REPOSITORY']
+          (d/'author.der').write_bytes(base64.b64decode(os.environ['TAMA_INTAKE_AUTH_PUBLIC_DER'], validate=True))
+          subprocess.run(['openssl', 'pkey', '-pubin', '-inform', 'DER', '-in', d/'author.der', '-out', d/'author.pem'], check=True)
+
+          def check(body):
+              lines = [line[len(tag):] for line in body.splitlines() if line.startswith(tag)]
+              if len(lines) != 1 or len(lines[0]) > 14_000:
+                  return False
+              try:
+                  wrapped = base64.b64decode(lines[0], validate=True)
+                  dec = subprocess.run(['openssl', 'cms', '-decrypt', '-binary', '-inform', 'DER',
+                      '-inkey', d/'runner.key', '-recip', d/'runner.pem'], input=wrapped, capture_output=True)
+                  if dec.returncode or len(dec.stdout) > 10_000:
+                      return False
+                  envelope = json.loads(dec.stdout)
+                  payload = base64.b64decode(envelope['payload'], validate=True)
+                  (d/'descriptor.json').write_bytes(payload)
+                  (d/'descriptor.sig').write_bytes(base64.b64decode(envelope['signature'], validate=True))
+                  sig = subprocess.run(['openssl', 'pkeyutl', '-verify', '-rawin', '-pubin', '-inkey', d/'author.pem',
+                      '-in', d/'descriptor.json', '-sigfile', d/'descriptor.sig'], capture_output=True)
+                  if sig.returncode:
+                      return False
+                  desc = json.loads(payload)
+                  u = urlsplit(desc['url'])
+                  if (desc['source'] != source or desc['run'] != tag.split()[1]
+                      or u.scheme != 'https' or u.netloc != 'www.googleapis.com'
+                      or u.path != '/upload/drive/v3/files' or u.fragment):
+                      return False
+                  (d/'drive-session').write_text(desc['url'], encoding='ascii')
+                  return True
+              except (OSError, TypeError, ValueError, KeyError):
+                  return False
+
+          deadline = time.monotonic() + 300
+          while time.monotonic() < deadline:
+              try:
+                  req = urllib.request.Request(api + '/issues/7/comments?per_page=50',
+                      headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'tama-private-apk-transfer'})
+                  with urllib.request.urlopen(req, timeout=12) as response:
+                      comments = json.loads(response.read(1_000_000))
+                  if isinstance(comments, list) and any(check(c['body']) for c in reversed(comments) if c.get('body')):
+                      print('Encrypted one-file Drive authorization verified.')
+                      break
+              except (OSError, TypeError, ValueError, KeyError):
+                  pass
+              time.sleep(10)
+          else:
+              raise SystemExit('Encrypted Drive authorization not found. No APK bytes sent.')
+          PY
+          cat > "$transport/drive-upload.py" <<'PY'
+          import hashlib, http.client, re, sys
+          from pathlib import Path
+          from urllib.parse import parse_qs, urlsplit
+
+          CHUNK = 256 * 1024
+          MIME = 'application/vnd.android.package-archive'
+
+
+          class UploadStopped(Exception):
+              pass
+
+
+          def endpoint(url):
+              u = urlsplit(url)
+              if (u.scheme != 'https' or u.netloc != 'www.googleapis.com'
+                  or u.path != '/upload/drive/v3/files' or u.fragment or not u.query.isascii()):
+                  raise UploadStopped('The one-time upload session is not a Google Drive file upload.')
+              fields = parse_qs(u.query, strict_parsing=True)
+              if (fields.get('uploadType') != ['resumable'] or len(fields.get('upload_id', [])) != 1
+                  or not re.fullmatch(r'[A-Za-z0-9_-]{16,512}', fields['upload_id'][0])):
+                  raise UploadStopped('The Google Drive upload reservation is invalid.')
+              return f'{u.path}?{u.query}'
+
+
+          def send(conn, path, data, offset, size, mode):
+              query = data is None
+              final = not query and offset + len(data) == size
+              total = '*' if size is None else str(size)
+              headers = {'Content-Length': str(0 if query else len(data))}
+              if mode != 'command':
+                  headers['Content-Range'] = f'bytes */{total}' if query else f'bytes {offset}-{offset+len(data)-1}/{total}'
+              if mode != 'range':
+                  headers['X-Goog-Upload-Command'] = 'query' if query else ('upload, finalize' if final else 'upload')
+                  if size is not None:
+                      headers['X-Goog-Upload-Total-Size'] = total
+                  if not query:
+                      headers['X-Goog-Upload-Offset'] = str(offset)
+              if not query:
+                  headers['Content-Type'] = MIME
+              conn.request('PUT', path, body=b'' if query else data, headers=headers)
+              with conn.getresponse() as reply:
+                  status = reply.status
+                  hdr = {k.lower(): v for k, v in reply.getheaders()}
+                  reply.read()
+              return state(status, hdr, final)
+
+
+          def state(status, headers, final=False):
+              if 'location' in headers or status in (401, 403, 404, 410):
+                  raise UploadStopped(f'Drive upload session not available (HTTP {status}).')
+              server_state = headers.get('x-goog-upload-status', '').lower()
+              if status < 400 and server_state == 'final':
+                  return 'complete', None, 'command'
+              if status == 308 or (status in (200, 201, 204) and server_state == 'active'):
+                  accepted = headers.get('x-goog-upload-size-received', '')
+                  span = headers.get('range', '')
+                  if span:
+                      match = re.fullmatch(r'bytes=0-([0-9]+)', span)
+                      if not match:
+                          raise UploadStopped('Drive returned an invalid byte range.')
+                      end = int(match.group(1)) + 1
+                      if accepted and (not accepted.isdecimal() or int(accepted) != end):
+                          raise UploadStopped('Drive returned inconsistent offsets.')
+                      received = end
+                  elif accepted.isdecimal():
+                      received = int(accepted)
+                  else:
+                      received = 0
+                  return 'active', received, ('range' if status == 308 else 'command')
+              if final and not server_state and status in (200, 201):
+                  return 'complete', None, 'range'
+              raise UploadStopped(f'Drive did not acknowledge the upload (HTTP {status}).')
+
+
+          def main():
+              operation, uri, *args = sys.argv[1:]
+              p = endpoint(Path(uri).read_text(encoding='ascii').strip())
+              with http.client.HTTPSConnection('www.googleapis.com', timeout=30) as conn:
+                  if operation == 'check':
+                      result, offset, mode = send(conn, p, None, 0, None, 'auto')
+                      if result != 'active' or offset != 0:
+                          raise UploadStopped('Expected an empty, active one-file Drive session.')
+                      Path(uri+'.mode').write_text(mode, encoding='ascii')
+                      print('Restricted Drive upload session verified. No APK bytes sent.')
+                      return
+                  if operation != 'upload':
+                      raise UploadStopped('Unexpected upload operation.')
+                  apk, size, sha = Path(args[0]), int(args[1]), args[2]
+                  if not 0 < size < 104_857_600 or apk.stat().st_size != size:
+                      raise UploadStopped('Unexpected APK size.')
+                  with apk.open('rb') as f:
+                      if hashlib.file_digest(f, 'sha256').hexdigest() != sha:
+                          raise UploadStopped('APK SHA-256 mismatch before upload.')
+                      f.seek(0)
+                      mode = Path(uri+'.mode').read_text('ascii')
+                      if mode not in ('range', 'command'):
+                          raise UploadStopped('Unknown resumable upload protocol.')
+                      offset = 0
+                      while offset < size:
+                          data = f.read(CHUNK)
+                          if not data:
+                              raise UploadStopped('APK ended before the expected final chunk.')
+                          stop = offset + len(data)
+                          result, received, _ = send(conn, p, data, offset, size, mode)
+                          if result == 'complete' and stop == size:
+                              print('Drive finalized the upload; awaiting independent hash and access checks.')
+                              return
+                          if result != 'active' or received != stop or stop >= size:
+                              raise UploadStopped('Unexpected offset or finalization by Drive; will not send another copy.')
+                          offset = stop
+                          if offset % (32*CHUNK) == 0:
+                              print(f'Drive acknowledged {offset}/{size} bytes.', flush=True)
+              raise UploadStopped('Upload ended without a final Drive receipt.')
+
+
+          if __name__ == '__main__':
+              try:
+                  main()
+              except UploadStopped as ex:
+                  print('::error::' + str(ex), file=sys.stderr)
+                  raise SystemExit(1)
+              except (OSError, http.client.HTTPException, ValueError):
+                  # Some HTTP errors can include the request target. Never log raw exceptions.
+                  print('::error::Drive upload interrupted. The one-time URI was not logged.', file=sys.stderr)
+                  raise SystemExit(1)
+          PY
+          python3 "$transport/drive-upload.py" check "$transport/drive-session"
       - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         with:
           distribution: temurin
@@ -224,7 +419,7 @@ jobs:
           printf 'apk_sha256=%s\nsize=%s\n' "$apk_sha256" "$size" >> "$GITHUB_OUTPUT"
           printf '::notice title=Tama V2 Test verified::source=%s; package=%s; versionCode=%s; versionName=%s; size=%s; APK SHA-256=%s; certificate SHA-256=%s\n' \
             "$TAMA_TEST_SOURCE_SHA" "$package" "$code" "$version" "$size" "$apk_sha256" "$actual"
-      - name: Transfer the verified APK encrypted to the authorized workspace
+      - name: Upload the verified APK to the restricted Drive session
         shell: bash
         env:
           APK_SHA256: ${{ steps.verified.outputs.apk_sha256 }}
@@ -232,93 +427,9 @@ jobs:
         run: |
           set +x
           set -euo pipefail
-          umask 077
           transport="$RUNNER_TEMP/tama-apk-transport"
-          export transport
-          # The public PR can carry only ciphertext. Never print the decrypted destination.
-          python3 - <<'PY'
-          import base64, json, os, re, subprocess, time, urllib.request
-          from pathlib import Path
-
-          d = Path(os.environ['transport'])
-          tag = 'TAMA-INTAKE ' + os.environ['GITHUB_RUN_ID'] + '.' + os.environ['GITHUB_RUN_ATTEMPT'] + ' '
-          source = os.environ['TAMA_TEST_SOURCE_SHA']
-          api = os.environ['GITHUB_API_URL'] + '/repos/' + os.environ['GITHUB_REPOSITORY']
-          (d/'author.der').write_bytes(base64.b64decode(os.environ['TAMA_INTAKE_AUTH_PUBLIC_DER'], validate=True))
-          subprocess.run(['openssl', 'pkey', '-pubin', '-inform', 'DER', '-in', d/'author.der', '-out', d/'author.pem'], check=True)
-
-          def check(body):
-              lines = [line[len(tag):] for line in body.splitlines() if line.startswith(tag)]
-              if len(lines) != 1 or len(lines[0]) > 14_000:
-                  return False
-              try:
-                  wrapped = base64.b64decode(lines[0], validate=True)
-                  dec = subprocess.run(['openssl', 'cms', '-decrypt', '-binary', '-inform', 'DER',
-                      '-inkey', d/'runner.key', '-recip', d/'runner.pem'], input=wrapped, capture_output=True)
-                  if dec.returncode or len(dec.stdout) > 10_000:
-                      return False
-                  envelope = json.loads(dec.stdout)
-                  payload = base64.b64decode(envelope['payload'], validate=True)
-                  (d/'descriptor.json').write_bytes(payload)
-                  (d/'descriptor.sig').write_bytes(base64.b64decode(envelope['signature'], validate=True))
-                  sig = subprocess.run(['openssl', 'pkeyutl', '-verify', '-rawin', '-pubin', '-inkey', d/'author.pem',
-                      '-in', d/'descriptor.json', '-sigfile', d/'descriptor.sig'], capture_output=True)
-                  if sig.returncode:
-                      return False
-                  desc = json.loads(payload)
-                  if (desc['source'] != source or desc['run'] != tag.split()[1]
-                      or not re.fullmatch(r'https://[0-9]{4,5}-[a-z0-9-]{8,64}\.e2b\.app/intake/[0-9a-f]{36}', desc['url'])):
-                      return False
-                  (d/'receiver.url').write_text(desc['url'], encoding='ascii')
-                  (d/'receiver.der').write_bytes(base64.b64decode(desc['cert'], validate=True))
-                  return True
-              except (OSError, TypeError, ValueError, KeyError):
-                  return False
-
-          deadline = time.monotonic() + 180
-          while time.monotonic() < deadline:
-              try:
-                  req = urllib.request.Request(api + '/issues/7/comments?per_page=50',
-                      headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'tama-private-apk-transfer'})
-                  with urllib.request.urlopen(req, timeout=12) as response:
-                      comments = json.loads(response.read(1_000_000))
-                  if isinstance(comments, list) and any(check(c['body']) for c in reversed(comments) if c.get('body')):
-                      print('Authorized encrypted transfer descriptor verified.')
-                      break
-              except (OSError, TypeError, ValueError, KeyError):
-                  pass
-              time.sleep(10)
-          else:
-              raise SystemExit('Authorized transfer descriptor not found. No APK bytes sent.')
-          PY
-          receiver=$(cat "$transport/receiver.url")
-          openssl x509 -inform DER -in "$transport/receiver.der" -out "$transport/receiver.pem"
-          # No redirects or fallback recipients. Only the encrypted envelope goes over this connection.
-          if ! health=$(curl --proto '=https' --tlsv1.2 -fsS --connect-timeout 12 --max-time 20 "$receiver/health" 2>/dev/null) ||
-             [[ "$health" != 'TAMA-PRIVATE-INTAKE-v1' ]]; then
-            echo '::error::The authorized private receiver was not available. No APK bytes sent.'
-            exit 1
-          fi
           apk="$RUNNER_TEMP/tama-v2-test-verified/$TAMA_TEST_APK_NAME"
-          test "$(sha256sum -- "$apk" | cut -d ' ' -f1)" = "$APK_SHA256"
-          test "$(stat -c %s -- "$apk")" = "$APK_SIZE"
-          openssl cms -encrypt -binary -aes-256-gcm -outform DER \
-            -in "$apk" -out "$transport/apk.envelope" "$transport/receiver.pem"
-          split -b 6M -d -a 2 -- "$transport/apk.envelope" "$transport/part."
-          shards=("$transport"/part.*)
-          test "${#shards[@]}" -le 16
-          for shard in "${shards[@]}"; do
-            digest=$(sha256sum -- "$shard" | cut -d ' ' -f1)
-            if ! ack=$(curl --proto '=https' --tlsv1.2 -fsS --retry 0 --connect-timeout 12 --max-time 100 \
-              -H 'Content-Type: application/octet-stream' -H "X-Tama-Part-SHA256: $digest" \
-              -H "X-Tama-Part-Count: ${#shards[@]}" --data-binary @"$shard" \
-              "$receiver/$GITHUB_RUN_ID/${shard##*.}" 2>/dev/null) || [[ "$ack" != "$digest" ]]; then
-              echo '::error::Encrypted transfer did not complete. Nothing was published on GitHub.'
-              exit 1
-            fi
-          done
-          printf '::notice title=Private APK transfer complete::source=%s; APK SHA-256=%s; size=%s; encrypted parts=%s\n' \
-            "$TAMA_TEST_SOURCE_SHA" "$APK_SHA256" "$APK_SIZE" "${#shards[@]}"
+          python3 "$transport/drive-upload.py" upload "$transport/drive-session" "$apk" "$APK_SIZE" "$APK_SHA256"
       - name: Remove the runner's local delivery files
         if: ${{ always() }}
         shell: bash
