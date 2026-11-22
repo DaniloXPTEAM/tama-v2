@@ -26,6 +26,8 @@ data class BrowserActionResult(
      * sometimes surfacing as empty get_text results.
      */
     val tabId: Int? = null,
+    val timedOut: Boolean = false, // nanoMuse: distinguish a navigation deadline from success.
+    val readableText: String? = null, // nanoMuse: actual DOM text, not metadata or a thumbnail.
 ) {
     companion object {
         fun error(message: String) = BrowserActionResult(

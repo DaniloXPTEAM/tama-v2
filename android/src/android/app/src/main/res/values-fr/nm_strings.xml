@@ -1639,4 +1639,11 @@
     <string name="nm_habitat_workspace">Espace de travail</string>
     <string name="nm_habitat_workspace_hint">Aménagez le bureau et ouvrez les activités locales de votre compagnon.</string>
     <string name="nm_habitat_xp">%1$s / %2$s XP</string>
+    <string name="nm_browser_opened_without_text">Le navigateur a ouvert la page, mais n’en a extrait aucun texte.</string>
+    <string name="nm_browser_navigation_failed">Le navigateur n’a pas pu charger cette page.</string>
+    <string name="nm_browser_extraction_failed">Le navigateur n’a pas pu extraire le texte de la page.</string>
+    <string name="nm_vision_attachment_route">Cette pièce jointe nécessite un modèle de chat compatible avec les images. En mode manuel, vous pouvez aussi configurer un groupe de vision avec un modèle admissible.</string>
+    <string name="nm_vision_attachment_file">Aucun fichier lisible n’est disponible pour l’image jointe dans cette session. Joignez-la de nouveau.</string>
+    <string name="nm_vision_attachment_tools">Aucun outil ne peut lire l’image dans cette requête. Vérifiez le profil et ses limites ou choisissez un modèle de chat compatible avec les images.</string>
+    <string name="nm_vision_attachment_attempt">Une tentative de lecture de cette image a déjà eu lieu. L’application ne la renverra pas automatiquement.</string>
 </resources>

@@ -1642,4 +1642,11 @@
     <string name="nm_habitat_workspace">Spațiu de lucru</string>
     <string name="nm_habitat_workspace_hint">Amenajează biroul și deschide activitățile locale ale companionului.</string>
     <string name="nm_habitat_xp">%1$s / %2$s XP</string>
+    <string name="nm_browser_opened_without_text">Browserul a deschis pagina, dar nu a extras text.</string>
+    <string name="nm_browser_navigation_failed">Browserul nu a putut încărca această pagină.</string>
+    <string name="nm_browser_extraction_failed">Browserul nu a putut extrage textul paginii.</string>
+    <string name="nm_vision_attachment_route">Acest atașament necesită un model de chat eligibil care poate citi imagini. În modul Manual poți configura și un grup de viziune cu un model eligibil.</string>
+    <string name="nm_vision_attachment_file">În sesiune nu există un fișier lizibil pentru imaginea atașată. Atașeaz-o din nou.</string>
+    <string name="nm_vision_attachment_tools">Nu există un instrument de citire a imaginilor pentru această cerere. Verifică profilul și limitele modelului sau alege un model de chat care poate citi imagini.</string>
+    <string name="nm_vision_attachment_attempt">Citirea imaginii a fost deja încercată pentru această cerere. Aplicația nu o va trimite din nou automat.</string>
 </resources>

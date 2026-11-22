@@ -1634,4 +1634,11 @@
     <string name="nm_habitat_workspace">Ruang kerja</string>
     <string name="nm_habitat_workspace_hint">Hiaskan meja dan buka aktiviti setempat teman anda.</string>
     <string name="nm_habitat_xp">%1$s / %2$s XP</string>
+    <string name="nm_browser_opened_without_text">Pelayar membuka halaman tetapi tidak mengekstrak teks.</string>
+    <string name="nm_browser_navigation_failed">Pelayar tidak dapat memuatkan halaman ini.</string>
+    <string name="nm_browser_extraction_failed">Pelayar tidak dapat mengekstrak teks daripada halaman.</string>
+    <string name="nm_vision_attachment_route">Lampiran ini memerlukan model sembang yang layak dan boleh membaca imej. Dalam mod Manual, anda juga boleh menetapkan Kumpulan Penglihatan dengan model yang layak.</string>
+    <string name="nm_vision_attachment_file">Tiada fail sesi yang boleh dibaca untuk imej yang dilampirkan. Lampirkan semula.</string>
+    <string name="nm_vision_attachment_tools">Tiada alat bacaan imej bagi permintaan ini. Semak profil dan had model atau pilih model sembang yang boleh membaca imej.</string>
+    <string name="nm_vision_attachment_attempt">Apl sudah cuba membaca imej untuk permintaan ini. Apl tidak akan menghantarnya semula secara automatik.</string>
 </resources>

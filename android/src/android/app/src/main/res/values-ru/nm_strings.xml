@@ -1646,4 +1646,11 @@
     <string name="nm_habitat_workspace">Рабочее место</string>
     <string name="nm_habitat_workspace_hint">Обустройте стол и откройте локальные занятия питомца.</string>
     <string name="nm_habitat_xp">%1$s / %2$s XP</string>
+    <string name="nm_browser_opened_without_text">Браузер открыл страницу, но не извлёк текст.</string>
+    <string name="nm_browser_navigation_failed">Браузер не смог загрузить эту страницу.</string>
+    <string name="nm_browser_extraction_failed">Браузер не смог извлечь текст со страницы.</string>
+    <string name="nm_vision_attachment_route">Для этого вложения нужна подходящая модель чата с поддержкой изображений. В ручном режиме можно также настроить группу зрения с подходящей моделью.</string>
+    <string name="nm_vision_attachment_file">Файл вложенного изображения недоступен для чтения в этой сессии. Прикрепите его снова.</string>
+    <string name="nm_vision_attachment_tools">В этом запросе нет инструмента чтения изображений. Проверьте профиль и ограничения или выберите модель чата с поддержкой изображений.</string>
+    <string name="nm_vision_attachment_attempt">Для этого запроса уже была попытка прочитать изображение. Приложение не отправит его повторно автоматически.</string>
 </resources>

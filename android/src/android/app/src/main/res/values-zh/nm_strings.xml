@@ -1611,4 +1611,11 @@
     <string name="nm_habitat_workspace">宠物工作区</string>
     <string name="nm_habitat_workspace_hint">布置桌面并打开伙伴的本地活动。</string>
     <string name="nm_habitat_xp">%1$s / %2$s 经验</string>
+    <string name="nm_browser_opened_without_text">浏览器打开了网页，但没有提取文字。</string>
+    <string name="nm_browser_navigation_failed">浏览器未能加载此网页。</string>
+    <string name="nm_browser_extraction_failed">浏览器未能提取此网页的文字。</string>
+    <string name="nm_vision_attachment_route">此附件需要符合条件且能读取图片的聊天模型。在手动模式下，也可配置包含符合条件的模型的视觉模型组。</string>
+    <string name="nm_vision_attachment_file">此会话中没有可读取的图片附件文件。请重新添加。</string>
+    <string name="nm_vision_attachment_tools">此请求没有图片读取工具。请检查配置和模型限额，或选择能读取图片的聊天模型。</string>
+    <string name="nm_vision_attachment_attempt">此请求已尝试读取图片。应用不会自动重新发送。</string>
 </resources>

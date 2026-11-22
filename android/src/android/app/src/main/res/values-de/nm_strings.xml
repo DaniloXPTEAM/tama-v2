@@ -1638,4 +1638,11 @@
     <string name="nm_habitat_workspace">Arbeitsplatz</string>
     <string name="nm_habitat_workspace_hint">Gestalte den Schreibtisch und öffne die lokalen Aktivitäten deines Begleiters.</string>
     <string name="nm_habitat_xp">%1$s / %2$s XP</string>
+    <string name="nm_browser_opened_without_text">Der Browser hat die Seite geöffnet, aber keinen Text extrahiert.</string>
+    <string name="nm_browser_navigation_failed">Der Browser konnte diese Seite nicht laden.</string>
+    <string name="nm_browser_extraction_failed">Der Browser konnte keinen Text aus der Seite extrahieren.</string>
+    <string name="nm_vision_attachment_route">Für diesen Anhang ist ein geeignetes Chatmodell mit Bildeingabe nötig. Im manuellen Modus kannst du auch eine Bildlesegruppe mit einem geeigneten Modell einrichten.</string>
+    <string name="nm_vision_attachment_file">Für das angehängte Bild ist keine lesbare Sitzungsdatei verfügbar. Hänge es erneut an.</string>
+    <string name="nm_vision_attachment_tools">Für diese Anfrage ist kein Werkzeug zum Lesen von Bildern verfügbar. Prüfe das Profil und die Modellgrenzen oder wähle ein Chatmodell mit Bildeingabe.</string>
+    <string name="nm_vision_attachment_attempt">Für diese Anfrage wurde bereits versucht, das Bild zu lesen. Die App sendet es nicht erneut automatisch.</string>
 </resources>

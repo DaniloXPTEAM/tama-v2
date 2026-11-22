@@ -31,6 +31,9 @@ kotlinc -cp "$CP" -include-runtime -d "$OUT/chat-setup-tests.jar" \
     "$MAIN/ai/tama/chat/ChatSetupLaunch.kt" \
     "$MAIN/com/openminis/app/data/db/MessageEntity.kt" \
     "$MAIN/com/openminis/app/data/model/AgentContentPart.kt" \
+    "$MAIN/ai/tama/tools/BrowserFollowThrough.kt" \
+    "$MAIN"/com/openminis/app/browser/{BrowserAction,BrowserActionResult}.kt \
+    "$MAIN/com/openminis/app/tools/ToolExecutionResult.kt" \
     "$MAIN/io/github/nanomuse/hub/HeadlessTurn.kt" \
     "$MAIN/io/github/nanomuse/hub/HubTasks.kt" \
     "$MAIN/io/github/nanomuse/hub/LiveTurn.kt" \

@@ -1638,4 +1638,11 @@
     <string name="nm_habitat_workspace">Çalışma alanı</string>
     <string name="nm_habitat_workspace_hint">Masayı düzenleyin ve dostunuzun yerel etkinliklerini açın.</string>
     <string name="nm_habitat_xp">%1$s / %2$s XP</string>
+    <string name="nm_browser_opened_without_text">Tarayıcı sayfayı açtı ancak metin çıkarmadı.</string>
+    <string name="nm_browser_navigation_failed">Tarayıcı bu sayfayı yükleyemedi.</string>
+    <string name="nm_browser_extraction_failed">Tarayıcı sayfadaki metni çıkaramadı.</string>
+    <string name="nm_vision_attachment_route">Bu ek için görselleri okuyabilen uygun bir sohbet modeli gerekir. Elle seçim modunda uygun bir model içeren Görü Grubu da ayarlayabilirsiniz.</string>
+    <string name="nm_vision_attachment_file">Ekli görsel için bu oturumda okunabilir bir dosya yok. Görseli yeniden ekleyin.</string>
+    <string name="nm_vision_attachment_tools">Bu istekte görsel okuma aracı yok. Profili ve model sınırlarını kontrol edin veya görsel okuyabilen bir sohbet modeli seçin.</string>
+    <string name="nm_vision_attachment_attempt">Bu istek için görseli okuma girişimi zaten yapıldı. Uygulama görseli otomatik olarak yeniden göndermeyecek.</string>
 </resources>

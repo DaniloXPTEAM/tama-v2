@@ -1,0 +1,147 @@
+package ai.tama.chat
+
+import ai.tama.router.Need
+import ai.tama.router.Profile
+import ai.tama.router.ProviderBudget
+import ai.tama.router.ToolGroup
+import ai.tama.router.TurnRequestPlanner
+import ai.tama.router.TurnRouter
+import com.openminis.app.data.model.AgentContentPart
+import com.openminis.app.data.model.AgentToolDefinition
+import com.openminis.app.data.model.LLMMessage
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.nio.file.Files
+
+class AttachmentVisionTest {
+    @get:Rule val files = TemporaryFolder()
+    private val uploaded = "/var/minis/attachments/uploads/fixture.png"
+    private val image = AgentContentPart.ImageData(byteArrayOf(1, 2), "image/png", linuxPath = uploaded)
+    private val originals = listOf(AgentToolDefinition("read_image", "Read attached file", emptyMap()),
+        AgentToolDefinition("generate_image", "Make a new image", emptyMap()),
+        AgentToolDefinition("browser_use", "Read web content", emptyMap()))
+    private val input = PromptProfiles.Input("TAMA", "TAMA fixture", emptyList(), emptyList(), null)
+    private val plain = TurnRouter.route("O que você vê?", hasImageAttachment = true)
+
+    @Test fun stopAndResumeKeepTheReservationEvenWithoutAResultRow() {
+        val reads = AttachmentVision.RequestReads()
+        val first = reads.forRequest("user-row-1")
+        assertTrue(first.take())
+        assertSame(first, reads.forRequest("user-row-1"))
+        assertFalse(reads.forRequest("user-row-1").take())
+        assertTrue(reads.forRequest("user-row-2").take())
+        assertFalse(reads.forRequest(null).take())
+        assertFalse(AttachmentVision.RequestReads().forRequest("user-row-1", alreadyReturned = true).take())
+    }
+
+    @Test fun bareImageQuestionOffersReadSchemaButNotGeneration() {
+        assertEquals(Profile.LEAN, plain.profile)
+        assertTrue(Need.VISION in plain.needs)
+        val route = AttachmentVision.withReadTool(plain, override = null)
+        val attempt = checkNotNull(TurnRequestPlanner.prepare(input, originals, route, ProviderBudget()) { _, _ -> 30 })
+        assertEquals(Profile.BASIC, attempt.route.profile)
+        assertEquals(listOf("read_image"), attempt.tools.map { it.name })
+        assertEquals(plain, AttachmentVision.withNativeVision(attempt.route))
+    }
+
+    @Test fun overrideBudgetAndMissingCapabilityNeverCreateATool() {
+        val lean = AttachmentVision.withReadTool(plain, override = Profile.LEAN)
+        assertTrue(PromptProfiles.tools(lean.profile, originals, lean.hints).isEmpty())
+        val capped = AttachmentVision.withReadTool(plain.copy(budgetLimited = true), override = null)
+        assertEquals(Profile.LEAN, capped.profile)
+        val route = AttachmentVision.withReadTool(plain, override = null)
+        assertTrue(PromptProfiles.tools(route.profile, originals.filterNot { it.name == "read_image" }, route.hints).isEmpty())
+        val fit = checkNotNull(TurnRequestPlanner.prepare(input, originals, route, ProviderBudget(tokensPerMinute = 60)) { _, tools ->
+            if (tools.isEmpty()) 15 else 50
+        })
+        assertTrue(fit.tools.isEmpty())
+        assertTrue(fit.route.budgetLimited)
+        assertEquals(Profile.LEAN, AttachmentVision.withReadTool(fit.route, override = null).profile)
+    }
+
+    @Test fun requestViewDoesNotMoveAPathFromAnotherAttachmentOrModifyHistory() {
+        val user = LLMMessage(LLMMessage.Role.USER, "What do you see?", contentParts = listOf(
+            AgentContentPart.Text("What do you see?"), image.copy(linuxPath = null), image), dbMessageId = "user-row")
+        val receipt = LLMMessage(LLMMessage.Role.USER, "", contentParts = listOf(
+            AgentContentPart.ToolResult("read-1", "read_image", "fixture description")))
+        val history = listOf(user, receipt)
+        val projected = AttachmentVision.forTextModel(history)
+        assertEquals(listOf(null, uploaded), AttachmentVision.paths(user))
+        assertEquals("user-row", projected[0].dbMessageId)
+        assertEquals("What do you see?", (projected[0].contentParts[0] as AgentContentPart.Text).text)
+        assertTrue((projected[0].contentParts[1] as AgentContentPart.Text).text.contains("no readable session file"))
+        assertTrue((projected[0].contentParts[2] as AgentContentPart.Text).text.contains(uploaded))
+        assertTrue(projected[0].contentParts.none { it is AgentContentPart.ImageData })
+        assertTrue(projected[0].imageParts.isEmpty())
+        assertSame(receipt, projected[1])
+        assertSame(image, history[0].contentParts.last())
+    }
+
+    @Test fun fallbackDoesNotForwardToolPixelsToATextModel() {
+        val result = AgentContentPart.ToolResult("call", "read_image", "Metadata", imageData = image.data,
+            imageMimeType = "image/png", imageLinuxPath = uploaded)
+        val user = LLMMessage(LLMMessage.Role.USER, "", contentParts = listOf(result))
+        val projected = AttachmentVision.forTextModel(listOf(user)).single().contentParts.single() as AgentContentPart.ToolResult
+        assertEquals("call", projected.id)
+        assertTrue(projected.content.contains(uploaded))
+        assertNull(projected.imageData)
+        assertArrayEquals(image.data, result.imageData)
+    }
+
+    @Test fun legacyImagePartsAlsoProjectWithoutDroppingTheQuestion() {
+        val user = LLMMessage(LLMMessage.Role.USER, "Read this", listOf(LLMMessage.ImagePart(image.data, "image/png", uploaded)))
+        val projected = AttachmentVision.forTextModel(listOf(user)).single()
+        assertEquals("Read this", (projected.contentParts.first() as AgentContentPart.Text).text)
+        assertTrue(projected.imageParts.isEmpty())
+        assertArrayEquals(image.data, user.imageParts.single().data)
+        assertTrue((projected.contentParts.last() as AgentContentPart.Text).text.contains("is not an edit"))
+    }
+
+    @Test fun missingAndForeignSessionFilesDoNotQualify() {
+        val root = files.newFolder()
+        val own = File(root, "own/attachments/uploads/fixture.png").apply { parentFile!!.mkdirs(); writeBytes(image.data) }
+        val foreign = File(root, "other/attachments/uploads/fixture.png").apply { parentFile!!.mkdirs(); writeBytes(image.data) }
+        assertEquals(own.canonicalFile, AttachmentVision.sessionFile(root, "own", uploaded, own))
+        assertNull(AttachmentVision.sessionFile(root, "own", uploaded, File(own.parentFile, "missing.png")))
+        assertNull(AttachmentVision.sessionFile(root, "own", uploaded, foreign))
+        assertNull(AttachmentVision.sessionFile(root, "own", "/tmp/alias.png", foreign))
+        assertNull(AttachmentVision.sessionFile(root, "../own", uploaded, own))
+    }
+
+    @Test fun canonicalFileCannotBeAnAttachmentSymlinkOutsideItsOwner() {
+        val root = files.newFolder()
+        val outside = files.newFile("outside.png").apply { writeBytes(image.data) }
+        val alias = File(root, "own/attachments/uploads/fixture.png").apply { parentFile!!.mkdirs() }
+        Files.createSymbolicLink(alias.toPath(), outside.toPath())
+        assertNull(AttachmentVision.sessionFile(root, "own", uploaded, alias))
+    }
+
+    @Test fun aliasesResolveAndTraversalDoesNot() {
+        assertEquals(uploaded, AttachmentVision.linuxPath("minis://attachments/uploads/fixture.png"))
+        assertNull(AttachmentVision.linuxPath("minis://attachments/%2e%2e/browser/file.png"))
+        assertNull(AttachmentVision.linuxPath("minis://attachments/%"))
+        assertNull(AttachmentVision.linuxPath("relative.png"))
+    }
+
+    @Test fun oneNewUserTurnAllowsOneAttemptAndAReceiptNeverAllowsReplay() {
+        val one = AttachmentVision.ReadAttempt()
+        assertTrue(one.take())
+        assertFalse(one.take())
+        assertTrue(one.consumed)
+        assertFalse(AttachmentVision.ReadAttempt(alreadyReturned = true).take())
+        assertTrue(AttachmentVision.ReadAttempt().take())
+    }
+
+    @Test fun explicitLinkReadingSelectsBrowserOnlyInTheTestRoute() {
+        val text = "Leia https://example.test/solar e me diga a potência."
+        assertFalse(ToolGroup.WEB in TurnRouter.route(text).hints)
+        val action = TurnRouter.route(text, parallelTest = true)
+        assertEquals(Profile.BASIC, action.profile)
+        assertTrue(Need.TOOLS in action.needs)
+        assertEquals(listOf("browser_use"), PromptProfiles.tools(action.profile, originals, action.hints).map { it.name })
+        assertFalse(ToolGroup.WEB in TurnRouter.route("Explique o formato de https://example.test", parallelTest = true).hints)
+    }
+}

@@ -4,6 +4,9 @@ All notable changes to nanoMuse. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- Distinguished opening a page from extracting its text in Android Test, and showed the browser's actual result when a browser-only reply ended without text.
+- Fixed image attachment routing for text-only chat in Android Test. Offered image reading only with an eligible Manual Vision Group, kept native image input intact, and refused automatic retries of an auxiliary read.
+
 - Reorganized the Android Test Pet screen into a Habitat with visible care actions, scene backgrounds and local room customization. Kept the Pet's progress and care rules intact.
 
 - Displayed the saved image from an Android Test image tool call in chat, even when the model does not repeat the attachment link or agent steps are hidden.

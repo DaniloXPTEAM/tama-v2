@@ -1634,4 +1634,11 @@
     <string name="nm_habitat_workspace">작업 공간</string>
     <string name="nm_habitat_workspace_hint">책상을 꾸미고 친구의 로컬 활동을 열어 보세요.</string>
     <string name="nm_habitat_xp">%1$s / %2$s XP</string>
+    <string name="nm_browser_opened_without_text">브라우저에서 페이지를 열었지만 텍스트는 추출하지 않았습니다.</string>
+    <string name="nm_browser_navigation_failed">브라우저에서 이 페이지를 불러오지 못했습니다.</string>
+    <string name="nm_browser_extraction_failed">브라우저에서 페이지의 텍스트를 추출하지 못했습니다.</string>
+    <string name="nm_vision_attachment_route">이 첨부 파일을 읽으려면 이미지 입력을 지원하는 적격 채팅 모델이 필요합니다. 수동 모드에서는 적격 모델이 포함된 비전 그룹을 설정할 수도 있습니다.</string>
+    <string name="nm_vision_attachment_file">이 세션에 읽을 수 있는 첨부 이미지 파일이 없습니다. 이미지를 다시 첨부하세요.</string>
+    <string name="nm_vision_attachment_tools">이 요청에는 이미지 읽기 도구가 없습니다. 프로필과 모델 한도를 확인하거나 이미지를 읽을 수 있는 채팅 모델을 선택하세요.</string>
+    <string name="nm_vision_attachment_attempt">이 요청에서 이미 이미지 읽기를 시도했습니다. 앱은 이미지를 자동으로 다시 보내지 않습니다.</string>
 </resources>

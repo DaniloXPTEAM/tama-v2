@@ -1,9 +1,14 @@
 package io.github.nanomuse.hub
 
+import ai.tama.tools.BrowserFollowThrough
+import com.openminis.app.browser.BrowserAction
+import com.openminis.app.browser.BrowserActionResult
+import com.openminis.app.tools.ToolExecutionResult
 import com.openminis.app.data.db.MessageEntity
 import com.openminis.app.data.model.AgentContentPart
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import testfixtures.serialization.AssistantBlock
@@ -42,6 +47,43 @@ class SerializationFixtureHostTest {
         assertEquals("assistant", call.role)
         assertEquals("user", result.role)
         assertEquals("signature", JSONArray(call.partsJson).getJSONObject(1).getJSONObject("value").getString("thoughtSignature"))
+    }
+
+    @Test fun browserEvidenceAndVisionErrorSurviveTheActualRowSerializers() = runBlocking {
+        val serializer = SerializationFixture()
+        val datum = "Placa Solar: 200 W"
+        val output = BrowserFollowThrough.modelOutput(BrowserAction.GET_READABLE,
+            BrowserActionResult("Text: $datum", tabId = 2, readableText = datum))
+        val calls = row("calls", "assistant", serializer.assistant(listOf(
+            AssistantBlock("web-1", "tool_use", toolName = "browser_use"),
+            AssistantBlock("vision-1", "tool_use", toolName = "read_image"),
+        ), mapOf("web-1" to """{"action":"get_readable","tab_id":2}""")))
+        val receipt = checkNotNull(serializer.results(listOf(
+            AgentContentPart.ToolResult("web-1", "browser_use", output),
+            AgentContentPart.ToolResult("vision-1", "read_image", "Image description unavailable", isError = true),
+        )))
+        // Simulate reload from JSON, not from live object identity or the screenshot.
+        val requestParts = JSONArray(calls.partsJson)
+        val returns = JSONArray(receipt.partsJson)
+        for (index in 0 until requestParts.length()) {
+            val call = requestParts.getJSONObject(index).getJSONObject("value")
+            val result = returns.getJSONObject(index).getJSONObject("value")
+            assertEquals(call.getString("toolUseId"), result.getString("toolUseId"))
+            assertEquals(call.getString("name"), result.getString("name"))
+        }
+        val web = returns.getJSONObject(0).getJSONObject("value")
+        val vision = returns.getJSONObject(1).getJSONObject("value")
+        assertEquals(2, JSONObject(requestParts.getJSONObject(0).getJSONObject("value").getString("input")).getInt("tab_id"))
+        assertEquals(output, web.getString("output"))
+        assertTrue(web.getBoolean("success"))
+        assertFalse(vision.getBoolean("success"))
+        assertEquals("Image description unavailable", vision.getString("output"))
+
+        val turn = BrowserFollowThrough.Turn()
+        turn.record(BrowserAction.GET_READABLE, ToolExecutionResult(output, true, browserTabId = 2, browserReadText = datum))
+        assertEquals(datum, turn.terminal("", "stop")?.detail)
+        turn.otherWork()
+        assertNull(turn.terminal("", "stop")) // A local web excerpt cannot be a final response to both calls.
     }
 
     @Test fun escapedIdentifiersStillMatchAcrossTheActualSerializers() = runBlocking {

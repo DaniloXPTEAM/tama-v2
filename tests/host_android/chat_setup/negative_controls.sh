@@ -62,7 +62,9 @@ python3 "$HOST/prepare_serialization.py" "$OUT/serialization"
 cp "$MAIN/io/github/nanomuse/hub/HeadlessTurn.kt" "$OUT/no-pairing.kt"
 mutate "$OUT/no-pairing.kt" 'if (remaining[id] != name) { fail(); return }' 'if (false) { fail(); return }'
 compile "$OUT/no-pairing.jar" "$MAIN/com/openminis/app/data/db/MessageEntity.kt" \
-    "$MAIN/com/openminis/app/data/model/AgentContentPart.kt" "$OUT/no-pairing.kt" "$STUB/Room.kt" "$STUB/ChatSessionEntity.kt" \
+    "$MAIN/com/openminis/app/data/model/AgentContentPart.kt" "$MAIN/ai/tama/tools/BrowserFollowThrough.kt" \
+    "$MAIN"/com/openminis/app/browser/{BrowserAction,BrowserActionResult}.kt \
+    "$MAIN/com/openminis/app/tools/ToolExecutionResult.kt" "$OUT/no-pairing.kt" "$STUB/Room.kt" "$STUB/ChatSessionEntity.kt" \
     "$OUT/serialization/SerializationFixture.kt" "$OUT/serialization/RouteHistory.kt" "$HOST/SerializationFixtureHostTest.kt"
 expect_failure no-pairing io.github.nanomuse.hub.SerializationFixtureHostTest aDifferentResultNameCannotBeCrossed "$OUT/no-pairing.jar"
 

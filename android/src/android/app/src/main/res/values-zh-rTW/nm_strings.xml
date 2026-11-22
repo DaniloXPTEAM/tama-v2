@@ -1604,4 +1604,11 @@
     <string name="nm_habitat_workspace">寵物工作區</string>
     <string name="nm_habitat_workspace_hint">布置桌面並開啟夥伴的本機活動。</string>
     <string name="nm_habitat_xp">%1$s / %2$s 經驗</string>
+    <string name="nm_browser_opened_without_text">瀏覽器已開啟網頁，但未擷取文字。</string>
+    <string name="nm_browser_navigation_failed">瀏覽器無法載入此網頁。</string>
+    <string name="nm_browser_extraction_failed">瀏覽器無法擷取此網頁的文字。</string>
+    <string name="nm_vision_attachment_route">此附件需要符合條件且能讀取圖片的聊天模型。在手動模式下，也可以設定包含符合條件模型的視覺模型群組。</string>
+    <string name="nm_vision_attachment_file">這個工作階段沒有可讀取的圖片附件檔案。請重新附加。</string>
+    <string name="nm_vision_attachment_tools">此請求沒有圖片讀取工具。請檢查設定檔與模型限制，或選擇能讀取圖片的聊天模型。</string>
+    <string name="nm_vision_attachment_attempt">這項要求已嘗試讀取圖片。應用程式不會自動重新傳送。</string>
 </resources>

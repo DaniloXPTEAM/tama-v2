@@ -1634,4 +1634,11 @@
     <string name="nm_habitat_workspace">พื้นที่ทำงาน</string>
     <string name="nm_habitat_workspace_hint">จัดโต๊ะและเปิดกิจกรรมในเครื่องของเพื่อน</string>
     <string name="nm_habitat_xp">%1$s / %2$s XP</string>
+    <string name="nm_browser_opened_without_text">เบราว์เซอร์เปิดหน้าเว็บแล้ว แต่ไม่ได้ดึงข้อความออกมา</string>
+    <string name="nm_browser_navigation_failed">เบราว์เซอร์โหลดหน้าเว็บนี้ไม่ได้</string>
+    <string name="nm_browser_extraction_failed">เบราว์เซอร์ดึงข้อความจากหน้าเว็บไม่ได้</string>
+    <string name="nm_vision_attachment_route">ไฟล์แนบนี้ต้องใช้โมเดลแชทที่รองรับภาพและผ่านเงื่อนไข ในโหมดเลือกเอง คุณยังตั้งค่ากลุ่มวิชันที่มีโมเดลที่ผ่านเงื่อนไขได้</string>
+    <string name="nm_vision_attachment_file">ไม่มีไฟล์ภาพแนบที่อ่านได้ในเซสชันนี้ โปรดแนบภาพอีกครั้ง</string>
+    <string name="nm_vision_attachment_tools">คำขอนี้ไม่มีเครื่องมืออ่านภาพ โปรดตรวจสอบโปรไฟล์และข้อจำกัดของโมเดล หรือเลือกโมเดลแชทที่รองรับภาพ</string>
+    <string name="nm_vision_attachment_attempt">แอปได้ลองอ่านภาพสำหรับคำขอนี้แล้ว และจะไม่ส่งภาพซ้ำโดยอัตโนมัติ</string>
 </resources>

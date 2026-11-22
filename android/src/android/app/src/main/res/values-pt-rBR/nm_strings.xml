@@ -1704,4 +1704,11 @@
     <string name="nm_habitat_workspace">Área de trabalho do pet</string>
     <string name="nm_habitat_workspace_hint">Personalize a mesa e abra as atividades locais do seu companheiro.</string>
     <string name="nm_habitat_xp">%1$s / %2$s XP</string>
+    <string name="nm_browser_opened_without_text">O navegador abriu a página, mas não extraiu texto.</string>
+    <string name="nm_browser_navigation_failed">O navegador não conseguiu carregar esta página.</string>
+    <string name="nm_browser_extraction_failed">O navegador não conseguiu extrair texto da página.</string>
+    <string name="nm_vision_attachment_route">Este anexo precisa de um modelo de chat elegível que leia imagens. No modo Manual, você também pode configurar um Grupo de visão com um modelo elegível.</string>
+    <string name="nm_vision_attachment_file">Não há um arquivo legível na sessão para a imagem anexada. Anexe a imagem novamente.</string>
+    <string name="nm_vision_attachment_tools">A ferramenta de leitura de imagem não está disponível neste pedido. Revise o perfil e os limites ou escolha um modelo de chat com visão.</string>
+    <string name="nm_vision_attachment_attempt">A leitura da imagem já foi tentada neste pedido. O app não vai enviá-la de novo automaticamente.</string>
 </resources>

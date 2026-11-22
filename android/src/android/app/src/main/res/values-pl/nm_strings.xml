@@ -1646,4 +1646,11 @@
     <string name="nm_habitat_workspace">Miejsce pracy</string>
     <string name="nm_habitat_workspace_hint">Urządź biurko i otwórz lokalne aktywności towarzysza.</string>
     <string name="nm_habitat_xp">%1$s / %2$s XP</string>
+    <string name="nm_browser_opened_without_text">Przeglądarka otworzyła stronę, ale nie pobrała z niej tekstu.</string>
+    <string name="nm_browser_navigation_failed">Przeglądarka nie mogła wczytać tej strony.</string>
+    <string name="nm_browser_extraction_failed">Przeglądarka nie mogła odczytać tekstu strony.</string>
+    <string name="nm_vision_attachment_route">Ten załącznik wymaga dostępnego modelu czatu, który odczytuje obrazy. W trybie ręcznym możesz też skonfigurować grupę wizyjną z odpowiednim modelem.</string>
+    <string name="nm_vision_attachment_file">Brak pliku z załączonym obrazem, który można odczytać w tej sesji. Załącz go ponownie.</string>
+    <string name="nm_vision_attachment_tools">Dla tego żądania nie ma narzędzia do odczytu obrazu. Sprawdź profil i limity modelu lub wybierz model czatu, który odczytuje obrazy.</string>
+    <string name="nm_vision_attachment_attempt">Próba odczytania obrazu w tym żądaniu już się odbyła. Aplikacja nie wyśle go ponownie automatycznie.</string>
 </resources>

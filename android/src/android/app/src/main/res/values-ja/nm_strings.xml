@@ -1634,4 +1634,11 @@
     <string name="nm_habitat_workspace">作業スペース</string>
     <string name="nm_habitat_workspace_hint">机を整え、相棒のローカルアクティビティを開きます。</string>
     <string name="nm_habitat_xp">%1$s / %2$s XP</string>
+    <string name="nm_browser_opened_without_text">ブラウザーでページを開きましたが、テキストは抽出されませんでした。</string>
+    <string name="nm_browser_navigation_failed">ブラウザーでこのページを読み込めませんでした。</string>
+    <string name="nm_browser_extraction_failed">ブラウザーでページからテキストを抽出できませんでした。</string>
+    <string name="nm_vision_attachment_route">この添付画像を読むには、画像入力に対応した利用可能なチャットモデルが必要です。手動モードでは、対応モデルを含むビジョングループも設定できます。</string>
+    <string name="nm_vision_attachment_file">このセッションに読み取り可能な添付画像ファイルがありません。画像を添付し直してください。</string>
+    <string name="nm_vision_attachment_tools">このリクエストでは画像を読むツールを利用できません。プロファイルやモデルの上限を確認するか、画像入力に対応したチャットモデルを選んでください。</string>
+    <string name="nm_vision_attachment_attempt">このリクエストでは画像の読み取りがすでに試行されました。アプリは画像を自動で再送しません。</string>
 </resources>

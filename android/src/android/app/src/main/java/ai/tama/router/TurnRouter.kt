@@ -66,6 +66,10 @@ object TurnRouter {
         ToolGroup.SHELL to listOf("terminal", "comando", "shell", "command", "run script", "executar script"),
         ToolGroup.MEDIA to listOf("video", "videos", "audio", "clip", "video clip"),
     )
+    private val urlInText = Regex("(?i)https?://[^\\s<>]+")
+    private val browserVerbs = listOf("abra", "abre", "acesse", "entre", "leia", "ler", "resuma", "consulte",
+        "open", "visit", "read", "summarize", "extract")
+
     private val risky = listOf(
         "apaga", "apagar", "apague", "exclui", "excluir", "deleta", "delete", "remove file",
         "envia", "enviar", "envie", "manda", "mandar", "send message", "post", "publicar", "paga", "pagar", "pay",
@@ -80,10 +84,13 @@ object TurnRouter {
         hasImageAttachment: Boolean = false,
         hasFileAttachment: Boolean = false,
         preferTextCode: Boolean = false,
+        parallelTest: Boolean = false,
     ): Route.Chat {
         val normalized = normalize(text)
         val textRequested = textCode.containsMatchIn(normalized)
         val hints = groups.filterValues { containsAny(normalized, it) }.keys.toMutableSet()
+        // A direct request to read/open a link need not contain the word "site".
+        if (parallelTest && urlInText.containsMatchIn(text) && containsAny(normalized, browserVerbs)) hints += ToolGroup.WEB
         if (preferTextCode && textRequested) {
             if (containsAny(normalized, codeAction) || containsAny(normalized, fileTerms)) hints += ToolGroup.FILES
             else if (!hasFileAttachment) hints.remove(ToolGroup.FILES)

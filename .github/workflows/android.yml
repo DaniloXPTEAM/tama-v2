@@ -39,6 +39,7 @@ jobs:
             test_tama_key_probe_static test_tama_destination_audit test_tama_p0_1_chat_wiring \
             test_tama_test_signing_config test_tama_build_failure_summary \
             test_tama_private_drive test_tama_parallel_screens test_tama_round4_wiring
+          node --test tests/host_android/tool_continuation/BrowserDom.test.cjs
       - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         with:
           distribution: temurin
@@ -133,6 +134,11 @@ jobs:
             --tests 'ai.tama.net.GroqHistoryPolicyTest' \
             --tests 'ai.tama.net.GroqHistoryWireTest' \
             --tests 'ai.tama.net.ProviderHistoryInteroperabilityTest' \
+            --tests 'ai.tama.net.AgentToolContinuationWireTest' \
+            --tests 'ai.tama.net.VisionGroupDispatchWireTest' \
+            --tests 'com.openminis.app.tools.VisionAutomaticGuardTest' \
+            --tests 'ai.tama.tools.BrowserFollowThroughTest' \
+            --tests 'ai.tama.chat.AttachmentVisionTest' \
             --tests 'ai.tama.net.AutomaticFailureWireTest' \
             --tests 'ai.tama.net.GeminiDocumentedChatWireTest' \
             --tests 'ai.tama.net.FreeChatCompletionsWireTest' \
@@ -186,6 +192,8 @@ jobs:
             --tests 'ai.tama.net.GroqHistoryPolicyTest' \
             --tests 'ai.tama.net.GroqNormalHistoryWireTest' \
             --tests 'ai.tama.router.ShortcutParserTest' \
+            --tests 'ai.tama.chat.AttachmentVisionTest' \
+            --tests 'ai.tama.tools.BrowserFollowThroughTest' \
             --tests 'io.github.nanomuse.avatar.ImageModelRequestsTest' \
             --tests 'ai.tama.media.AutoImageSelectionTest' \
             --tests 'ai.tama.router.ModelRouteHistoryTest' \

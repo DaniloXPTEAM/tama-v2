@@ -1638,4 +1638,11 @@
     <string name="nm_habitat_workspace">Zona de trabajo</string>
     <string name="nm_habitat_workspace_hint">Personaliza el escritorio y abre las actividades locales de tu compañero.</string>
     <string name="nm_habitat_xp">%1$s / %2$s XP</string>
+    <string name="nm_browser_opened_without_text">El navegador abrió la página, pero no extrajo texto.</string>
+    <string name="nm_browser_navigation_failed">El navegador no pudo cargar esta página.</string>
+    <string name="nm_browser_extraction_failed">El navegador no pudo extraer texto de la página.</string>
+    <string name="nm_vision_attachment_route">Este adjunto requiere un modelo de chat apto para ver imágenes. En el modo manual también puedes configurar un grupo de visión con un modelo apto.</string>
+    <string name="nm_vision_attachment_file">No hay un archivo legible en esta sesión para la imagen adjunta. Vuelve a adjuntarla.</string>
+    <string name="nm_vision_attachment_tools">Esta solicitud no dispone de una herramienta de lectura de imágenes. Revisa el perfil y los límites o elige un modelo de chat con visión.</string>
+    <string name="nm_vision_attachment_attempt">Ya se intentó leer la imagen para esta solicitud. La aplicación no la enviará de nuevo automáticamente.</string>
 </resources>
