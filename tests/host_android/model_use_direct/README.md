@@ -17,8 +17,8 @@ text-only cost refusal before a pixel request, byte-preserving native vision
 versus text projection, and injected exception/cancellation of the extracted
 collection path. The saved-row decoder keeps the photos of marked edits and old,
 unmarked standalone edits in the UI without including them in later vision
-requests. A caption that asks to describe the photo still reaches native vision. The agent loop assembles nothing in
-these fixtures; tool results, UI and writes are substituted. In the normal
+requests. A caption that asks to describe the photo still reaches native vision.
+The agent loop assembles nothing in these fixtures; tool results, UI and writes are substituted. In the normal
 identity, the marker does not change history and Gemini's legacy `end_turn`
 when the reason is missing remains a control.
 

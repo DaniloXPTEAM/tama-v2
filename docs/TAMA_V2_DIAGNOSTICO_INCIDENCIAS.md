@@ -193,3 +193,19 @@ O emulador é isolado: a prova de transporte/bytes não mede fidelidade da
 edição na conta real. Para repetir o caso físico após confirmar um build
 novo, faça **uma nova mensagem** com a foto, não “Repetir” na antiga; confira
 se aparece **Editar com referência** e a Agnes, sem habilitar custo extra.
+
+### Evidência desta correção
+
+- No host, a mesma função de seleção do compositor foi extraída antes e depois
+  com estados sintéticos de anexo/origem. Sem formatação, ambos escolhem edição.
+  Com `LF` no fim ou uma foto compartilhada, o código anterior escolhe chat com
+  visão e o corrigido escolhe edição. “Descreva a foto” continua em visão. Os
+  testes de mídia, fila/histórico e transporte por loopback não tiveram falhas.
+- A [verificação Android de `b3af600`](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45069653907)
+  passou; a entrega foi pulada. O [emulador do mesmo commit](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45069653876)
+  confirmou as oito etapas da tela, inclusive aprovação única, bytes originais,
+  resultado exibido, fila, Stop, negação, reabertura e leitura separada. Nesse
+  ensaio, 5/6 testes passaram; o único que falhou foi a captura do teste de
+  geração sem referência, depois de conferir o PNG salvo. `29821f1` ajusta só a
+  captura daquele teste. Nenhuma execução usou a chave do Studio, enviou um
+  APK ou testou o POCO.

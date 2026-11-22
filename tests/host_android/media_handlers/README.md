@@ -6,13 +6,15 @@ and cost witnesses, and the media-service interfaces. The tests use in-memory
 media services or a loopback Agnes transport; **no real account or provider**
 is contacted. The two simulated package identities run the image and video
 handlers, diagnostics and session-binding checks. The latest run reported
-85 Test passes and 33 normal passes, with 1 and 53 assumption skips respectively
-and no JUnit failures (86 cases in each identity, including skips).
+86 Test passes and 34 normal passes, with 1 and 53 assumption skips respectively
+and no JUnit failures (87 cases in each identity, including skips).
 
 The reference editor tests use distinct synthetic PNGs, verify the original
 bytes and fresh permission, and exercise Stop before the transport boundary
 and during output encoding. The new PNG is removed if Stop wins during that
-write. The image service does not perform a real edit.
+write. The image service does not perform a real edit. The intent regression covers
+the reported caption with trailing and interior line breaks, while keeping
+questions, second actions and negation outside the standalone edit.
 
 The existing test classes use Mockito to create an Android `Context`. Because
 Mockito and the Android runtime are not part of this harness, `prepare_tests.py`
