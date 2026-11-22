@@ -1,5 +1,5 @@
 name: Tama V2 Test public signed APK
-run-name: 'Tama V2 Test assinado · download público do commit 255a8aa'
+run-name: 'Tama V2 Test assinado · Habitat (30a097d)'
 
 on:
   push:
@@ -10,15 +10,15 @@ permissions:
   contents: read
 
 env:
-  TAMA_TEST_SOURCE_SHA: '255a8aa171db886707edab1a3bb105b7a56d8afd'
-  TAMA_TEST_APK_NAME: Tama-V2-Test-255a8aa171db.apk
+  TAMA_TEST_SOURCE_SHA: '30a097d4d27b38d4bc3bd5c4c1da772da4654c6c'
+  TAMA_TEST_APK_NAME: Tama-V2-Test-Habitat-30a097d4d27b.apk
   EXPECTED_CERT_SHA256: 'E5:9C:BA:96:EF:A4:EB:21:9E:D5:A1:90:3F:D6:8F:87:AA:BB:6C:D2:75:07:CD:6F:88:D1:04:E2:5E:0F:93:4F'
   NDK_VERSION: 27.2.12479018
 
 jobs:
   tama-test-apk:
-    # The push runs this delivery workflow, but the APK source is the already
-    # verified commit below. Keep this exception separate from main delivery.
+    # The push starts this one-time delivery; build and test only the pinned
+    # Habitat source above. Keep this separate from main delivery.
     if: >-
       ${{ github.event_name == 'push'
           && github.repository == 'DaniloXPTEAM/tama-v2'
@@ -55,7 +55,7 @@ jobs:
           export GOROOT="$(go env GOROOT)" GOPATH="$(go env GOPATH)"
           export PATH="$GOPATH/bin:$PATH"
           bash scripts/android/build-natives.sh
-      - name: Assemble only the stably signed Tama V2 Test
+      - name: Assemble the stably signed Tama V2 Test and test Habitat preferences
         shell: bash
         working-directory: android/src/android
         env:
@@ -105,22 +105,31 @@ jobs:
             exit 1
           fi
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
-          # Keep Gradle output in memory; only fixed diagnostic categories can reach the Actions log.
+          # Keep Gradle output in memory; only fixed categories and checkout source locations can reach the log.
           python3 - <<'PY'
+          from pathlib import Path
           import runpy
           import subprocess
 
           build = subprocess.run([
-              './gradlew', ':app:assembleTamaTest', '--max-workers=1', '--console=plain', '--no-daemon',
+              './gradlew', ':app:assembleTamaTest', ':app:testTamaTestUnitTest',
+              '--tests', 'ai.tama.pet.HabitatAppearanceTest', '--max-workers=1', '--console=plain', '--no-daemon',
               '--no-build-cache', '--no-configuration-cache',
               '-Dorg.gradle.jvmargs=-Xmx4608m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8',
               '-Pkotlin.compiler.execution.strategy=in-process', '-Pkotlin.incremental=false',
           ], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
           if build.returncode:
-              categories = runpy.run_path('../../../scripts/android/summarize-build-failure.py')['categories']
-              for category in categories(build.stdout[-8_000_000:].decode('utf-8', 'replace'), build.returncode):
+              diagnostics = runpy.run_path('../../../scripts/android/summarize-build-failure.py')
+              output = build.stdout[-8_000_000:].decode('utf-8', 'replace')
+              for category in diagnostics['categories'](output, build.returncode):
                   print(f'::error title=Tama V2 Test build::{category}. Raw Gradle output was not logged.')
+              root = Path.cwd().resolve().parents[2]
+              for file, line in diagnostics['compiler_locations'](output, root):
+                  print(f'::error file={file},line={line},title=Tama V2 Test compile::Compiler error at this source location.')
+              for file, line in diagnostics['unit_test_locations'](Path('app/build/test-results/testTamaTestUnitTest'), root):
+                  print(f'::error file={file},line={line},title=Tama V2 Test JUnit::Unit test failed at this source location.')
               raise SystemExit(max(1, build.returncode))
+          print('Habitat appearance unit tests passed.')
           PY
       - name: Verify APK identity, version and stable signature
         id: verified
@@ -149,6 +158,13 @@ jobs:
             echo '::error::Unexpected APK ABI; nothing will be uploaded.'
             exit 1
           fi
+          resources=$("$tools/aapt" dump resources "$apk")
+          if [[ "$resources" != *:string/nm_habitat_title* || "$resources" != *:drawable/tama_habitat_atelier* ]]; then
+            echo '::error::The APK is missing Habitat resources; nothing will be uploaded.'
+            exit 1
+          fi
+          echo 'Habitat title and illustrated room found in the APK resource table.'
+          unset resources
           if ! signature=$("$tools/apksigner" verify --print-certs "$apk" 2>/dev/null); then
             echo '::error::The APK signature did not verify; nothing will be uploaded.'
             exit 1
