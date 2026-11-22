@@ -1471,6 +1471,8 @@
     <string name="nm_auto_cost_confirm_action">Permite posibile taxe</string>
     <string name="nm_auto_cost_cancel">Anulează</string>
     <string name="nm_auto_reason_consent">automatic use not authorized</string>
+    <string name="nm_vision_free_only">Modul exclusiv gratuit nu permite trimiterea imaginilor pentru analiză în chat.</string>
+    <string name="nm_auto_reason_transport">rută automată neacceptată</string>
     <string name="nm_auto_reason_capability">required capability not confirmed</string>
     <string name="nm_auto_reason_profile">tools do not fit this profile</string>
     <string name="nm_auto_reason_size">request size or output budget unavailable</string>
@@ -1494,6 +1496,7 @@
     <string name="nm_diagnostic_subtitle">Vezi și copiază datele aplicației</string>
     <string name="nm_diagnostic_slash_subtitle">Deschide raportul local fără a apela modelul</string>
     <string name="nm_diagnostic_privacy">Conține versiunea aplicației, API-ul Android, arhitectura, profilul conversației și tipul sau codul HTTP al ultimei erori, dacă sunt disponibile. Nu conține conversații, chei, nume de modele, adrese sau jurnale. Nu se trimite nimic automat.</string>
+    <string name="nm_diagnostic_models_local">ID-urile modelelor de pe acest dispozitiv. Aceste nume nu sunt copiate.</string>
     <string name="nm_diagnostic_copy">Copiază diagnosticul</string>
     <string name="nm_diagnostic_copied">Copiat în clipboard.</string>
     <string name="nm_diagnostic_copy_failed">Nu s-a putut copia. Încearcă din nou.</string>

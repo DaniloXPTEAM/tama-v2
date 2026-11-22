@@ -101,6 +101,37 @@ class DiagnosticReportTest {
         assertFalse(normal.contains("image_"))
     }
 
+    @Test fun `eligibility reports per-row gates without copying the local model labels`() {
+        val requires = setOf(DiagnosticReport.Requirement.CHAT, DiagnosticReport.Requirement.VISION)
+        val gate = DiagnosticReport.EligibilityGate.SELECTED
+        val selection = LocalEligibility.capture(requires, 40, 39, label = { "PRIVATE-MODEL-$it" }) { index ->
+            DiagnosticReport.EligibilityRow(0,
+                if (index == 0) setOf(DiagnosticReport.Requirement.VISION) else emptySet(),
+                index != 1, if (index == 0) DiagnosticReport.PriceEvidence.LIST_PRICE else DiagnosticReport.PriceEvidence.UNKNOWN,
+                when (index) {
+                    0 -> DiagnosticReport.EligibilityGate.FREE_ONLY_BLOCKED
+                    1 -> DiagnosticReport.EligibilityGate.NOT_APPROVED
+                    39 -> gate
+                    else -> DiagnosticReport.EligibilityGate.NOT_SELECTED
+                })
+        }
+        val attempt = DiagnosticReport.ImageAttempt(true, false, false, DiagnosticReport.SelectedProfile.AUTO,
+            DiagnosticReport.LastProfile.NOT_USED, DiagnosticReport.ImageLane.AUTOMATIC_VISION,
+            DiagnosticReport.ImageStage.AUTO_SELECTION, eligibility = selection.report)
+        val report = DiagnosticReport.format(snapshot().copy(imageAttempt = attempt))
+        val lines = report.lineSequence().toSet()
+        assertTrue("image_selection_needs=CHAT,VISION" in lines)
+        assertTrue("image_selection_selected=C40" in lines)
+        assertTrue("image_selection_candidates=40" in lines)
+        assertTrue("image_selection_C1=gate:FREE_ONLY_BLOCKED;missing:VISION;approved:YES;price:LIST_PRICE" in lines)
+        assertTrue("image_selection_C2=gate:NOT_APPROVED;missing:NONE;approved:NO;price:UNKNOWN" in lines)
+        assertTrue("image_selection_C40=gate:SELECTED;missing:NONE;approved:YES;price:UNKNOWN" in lines)
+        assertTrue("image_dispatch=NOT_SENT" in lines)
+        assertEquals(DiagnosticReport.MAX_ELIGIBILITY_ROWS, lines.count { it.startsWith("image_selection_C") })
+        assertEquals(40 to "PRIVATE-MODEL-39", selection.labels.last())
+        assertFalse(report.contains("PRIVATE-MODEL"))
+    }
+
     @Test fun `only known variants and processor names are shown`() {
         assertEquals(DiagnosticReport.Variant.NORMAL_DEBUG,
             DiagnosticReport.variant("ai.tama.assistant", "debug"))

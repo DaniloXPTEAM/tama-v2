@@ -1463,6 +1463,8 @@
     <string name="nm_auto_cost_confirm_action">อนุญาตค่าใช้จ่ายที่อาจเกิดขึ้น</string>
     <string name="nm_auto_cost_cancel">ยกเลิก</string>
     <string name="nm_auto_reason_consent">automatic use not authorized</string>
+    <string name="nm_vision_free_only">โหมดแชทฟรีเท่านั้นไม่อนุญาตให้ส่งภาพไปวิเคราะห์ในแชท</string>
+    <string name="nm_auto_reason_transport">ไม่รองรับเส้นทางอัตโนมัติ</string>
     <string name="nm_auto_reason_capability">required capability not confirmed</string>
     <string name="nm_auto_reason_profile">tools do not fit this profile</string>
     <string name="nm_auto_reason_size">request size or output budget unavailable</string>
@@ -1486,6 +1488,7 @@
     <string name="nm_diagnostic_subtitle">ดูและคัดลอกข้อมูลแอป</string>
     <string name="nm_diagnostic_slash_subtitle">เปิดรายงานในเครื่องโดยไม่เรียกใช้โมเดล</string>
     <string name="nm_diagnostic_privacy">มีเวอร์ชันแอป Android API สถาปัตยกรรม โปรไฟล์แชต และประเภทหรือรหัส HTTP ของข้อผิดพลาดล่าสุดเมื่อมีข้อมูล ไม่มีบทสนทนา คีย์ ชื่อโมเดล ที่อยู่ หรือบันทึก ไม่มีการส่งข้อมูลโดยอัตโนมัติ</string>
+    <string name="nm_diagnostic_models_local">รหัสโมเดลบนอุปกรณ์นี้ ชื่อเหล่านี้จะไม่ถูกคัดลอก</string>
     <string name="nm_diagnostic_copy">คัดลอกข้อมูลวินิจฉัย</string>
     <string name="nm_diagnostic_copied">คัดลอกไปยังคลิปบอร์ดแล้ว</string>
     <string name="nm_diagnostic_copy_failed">คัดลอกไม่ได้ ลองอีกครั้ง</string>

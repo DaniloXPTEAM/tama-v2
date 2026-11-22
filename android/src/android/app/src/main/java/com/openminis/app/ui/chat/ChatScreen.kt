@@ -582,9 +582,12 @@ fun ChatScreen(
         val compacting by viewModel.isCompacting.collectAsState()
         val failure by viewModel.nmDiagnosticFailure.collectAsState()
         val imageAttempt by viewModel.nmImageDiagnostic.collectAsState()
+        // nanoMuse: only the matching decision's labels are shown, outside the copied report.
+        val eligibility by viewModel.nmImageEligibility.collectAsState()
         ai.tama.diagnostics.DiagnosticDialog(
             snapshot = ai.tama.diagnostics.DiagnosticCapture.chat(selected, last, isStreaming, compacting, failure, imageAttempt),
             onDismiss = viewModel::nmDismissDiagnostic,
+            localModels = eligibility?.takeIf { it.report === imageAttempt?.eligibility }?.labels.orEmpty(),
         )
     }
     // nanoMuse: a rejected Android service request needs a persistent, actionable warning.

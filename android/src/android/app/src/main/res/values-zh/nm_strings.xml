@@ -1440,6 +1440,8 @@
     <string name="nm_auto_cost_confirm_action">允许可能产生的费用</string>
     <string name="nm_auto_cost_cancel">取消</string>
     <string name="nm_auto_reason_consent">未授权自动使用</string>
+    <string name="nm_vision_free_only">仅免费模式不允许将图片发送到聊天模型进行识别。</string>
+    <string name="nm_auto_reason_transport">不支持自动路由</string>
     <string name="nm_auto_reason_capability">所需能力未确认</string>
     <string name="nm_auto_reason_profile">工具不适合此配置</string>
     <string name="nm_auto_reason_size">无法确定请求大小或输出预算</string>
@@ -1463,6 +1465,7 @@
     <string name="nm_diagnostic_subtitle">查看并复制应用信息</string>
     <string name="nm_diagnostic_slash_subtitle">打开本地报告，不调用模型</string>
     <string name="nm_diagnostic_privacy">包含应用版本、Android API、架构、聊天配置，以及可用时的最近错误类型或 HTTP 状态。不含聊天内容、密钥、模型名称、地址或日志。不会自动发送。</string>
+    <string name="nm_diagnostic_models_local">此设备上的模型 ID。这些名称不会被复制。</string>
     <string name="nm_diagnostic_copy">复制诊断</string>
     <string name="nm_diagnostic_copied">已复制到剪贴板。</string>
     <string name="nm_diagnostic_copy_failed">无法复制，请重试。</string>

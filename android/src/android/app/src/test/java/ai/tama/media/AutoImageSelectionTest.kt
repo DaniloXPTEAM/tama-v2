@@ -282,17 +282,37 @@ class AutoImageSelectionTest {
                 Mockito.`when`(titleContext.getString(com.openminis.app.R.string.nm_reference_edit_title)).thenReturn("Edit with a reference")
                 val gate = AndroidMediaImageGate(titleContext, checkRisk = { _, _ -> GateOutcome.Allowed() },
                     actionTitle = com.openminis.app.R.string.nm_reference_edit_title)
+                ImageGen.save(f.context, agnes.id, AgnesImages.DEFAULT)
                 val editor = ReferenceImageEditor(f.context, services, gate, decodable = { true })
                 var evidence: DiagnosticReport.ImageAttempt? = null
                 suspend fun send() = editor.run(sid, request.prompt, 1, saved, freeOnly = true,
                     DiagnosticReport.SelectedProfile.AUTO) { evidence = it }
+                fun selection() = checkNotNull(evidence?.eligibility)
+                fun row() = selection().rows.single()
+                AutoModelStore.setApproved(f.context, identity, true) // Only chat, even on this exact entry.
                 assertTrue(send() is ReferenceImageEditor.Result.Blocked)
                 assertEquals(DiagnosticReport.ImageOutcome.AUTO_NO_EDIT_ROUTE, evidence?.outcome)
+                assertEquals(setOf(DiagnosticReport.Requirement.REFERENCE_EDIT), selection().required)
+                assertNull(selection().selectedSlot)
+                assertEquals(DiagnosticReport.EligibilityGate.NOT_APPROVED, row().gate)
+                assertEquals(DiagnosticReport.PriceEvidence.DECLARED_IMAGE, row().price)
+                assertTrue(row().missing.isEmpty())
+                assertFalse(row().approved)
                 assertNull(manager.pendingRequest.value)
                 assertEquals(0, server.requestCount)
 
                 assertTrue(AutoModelStore.saveReview(f.context, AutoModelStore.review(f.context, identity),
                     chat = false, image = true, edits = emptyMap()))
+                Mockito.`when`(f.repo.tamaPaymentRefused(agnes.id, AgnesImages.DEFAULT)).thenReturn(true)
+                assertTrue(send() is ReferenceImageEditor.Result.Blocked)
+                assertNull(selection().selectedSlot)
+                assertEquals(DiagnosticReport.EligibilityGate.PAYMENT_REQUIRED, row().gate)
+                assertEquals(DiagnosticReport.PriceEvidence.PAYMENT_REQUIRED, row().price)
+                assertTrue(row().approved && row().missing.isEmpty())
+                assertNull(manager.pendingRequest.value)
+                assertEquals(0, server.requestCount)
+                Mockito.`when`(f.repo.tamaPaymentRefused(agnes.id, AgnesImages.DEFAULT)).thenReturn(false)
+
                 val work = async { send() }
                 val dialog = withTimeout(5_000) { manager.pendingRequest.filterNotNull().first() }
                 assertEquals(sid, dialog.sessionId)
@@ -319,6 +339,9 @@ class AutoImageSelectionTest {
                 assertArrayEquals(photo, MediaStore(f.reopened()).loadMedia(saved.ref))
                 assertEquals(1, server.requestCount)
                 val attempt = checkNotNull(evidence)
+                assertEquals(1, selection().selectedSlot)
+                assertEquals(DiagnosticReport.EligibilityGate.SELECTED, row().gate)
+                assertTrue(row().approved && row().missing.isEmpty())
                 assertEquals(DiagnosticReport.ImageRoute.AUTOMATIC_AGNES_EDIT, attempt.route)
                 assertEquals(DiagnosticReport.ImageDispatch.IMAGE_SAVED, attempt.dispatch)
                 assertEquals(DiagnosticReport.ImageApproval.GRANTED_ONCE, attempt.approval)

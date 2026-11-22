@@ -1,6 +1,7 @@
 package ai.tama.media
 
 import ai.tama.diagnostics.DiagnosticReport
+import ai.tama.diagnostics.LocalEligibility
 import ai.tama.diagnostics.DiagnosticReport.ImageApproval
 import ai.tama.diagnostics.DiagnosticReport.ImageAttempt
 import ai.tama.diagnostics.DiagnosticReport.ImageDispatch as DispatchEvidence
@@ -43,6 +44,7 @@ internal class ReferenceImageEditor(
     suspend fun run(
         sessionId: String, prompt: String, attachedImageCount: Int, source: ReferenceEditAttachment.Saved?, freeOnly: Boolean,
         profile: DiagnosticReport.SelectedProfile = DiagnosticReport.SelectedProfile.UNAVAILABLE,
+        onSelection: (LocalEligibility) -> Unit = {},
         onEvidence: (ImageAttempt) -> Unit = {},
     ): Result = withContext(Dispatchers.IO) {
         if (BuildConfig.APPLICATION_ID != "ai.tama.assistant.tamav2test") return@withContext failed()
@@ -124,7 +126,10 @@ internal class ReferenceImageEditor(
             // Existing per-entry image review scopes the candidate; it never
             // grants permission to submit this photo. Scope/cost controls stay independent.
             val onlyDeclared = sessionRestricted || !generalCost || !cost() || !automaticCost
-            images.chooseReferenceEditor(onlyDeclared) ?: run {
+            images.chooseReferenceEditor(onlyDeclared) { decision ->
+                onSelection(decision)
+                record(evidence.copy(eligibility = decision.report))
+            } ?: run {
                 val problem = images.automaticSelectionProblem() ?: images.selectionProblem()
                 return@withContext block(ImageOutcome.AUTO_NO_EDIT_ROUTE, mediaSettings(
                     problem?.message ?: R.string.nm_reference_edit_route,

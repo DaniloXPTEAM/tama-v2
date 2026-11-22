@@ -16,9 +16,17 @@ object AutoImageRouter {
         val supportedTransport: Boolean,
         val confirmedImageGeneration: Boolean,
         val imageApproved: Boolean,
+        /** Availability of the exact route, independent of its image capability and consent. */
+        val accessBlock: AccessBlock? = null,
     )
 
-    enum class Reason { AMBIGUOUS, DISABLED, HIDDEN, NO_CREDENTIAL, UNSUPPORTED_TRANSPORT, UNKNOWN_CAPABILITY, NOT_APPROVED }
+    enum class AccessBlock(val reason: Reason) {
+        DESTINATION(Reason.DESTINATION_BLOCKED), PAYMENT(Reason.PAYMENT_REQUIRED), UNAVAILABLE(Reason.ROUTE_UNAVAILABLE),
+    }
+    enum class Reason {
+        AMBIGUOUS, DISABLED, HIDDEN, NO_CREDENTIAL, DESTINATION_BLOCKED, PAYMENT_REQUIRED, ROUTE_UNAVAILABLE,
+        UNSUPPORTED_TRANSPORT, UNKNOWN_CAPABILITY, NOT_APPROVED,
+    }
     data class Rejection(val entryId: String, val reason: Reason)
     sealed interface Choice {
         data class Selected(val candidate: Candidate, val rejected: List<Rejection>) : Choice
@@ -38,6 +46,7 @@ object AutoImageRouter {
                 !candidate.visible -> Reason.HIDDEN
                 !candidate.credentialed -> Reason.NO_CREDENTIAL
                 !candidate.supportedTransport -> Reason.UNSUPPORTED_TRANSPORT
+                candidate.accessBlock != null -> candidate.accessBlock.reason
                 !candidate.confirmedImageGeneration -> Reason.UNKNOWN_CAPABILITY
                 !candidate.imageApproved -> Reason.NOT_APPROVED
                 else -> null

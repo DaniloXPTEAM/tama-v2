@@ -2,6 +2,7 @@ package ai.tama.media
 
 import io.github.nanomuse.media.*
 
+import ai.tama.diagnostics.LocalEligibility
 import android.content.Context
 import android.graphics.Bitmap
 import com.openminis.app.MinisApp
@@ -30,7 +31,7 @@ internal interface MediaImageServices {
     fun modelCostAllowed(): Boolean
     /** Revocation witness spanning a single attempt; it is not a permission. */
     fun observeModelCost(): () -> Boolean
-    fun chooseReferenceEditor(freeOnly: Boolean): AutoImageSelection.Selection? = null
+    fun chooseReferenceEditor(freeOnly: Boolean, onEvaluation: (LocalEligibility) -> Unit): AutoImageSelection.Selection? = null
     fun choose(): AutoImageSelection.Selection?
     fun revalidate(selection: AutoImageSelection.Selection): ImageGen.Endpoint?
     fun manualEndpoint(): ImageGen.Endpoint?
@@ -98,7 +99,8 @@ internal class AndroidMediaImageServices(private val context: Context) : MediaIm
         return observation::isCurrent
     }
     override fun choose() = AutoImageSelection.choose(context)
-    override fun chooseReferenceEditor(freeOnly: Boolean) = AutoImageSelection.choose(context, freeOnly, referenceEditor = true)
+    override fun chooseReferenceEditor(freeOnly: Boolean, onEvaluation: (LocalEligibility) -> Unit) =
+        AutoImageSelection.choose(context, freeOnly, referenceEditor = true, onEvaluation = onEvaluation)
     override fun revalidate(selection: AutoImageSelection.Selection) = AutoImageSelection.endpointIfStillAllowed(context, selection)
     // ProviderInstance is mutable. Snapshot it so a route changed during a
     // permission dialog cannot compare equal merely because both endpoints

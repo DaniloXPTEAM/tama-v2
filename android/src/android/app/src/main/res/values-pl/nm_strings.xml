@@ -1475,6 +1475,8 @@
     <string name="nm_auto_cost_confirm_action">Zezwól na możliwe opłaty</string>
     <string name="nm_auto_cost_cancel">Anuluj</string>
     <string name="nm_auto_reason_consent">automatic use not authorized</string>
+    <string name="nm_vision_free_only">Tryb tylko bezpłatny nie pozwala wysyłać obrazów do analizy w czacie.</string>
+    <string name="nm_auto_reason_transport">nieobsługiwana trasa automatyczna</string>
     <string name="nm_auto_reason_capability">required capability not confirmed</string>
     <string name="nm_auto_reason_profile">tools do not fit this profile</string>
     <string name="nm_auto_reason_size">request size or output budget unavailable</string>
@@ -1498,6 +1500,7 @@
     <string name="nm_diagnostic_subtitle">Wyświetl i skopiuj dane aplikacji</string>
     <string name="nm_diagnostic_slash_subtitle">Otwórz lokalny raport bez wywoływania modelu</string>
     <string name="nm_diagnostic_privacy">Zawiera wersję aplikacji, API Androida, architekturę, profil czatu oraz typ lub kod HTTP ostatniego błędu, jeśli są dostępne. Nie zawiera rozmów, kluczy, nazw modeli, adresów ani logów. Nic nie jest wysyłane automatycznie.</string>
+    <string name="nm_diagnostic_models_local">Identyfikatory modeli na tym urządzeniu. Te nazwy nie są kopiowane.</string>
     <string name="nm_diagnostic_copy">Kopiuj diagnostykę</string>
     <string name="nm_diagnostic_copied">Skopiowano do schowka.</string>
     <string name="nm_diagnostic_copy_failed">Nie udało się skopiować. Spróbuj ponownie.</string>

@@ -1463,6 +1463,8 @@
     <string name="nm_auto_cost_confirm_action">料金が発生する可能性を許可</string>
     <string name="nm_auto_cost_cancel">キャンセル</string>
     <string name="nm_auto_reason_consent">automatic use not authorized</string>
+    <string name="nm_vision_free_only">無料のみのチャットでは、チャットでの画像認識に画像を送信できません。</string>
+    <string name="nm_auto_reason_transport">自動ルートは非対応</string>
     <string name="nm_auto_reason_capability">required capability not confirmed</string>
     <string name="nm_auto_reason_profile">tools do not fit this profile</string>
     <string name="nm_auto_reason_size">request size or output budget unavailable</string>
@@ -1486,6 +1488,7 @@
     <string name="nm_diagnostic_subtitle">アプリの情報を確認してコピー</string>
     <string name="nm_diagnostic_slash_subtitle">モデルを呼び出さずに端末内のレポートを開く</string>
     <string name="nm_diagnostic_privacy">アプリのビルド、Android API、端末の種類、チャットのプロファイル、利用可能な場合は直近のエラー種別またはHTTPステータスを含みます。会話、キー、モデル名、アドレス、ログは含みません。自動送信はされません。</string>
+    <string name="nm_diagnostic_models_local">この端末でのモデル ID です。これらの名前はコピーされません。</string>
     <string name="nm_diagnostic_copy">診断をコピー</string>
     <string name="nm_diagnostic_copied">クリップボードにコピーしました。</string>
     <string name="nm_diagnostic_copy_failed">コピーできませんでした。もう一度お試しください。</string>

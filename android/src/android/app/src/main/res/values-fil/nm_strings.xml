@@ -1467,6 +1467,8 @@
     <string name="nm_auto_cost_confirm_action">Payagan ang posibleng singil</string>
     <string name="nm_auto_cost_cancel">Kanselahin</string>
     <string name="nm_auto_reason_consent">automatic use not authorized</string>
+    <string name="nm_vision_free_only">Hindi nagpapadala ng mga larawan para suriin sa chat kapag libreng modelo lang ang pinapayagan.</string>
+    <string name="nm_auto_reason_transport">hindi suportado ang awtomatikong ruta</string>
     <string name="nm_auto_reason_capability">required capability not confirmed</string>
     <string name="nm_auto_reason_profile">tools do not fit this profile</string>
     <string name="nm_auto_reason_size">request size or output budget unavailable</string>
@@ -1490,6 +1492,7 @@
     <string name="nm_diagnostic_subtitle">Tingnan at kopyahin ang detalye ng app</string>
     <string name="nm_diagnostic_slash_subtitle">Buksan ang lokal na ulat nang hindi tumatawag ng modelo</string>
     <string name="nm_diagnostic_privacy">Kasama ang bersyon ng app, Android API, arkitektura, chat profile at uri o HTTP status ng huling error kung mayroon. Walang usapan, key, pangalan ng modelo, address o log. Walang awtomatikong ipinapadala.</string>
+    <string name="nm_diagnostic_models_local">Mga ID ng modelo sa device na ito. Hindi kinokopya ang mga pangalang ito.</string>
     <string name="nm_diagnostic_copy">Kopyahin ang diagnostic</string>
     <string name="nm_diagnostic_copied">Nakopya sa clipboard.</string>
     <string name="nm_diagnostic_copy_failed">Hindi nakopya. Subukan muli.</string>

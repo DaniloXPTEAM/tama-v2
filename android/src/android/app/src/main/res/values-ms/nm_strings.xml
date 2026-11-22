@@ -1463,6 +1463,8 @@
     <string name="nm_auto_cost_confirm_action">Benarkan kemungkinan caj</string>
     <string name="nm_auto_cost_cancel">Batal</string>
     <string name="nm_auto_reason_consent">automatic use not authorized</string>
+    <string name="nm_vision_free_only">Mod percuma sahaja tidak membenarkan imej dihantar untuk dianalisis dalam sembang.</string>
+    <string name="nm_auto_reason_transport">laluan automatik tidak disokong</string>
     <string name="nm_auto_reason_capability">required capability not confirmed</string>
     <string name="nm_auto_reason_profile">tools do not fit this profile</string>
     <string name="nm_auto_reason_size">request size or output budget unavailable</string>
@@ -1486,6 +1488,7 @@
     <string name="nm_diagnostic_subtitle">Lihat dan salin butiran aplikasi</string>
     <string name="nm_diagnostic_slash_subtitle">Buka laporan setempat tanpa memanggil model</string>
     <string name="nm_diagnostic_privacy">Mengandungi versi aplikasi, API Android, seni bina, profil chat dan jenis atau status HTTP ralat terakhir jika tersedia. Tiada perbualan, kunci, nama model, alamat atau log. Tiada apa yang dihantar secara automatik.</string>
+    <string name="nm_diagnostic_models_local">ID model pada peranti ini. Nama ini tidak disalin.</string>
     <string name="nm_diagnostic_copy">Salin diagnostik</string>
     <string name="nm_diagnostic_copied">Disalin ke papan keratan.</string>
     <string name="nm_diagnostic_copy_failed">Tidak dapat menyalin. Cuba lagi.</string>

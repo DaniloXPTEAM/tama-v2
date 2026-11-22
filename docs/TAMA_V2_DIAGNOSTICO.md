@@ -20,6 +20,33 @@ endereço/endpoint, identificador de conta, caminho de arquivo, texto de erro, l
 Ele não faz verificação de rede nem representa a configuração completa do app. A falha é guardada
 apenas em memória e esquecida ao limpar o chat; nem todo tipo de falha tem categoria ou HTTP.
 
+## Elegibilidade da última seleção de imagem
+
+No Tama V2 Test, quando a seleção automática de visão ou edição é alcançada, `image_lane`
+identifica a modalidade e `image_selection_needs` diz o que ela exige. A edição pede
+`REFERENCE_EDIT`, não `VISION`. `image_selection_C…` atribui a cada entrada um filtro decisivo
+(`gate`), o que não ficou confirmado para aquele pedido (`missing`), o consentimento automático
+naquela modalidade (`approved`) e a evidência de custo (`price`). `DOCUMENTED_CHAT` descreve
+somente a evidência textual. `DECLARED_IMAGE` é a declaração já cadastrada para a rota exata de
+imagem, não uma verificação de cobrança ou do plano da conta. `PAYMENT_REQUIRED` é uma recusa
+registrada na conta/rota, não uma inferência pelo nome do modelo.
+
+`C1`, `C2` etc. são posições daquela seleção, não identificadores que atravessem tentativas.
+A seção mostra até 12 entradas, incluindo a escolhida se houver. O total é das entradas após
+os filtros de escopo (por exemplo, editores Agnes não entram em visão de chat); não é a lista
+inteira de Provedores. A prévia mostra, separadamente e só no aparelho, os IDs de modelo e
+rótulos de conta correspondentes. **O botão não copia essa lista de nomes**. Prefira enviar o
+texto copiado, revisado, a uma captura da prévia ou dos ajustes de provedor.
+
+`image_selection_selected=NONE` significa que não houve vencedor naquela seleção. Uma escolha
+ou consentimento automático não equivale à aprovação individual de uma edição, nem a envio.
+`image_dispatch=NOT_SENT` é a recusa local da rota de imagem observada, não um extrato da
+conversa; `BOUNDARY_PASSED` indica passagem pelo último guarda, não recebimento ou cobrança.
+`IMAGE_SAVED` registra o resultado salvo. Na visão nativa, chegar ao transporte pode deixar
+`image_dispatch=UNAVAILABLE`, pois o relatório não conta os POSTs. `last_error_http` é separado
+dessa decisão e pode pertencer a uma falha anterior. Sem `image_selection_*`, não há seleção
+registrada para atribuir a um modelo (por exemplo, recusa anterior à seleção ou build anterior).
+
 ## Teste no celular, após uma entrega privada combinada
 
 **Ainda não há APK novo disponível para esta rodada.** O antigo artefato paralelo foi removido,

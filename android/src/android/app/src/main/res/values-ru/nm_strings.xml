@@ -1475,6 +1475,8 @@
     <string name="nm_auto_cost_confirm_action">Разрешить возможное списание</string>
     <string name="nm_auto_cost_cancel">Отмена</string>
     <string name="nm_auto_reason_consent">automatic use not authorized</string>
+    <string name="nm_vision_free_only">В режиме только бесплатных запросов нельзя отправлять изображения на анализ в чат.</string>
+    <string name="nm_auto_reason_transport">автоматический маршрут не поддерживается</string>
     <string name="nm_auto_reason_capability">required capability not confirmed</string>
     <string name="nm_auto_reason_profile">tools do not fit this profile</string>
     <string name="nm_auto_reason_size">request size or output budget unavailable</string>
@@ -1498,6 +1500,7 @@
     <string name="nm_diagnostic_subtitle">Посмотреть и скопировать данные приложения</string>
     <string name="nm_diagnostic_slash_subtitle">Открыть локальный отчёт без вызова модели</string>
     <string name="nm_diagnostic_privacy">Содержит версию приложения, API Android, архитектуру, профиль чата и тип или HTTP-код последней ошибки, если они доступны. Без переписки, ключей, имён моделей, адресов и журналов. Ничего не отправляется автоматически.</string>
+    <string name="nm_diagnostic_models_local">Идентификаторы моделей на этом устройстве. Эти имена не копируются.</string>
     <string name="nm_diagnostic_copy">Копировать диагностику</string>
     <string name="nm_diagnostic_copied">Скопировано в буфер обмена.</string>
     <string name="nm_diagnostic_copy_failed">Не удалось скопировать. Попробуйте ещё раз.</string>

@@ -2673,7 +2673,7 @@ class ProviderRepository(private val context: Context) {
     }
 
     // nanoMuse: exact bundled model metadata is independent of list price.
-    // An older free import may have fresher modalities than the saved row.
+    // A current catalogue response may have fresher modalities than the saved row.
     internal fun tamaModelMetadata(entry: ModelEntry, instance: ProviderInstance): ai.tama.providers.ModelModalities? {
         if (tamaOwnApiKey(instance) == null || entry.providerInstanceId != instance.id || entry.model.id != entry.baseModel.id) return null
         if (AgnesImages.account(instance)) AgnesImages.model(entry.model.id)?.metadata()?.let {
@@ -2683,9 +2683,9 @@ class ProviderRepository(private val context: Context) {
         val exact = ModelsDevApi.bundledProvider(base)?.models?.get(entry.model.id)
         val inputs = entry.baseModel.inputModalities?.takeIf { it.isNotEmpty() } ?: exact?.inputModalities
         val outputs = entry.baseModel.outputModalities?.takeIf { it.isNotEmpty() } ?: exact?.outputModalities
-        val imported = tamaFreeModelCapabilities(instance.id, entry.model.id)
+        val discovered = nmCatalogueChatCapabilities(instance, entry.model.id)
         return ai.tama.providers.ModelModalities.from(
-            inputs, outputs, exact?.toolCalls == true || "tools" in imported, "vision" in imported, "chat" in imported,
+            inputs, outputs, exact?.toolCalls == true || "tools" in discovered, "vision" in discovered, "chat" in discovered,
             // Voice templates can infer saved legacy voice flags. Do not show
             // these as confirmed audio or video in the chat badge.
             exact?.inputModalities, exact?.outputModalities,
@@ -2694,10 +2694,11 @@ class ProviderRepository(private val context: Context) {
         )
     }
 
-    /** Fresh exact-model capabilities from this own-key provider's catalogue only. */
-    internal fun tamaFreeModelCapabilities(instanceId: String, modelId: String): Set<String> = synchronized(configLock) {
-        val live = _config.value.instances.singleOrNull { it.id == instanceId } ?: return@synchronized emptySet()
-        if (tamaOwnApiKey(live) == null || tamaPaymentRefused(instanceId, modelId)) return@synchronized emptySet()
+    /** Fresh exact-model metadata. A payment refusal prohibits dispatch, not the model's modality. */
+    private fun nmCatalogueChatCapabilities(instance: ProviderInstance, modelId: String): Set<String> = synchronized(configLock) {
+        val live = _config.value.instances.singleOrNull { it.id == instance.id } ?: return@synchronized emptySet()
+        if (tamaOwnApiKey(live) == null || tamaFreeRoute(live) != DocumentedFreeChat.Route.OPENROUTER ||
+            AutoModelStore.routeFingerprint(live) != AutoModelStore.routeFingerprint(instance)) return@synchronized emptySet()
         val now = System.currentTimeMillis()
         (nmCurrentCatalogue(live, now) as? FreeChatCatalogue.OpenRouter)?.capabilities(modelId, now).orEmpty()
     }

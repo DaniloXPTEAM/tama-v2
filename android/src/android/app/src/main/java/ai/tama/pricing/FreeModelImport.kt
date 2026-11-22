@@ -100,9 +100,11 @@ internal sealed class FreeChatCatalogue(val fetchedAtMillis: Long) {
             OpenRouterPricing.Status.UNKNOWN -> DocumentedFreeChat.Status.UNKNOWN
         }
 
+        /** Modalities and the exact chat endpoint are evidence even when price is unknown. */
         fun capabilities(id: String, now: Long): Set<String> {
-            if (status(id, now) != DocumentedFreeChat.Status.FREE) return emptySet()
+            if (!fresh(now)) return emptySet()
             val quote = prices.quotes[id] ?: return emptySet()
+            if (!quote.currentAt(now) || !quote.confirmsTextChat(id)) return emptySet()
             return buildSet {
                 add("chat")
                 if (quote.tools) add("tools")

@@ -9,6 +9,8 @@ import ai.tama.pricing.DocumentedFreeChat.Status
 import ai.tama.pricing.DocumentedOpenAIChatBody
 import ai.tama.pricing.FreeChatCatalogue
 import ai.tama.pricing.FreeChatCatalogueEvidence
+import ai.tama.pricing.FreeModelList
+import ai.tama.pricing.OpenRouterPricing
 import ai.tama.pricing.ModelCostGuard
 import ai.tama.pricing.NvidiaChatPricing
 import ai.tama.providers.KeyProbe
@@ -44,6 +46,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.QueueDispatcher
 import okhttp3.mockwebserver.SocketPolicy
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Before
@@ -258,21 +261,36 @@ class FreeChatCompletionsWireTest {
             val request = listOf(LLMMessage(LLMMessage.Role.USER, caption, contentParts = listOf(
                 AgentContentPart.Text(caption), AgentContentPart.ImageData(pixels, "image/png"),
             )))
-            val base = Route.NVIDIA
-            val visionModel = "fixture-vision"
+            val base = Route.OPENROUTER
+            val visionModel = "fixture/vision"
+            val parsed = OpenRouterPricing.parse(JSONArray().put(JSONObject("""
+                {"id":"$visionModel","architecture":{"input_modalities":["text","image"],"output_modalities":["text"]},
+                 "endpoints":["/api/v1/chat/completions"],"pricing":{"prompt":"?","completion":"0"}}
+            """.trimIndent())), now)
+            val catalogue = FreeChatCatalogue.OpenRouter(parsed)
+            val status = catalogue.status(visionModel, now)
+            val capabilities = catalogue.capabilities(visionModel, now).mapTo(linkedSetOf()) { Need.valueOf(it.uppercase()) }
+            assertEquals(Status.UNKNOWN, status)
+            assertEquals(setOf(Need.CHAT, Need.VISION), capabilities)
+            assertEquals(capabilities, route.needs)
             val laguna = ModelRouter.Candidate("laguna", "registered", setOf(Need.CHAT, Need.TOOLS), Profile.BASIC, 100, 32,
                 automaticApproved = true)
             fun pick(freeOnly: Boolean = false, approved: Boolean = true) = ModelRouter.pick(listOf(laguna,
-                ModelRouter.Candidate(visionModel, "registered", setOf(Need.CHAT, Need.VISION), Profile.LEAN, 100, 32,
+                ModelRouter.Candidate(visionModel, "registered", capabilities, Profile.LEAN, 100, 32,
                     automaticApproved = approved, automaticCostAllowed = AttachmentVision.automaticPixelsAllowed(
-                        ModelCostGuard.permits(), AutomaticCostGuard.permits(settings), freeOnly))), route.needs, laguna.entryId)
+                        ModelCostGuard.permits(), AutomaticCostGuard.permits(settings), freeOnly),
+                    accessBlock = ModelRouter.AccessBlock.FREE_ONLY.takeIf { !FreeModelList.canDispatch(status, freeOnly, true) })),
+                route.needs, laguna.entryId)
+            fun reason(choice: ModelRouter.Choice) = (choice as ModelRouter.Choice.None).rejected.associate { it.entryId to it.reason }
             try {
-                assertTrue(pick() is ModelRouter.Choice.None)
+                val expected = mapOf(laguna.entryId to ModelRouter.Reason.MISSING_CAPABILITY,
+                    visionModel to ModelRouter.Reason.UNVERIFIED_COST)
+                assertEquals(expected, reason(pick()))
                 ModelCostGuard.setAllowedForCurrentProcess(true)
-                assertTrue(pick() is ModelRouter.Choice.None)
+                assertEquals(expected, reason(pick()))
                 AutoModelStore.setAllowUnverifiedAutomaticCost(settings, true)
-                assertTrue(pick(freeOnly = true) is ModelRouter.Choice.None)
-                assertTrue(pick(approved = false) is ModelRouter.Choice.None)
+                assertEquals(ModelRouter.Reason.FREE_ONLY_BLOCKED, reason(pick(freeOnly = true))[visionModel])
+                assertEquals(ModelRouter.Reason.NOT_APPROVED, reason(pick(approved = false))[visionModel])
                 assertEquals(0, server.requestCount)
                 val selected = (pick() as ModelRouter.Choice.Selected).candidate
                 assertEquals(visionModel, selected.entryId)
@@ -288,7 +306,8 @@ class FreeChatCompletionsWireTest {
                 assertEquals("OK", output.filterIsInstance<LLMStreamChunk.Text>().joinToString("") { it.text })
                 val wire = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
                 val json = JSONObject(wire.body.readUtf8())
-                assertEquals("/v1/chat/completions", wire.path)
+                assertEquals("POST", wire.method)
+                assertEquals("/api/v1/chat/completions", wire.path)
                 assertEquals(visionModel, json.getString("model"))
                 assertFalse(json.has("tools"))
                 val image = json.getJSONArray("messages").getJSONObject(0).getJSONArray("content").getJSONObject(1)

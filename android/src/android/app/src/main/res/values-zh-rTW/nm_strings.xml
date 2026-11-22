@@ -1433,6 +1433,8 @@
     <string name="nm_auto_cost_confirm_action">允許可能產生的費用</string>
     <string name="nm_auto_cost_cancel">取消</string>
     <string name="nm_auto_reason_consent">automatic use not authorized</string>
+    <string name="nm_vision_free_only">僅免費模式不允許將圖片傳送給聊天模型辨識。</string>
+    <string name="nm_auto_reason_transport">不支援自動路由</string>
     <string name="nm_auto_reason_capability">required capability not confirmed</string>
     <string name="nm_auto_reason_profile">tools do not fit this profile</string>
     <string name="nm_auto_reason_size">request size or output budget unavailable</string>
@@ -1456,6 +1458,7 @@
     <string name="nm_diagnostic_subtitle">檢視並複製應用程式資訊</string>
     <string name="nm_diagnostic_slash_subtitle">開啟本機報告，不呼叫模型</string>
     <string name="nm_diagnostic_privacy">包含應用程式版本、Android API、架構、聊天設定，以及可用時的最近錯誤類型或 HTTP 狀態。不含聊天內容、金鑰、模型名稱、位址或紀錄。不會自動傳送。</string>
+    <string name="nm_diagnostic_models_local">這部裝置上的模型 ID。這些名稱不會被複製。</string>
     <string name="nm_diagnostic_copy">複製診斷</string>
     <string name="nm_diagnostic_copied">已複製到剪貼簿。</string>
     <string name="nm_diagnostic_copy_failed">無法複製，請再試一次。</string>

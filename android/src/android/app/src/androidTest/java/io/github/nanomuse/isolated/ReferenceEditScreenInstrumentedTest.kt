@@ -243,6 +243,13 @@ class ReferenceEditScreenInstrumentedTest {
                         assertEquals(DiagnosticReport.ImageRoute.AUTOMATIC_AGNES_EDIT, attempt.route)
                         assertEquals(DiagnosticReport.LastProfile.NOT_USED, attempt.effectiveProfile)
                         assertEquals(DiagnosticReport.ImageApproval.GRANTED_ONCE, attempt.approval)
+                        val eligibility = checkNotNull(vm.nmImageEligibility.value)
+                        assertEquals(setOf(DiagnosticReport.Requirement.REFERENCE_EDIT), eligibility.report.required)
+                        val chosen = eligibility.report.rows.single { it.slot == eligibility.report.selectedSlot }
+                        assertEquals(DiagnosticReport.EligibilityGate.SELECTED, chosen.gate)
+                        assertEquals(DiagnosticReport.PriceEvidence.DECLARED_IMAGE, chosen.price)
+                        assertTrue(chosen.approved && chosen.missing.isEmpty())
+                        assertEquals("${AgnesImages.DEFAULT} (${editor.label})", eligibility.labels.toMap()[chosen.slot])
                         assertEquals(1, submissions.get())
                         assertEquals(0, server.posts.size)
                         captureEdited("reference-result")
@@ -351,12 +358,36 @@ class ReferenceEditScreenInstrumentedTest {
                         }
                     }
                     evidence.step("DESCRIPTION_STAYS_IN_VISION") {
+                        // Two proven native-vision entries, but different gates for this same attempt.
+                        val needsReview = ModelEntry(text.id, LLMModel("fixture-vision-no-consent", "Needs review", "fixture",
+                            inputModalities = listOf("text", "image"), outputModalities = listOf("text")))
+                        val needsCost = ModelEntry(text.id, LLMModel("fixture-vision-no-cost-permission", "Needs cost permission", "fixture",
+                            inputModalities = listOf("text", "image"), outputModalities = listOf("text")))
+                        providers.addEntry(needsReview)
+                        providers.addEntry(needsCost)
+                        AutoModelStore.setImageApproved(context, AutoModelStore.identity(needsReview, text), true)
+                        AutoModelStore.setApproved(context, AutoModelStore.identity(needsCost, text), true)
                         sharePhoto(reopened)
                         submit(reopened, "Descreva a foto")
                         compose.waitUntil(20_000) {
                             !reopened.isStreaming.value && reopened.nmImageDiagnostic.value?.lane == DiagnosticReport.ImageLane.AUTOMATIC_VISION
                         }
                         assertEquals(DiagnosticReport.ImageDispatch.NOT_SENT, reopened.nmImageDiagnostic.value?.dispatch)
+                        val eligibility = checkNotNull(reopened.nmImageEligibility.value)
+                        val labels = eligibility.labels.toMap()
+                        assertEquals(setOf(DiagnosticReport.Requirement.CHAT, DiagnosticReport.Requirement.VISION), eligibility.report.required)
+                        assertNull(eligibility.report.selectedSlot)
+                        assertFalse(labels.values.any { it.startsWith("agnes-image-") })
+                        fun row(model: ModelEntry) = eligibility.report.rows.single { labels[it.slot] == "${model.model.id} (${text.label})" }
+                        val noConsent = row(needsReview)
+                        assertEquals(DiagnosticReport.EligibilityGate.NOT_APPROVED, noConsent.gate)
+                        assertFalse(noConsent.approved)
+                        val noCost = row(needsCost)
+                        assertEquals(DiagnosticReport.EligibilityGate.GENERAL_COST_PERMISSION, noCost.gate)
+                        assertTrue(noCost.approved)
+                        assertEquals(DiagnosticReport.PriceEvidence.UNKNOWN, noCost.price)
+                        assertTrue(noConsent.missing.isEmpty() && noCost.missing.isEmpty())
+                        assertEquals(setOf(DiagnosticReport.Requirement.VISION), row(laguna).missing)
                         assertNull(permission.pendingRequest.value)
                         assertEquals(1, submissions.get())
                         assertEquals(0, server.posts.size)

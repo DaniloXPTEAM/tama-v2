@@ -14,6 +14,8 @@ import com.openminis.app.agent.ToolLoopDetector
 import com.openminis.app.browser.BrowserActionInput
 import ai.tama.chat.AttachmentVision // nanoMuse
 import ai.tama.diagnostics.DiagnosticReport
+import ai.tama.diagnostics.LocalEligibility // nanoMuse: local model aliases for the selection witness.
+import ai.tama.pricing.DocumentedFreeChat
 import ai.tama.media.ImageShortcutRunner
 import ai.tama.media.ReferenceImageEditor
 import ai.tama.media.ReferenceEditAttachment
@@ -1360,6 +1362,14 @@ class ChatViewModel(
     internal val nmDiagnosticFailure = _nmDiagnosticFailure.asStateFlow()
     private val _nmImageDiagnostic = MutableStateFlow<DiagnosticReport.ImageAttempt?>(null)
     internal val nmImageDiagnostic = _nmImageDiagnostic.asStateFlow()
+    // nanoMuse: labels are visible only on-device. The clipboard schema has just aliases.
+    private val _nmImageEligibility = MutableStateFlow<LocalEligibility?>(null)
+    internal val nmImageEligibility = _nmImageEligibility.asStateFlow()
+
+    private fun nmClearImageDiagnostic() {
+        _nmImageDiagnostic.value = null
+        _nmImageEligibility.value = null
+    }
     fun nmDismissDiagnostic() { _nmDiagnosticOpen.value = false }
     @Volatile private var nmPreviousRoute = SessionState()
     // The person's preferred entry survives a temporary automatic switch in this session.
@@ -5652,7 +5662,7 @@ class ChatViewModel(
         nmPreviousRoute = SessionState() // nanoMuse: a cleared chat has no prior tool turn
         _nmActiveProfile.value = null
         _nmDiagnosticFailure.value = null // nanoMuse: forget the classified failure with the chat.
-        _nmImageDiagnostic.value = null
+        nmClearImageDiagnostic()
         _nmDiagnosticOpen.value = false
         _error.value = null
         _cachedLatestMarker = null
@@ -7170,7 +7180,7 @@ class ChatViewModel(
             attachments.singleOrNull()?.isImage != true -> R.string.nm_reference_edit_attachment
             else -> return true
         }
-        _nmImageDiagnostic.value = null
+        nmClearImageDiagnostic()
         _nmDiagnosticFailure.value = null
         appendSystemInfo(context.getString(R.string.nm_reference_edit_title) + ": " + context.getString(problem), "info")
         if (_inputText.value.isEmpty()) _inputText.value = text
@@ -7198,16 +7208,17 @@ class ChatViewModel(
         _canResume.value = false
         val profile = DiagnosticReport.selectedProfile(_nmProfileOverride.value?.name)
         var evidence: DiagnosticReport.ImageAttempt? = null
-        _nmImageDiagnostic.value = null // nanoMuse: never report the previous decision as this edit.
+        var eligibility: LocalEligibility? = null
+        nmClearImageDiagnostic() // nanoMuse: never report the previous decision as this edit.
         try {
             val editor = (if (com.openminis.app.BuildConfig.DEBUG) nmReferenceEditorFixture else null) ?: ReferenceImageEditor(context)
-            val result = editor.run(sid, image.prompt, imageCount, source, nmFreeImageOnly(), profile) {
-                evidence = it
-            }
+            val result = editor.run(sid, image.prompt, imageCount, source, nmFreeImageOnly(), profile,
+                onSelection = { eligibility = it }) { evidence = it }
             kotlin.coroutines.coroutineContext.ensureActive()
             withContext(Dispatchers.Main) {
                 if (activeSessionId != sid) throw CancellationException("Chat changed before reference edit reply")
                 _nmDiagnosticFailure.value = null
+                _nmImageEligibility.value = eligibility
                 _nmImageDiagnostic.value = evidence
                 val reply = when (result) {
                     is ReferenceImageEditor.Result.Saved -> ImageShortcutRunner.Reply(result.markdown, true)
@@ -7221,6 +7232,7 @@ class ChatViewModel(
             }
         } catch (e: CancellationException) {
             if (activeSessionId == sid && streamJob === owner) {
+                _nmImageEligibility.value = eligibility
                 _nmImageDiagnostic.value = evidence?.copy(outcome = DiagnosticReport.ImageOutcome.STOPPED)
             }
             throw e
@@ -7292,7 +7304,7 @@ class ChatViewModel(
         }
         // nanoMuse: reuse image Stop/tracker/serialization, without changing generation.
         if (image is Shortcut.ReferenceEdit) {
-            _nmImageDiagnostic.value = null
+            nmClearImageDiagnostic()
             if (!fromQueue) {
                 clearAttachments()
                 clearShareInjectedFlag()
@@ -8454,7 +8466,11 @@ class ChatViewModel(
 
     private class LocalAutoNoCandidate(val explanation: String) : Exception(explanation)
     // nanoMuse: a local vision refusal has no provider error body or HTTP code.
-    private class LocalAttachmentVision(val explanation: String, val evidence: DiagnosticReport.ImageAttempt) : Exception(explanation) {
+    private class LocalAttachmentVision(
+        val explanation: String,
+        val evidence: DiagnosticReport.ImageAttempt,
+        val eligibility: LocalEligibility? = null,
+    ) : Exception(explanation) {
         val costBlocked = evidence.outcome in setOf(DiagnosticReport.ImageOutcome.MODEL_COST_BLOCKED,
             DiagnosticReport.ImageOutcome.AUTOMATIC_COST_BLOCKED, DiagnosticReport.ImageOutcome.FREE_ONLY_BLOCKED)
     }
@@ -9744,7 +9760,7 @@ class ChatViewModel(
         // rebuilds prefix, tools, limits and estimates for its own actual request.
         var nmConfiguredProfile = _nmProfileOverride.value
         var nmRoute = nmRouteLatest(preferTextCode = nmOwnKeyTurn, configuredProfile = nmConfiguredProfile)
-        if (tamaV2Test && nmLoopSession == activeSessionId) _nmImageDiagnostic.value = null
+        if (tamaV2Test && nmLoopSession == activeSessionId) nmClearImageDiagnostic()
         var nmVisionDispatched = false
         // nanoMuse: these flags belong to the selecting/preflighting attempt, not the diagnostics screen.
         fun nmVisionEvidence(lane: DiagnosticReport.ImageLane, stage: DiagnosticReport.ImageStage, profile: Profile) =
@@ -9847,6 +9863,9 @@ class ChatViewModel(
             val groupMembers: List<String>?,
             val needsPixels: Boolean,
             val switchReason: String? = null,
+            val price: DocumentedFreeChat.Status? = null,
+            val pixelCostBlock: DiagnosticReport.EligibilityGate? = null,
+            val visionSelection: DiagnosticReport.ImageAttempt? = null,
         )
         var nmAutoActiveChoice: AutoChoice? = null
         fun nmAutoNeeds(messages: List<LLMMessage>): Set<Need> = buildSet {
@@ -9857,14 +9876,22 @@ class ChatViewModel(
                     part is AgentContentPart.ImageData || (part is AgentContentPart.ToolResult && part.imageData != null)
                 } }) add(Need.VISION)
         }
+        // nanoMuse: the same pixel predicate is used for selection and live revalidation.
+        fun nmAutoPixelCostBlock(instance: ProviderInstance, automatic: Boolean): DiagnosticReport.EligibilityGate? {
+            val general = ai.tama.pricing.ModelCostGuard.permits()
+            val freeOnly = nmRequireFree() || providerRepository.tamaFreeChatOnly(instance)
+            if (AttachmentVision.automaticPixelsAllowed(general, automatic, freeOnly)) return null
+            return when {
+                !general -> DiagnosticReport.EligibilityGate.GENERAL_COST_PERMISSION
+                !automatic -> DiagnosticReport.EligibilityGate.AUTOMATIC_COST_PERMISSION
+                else -> DiagnosticReport.EligibilityGate.FREE_ONLY_PIXELS
+            }
+        }
         // nanoMuse: only the main chat transport can spend this scoped proof.
         // All other automatic call sites retain the separate cost guard.
         fun nmAutoChatCostAllowed(entry: ModelEntry?, instance: ProviderInstance?, needsPixels: Boolean): Boolean {
             val automatic = ai.tama.router.AutomaticCostGuard.permits(context)
-            if (tamaV2Test && needsPixels) return instance != null && AttachmentVision.automaticPixelsAllowed(
-                ai.tama.pricing.ModelCostGuard.permits(), automatic,
-                nmRequireFree() || providerRepository.tamaFreeChatOnly(instance),
-            )
+            if (tamaV2Test && needsPixels) return instance != null && nmAutoPixelCostBlock(instance, automatic) == null
             if (!tamaV2Test || instance == null || entry == null || providerRepository.tamaOwnApiKey(instance) == null) return automatic
             return providerRepository.tamaDocumentedChatAllowed(instance, entry.model.id) ||
                 (automatic && ai.tama.pricing.ModelCostGuard.permits() && !nmRequireFree() &&
@@ -9876,9 +9903,8 @@ class ChatViewModel(
                 io.github.nanomuse.cloud.ProviderCatalogue.load(context), instance,
             )
             val identity = AutoModelStore.identity(entry, instance)
-            // nanoMuse: the fresh, exact own-key free-import response can establish chat
-            // and tools capabilities even when the bundled catalogue lacks this model.
-            // This never approves a route or bypasses either cost guard.
+            // nanoMuse: fresh, exact own-key metadata can describe modalities and tools
+            // regardless of price. It never approves a route or bypasses a cost guard.
             val discovered = if (tamaV2Test &&
                 io.github.nanomuse.cloud.NanoMuseCloud.instance(context)?.id != instance.id)
                 providerRepository.tamaModelMetadata(entry, instance)?.chatCapabilities.orEmpty() else emptySet()
@@ -9938,14 +9964,30 @@ class ChatViewModel(
                 val model = nmAutoModel(entry, caps)
                 val recipientAllowed = !nmOwnKeyTurn || nmOwnKeyRecipientAllowed(instance)
                 val onlyFree = allowedFreeByAccount[instance.id]
-                val freeAllowed = !providerRepository.tamaPaymentRefused(instance.id, entry.model.id) &&
-                    (onlyFree == null || entry.model.id in onlyFree)
-                if (!recipientAllowed) nmAutoLocalBlocks[entry.id] = context.getString(R.string.nm_key_destination_blocked)
-                else if (!freeAllowed) nmAutoLocalBlocks[entry.id] = context.getString(
-                    ai.tama.pricing.freeStatusAction(providerRepository.tamaFreeChatStatus(instance, entry.model.id)),
-                )
-                val credentialed = recipientAllowed && freeAllowed && providerRepository.hasAnyCredential(instance) &&
-                    instance.providerType !in setOf(ProviderType.antigravity, ProviderType.unsupported)
+                val paymentRefused = providerRepository.tamaPaymentRefused(instance.id, entry.model.id)
+                val freeListed = onlyFree == null || entry.model.id in onlyFree
+                val supported = instance.providerType !in setOf(ProviderType.antigravity, ProviderType.unsupported)
+                // nanoMuse: no price, account filter or destination failure is proof that a key is missing.
+                val accessBlock = if (!tamaV2Test) null else when {
+                    !recipientAllowed -> ModelRouter.AccessBlock.DESTINATION
+                    paymentRefused -> ModelRouter.AccessBlock.PAYMENT
+                    !freeListed -> ModelRouter.AccessBlock.FREE_ONLY
+                    !supported -> ModelRouter.AccessBlock.TRANSPORT
+                    else -> null
+                }
+                if (!tamaV2Test) {
+                    // Leave the normal variant's existing routing and explanations alone.
+                    if (!recipientAllowed) nmAutoLocalBlocks[entry.id] = context.getString(R.string.nm_key_destination_blocked)
+                    else if (paymentRefused || !freeListed) nmAutoLocalBlocks[entry.id] = context.getString(
+                        ai.tama.pricing.freeStatusAction(providerRepository.tamaFreeChatStatus(instance, entry.model.id)),
+                    )
+                }
+                val credentialed = (tamaV2Test || (recipientAllowed && !paymentRefused && freeListed && supported)) &&
+                    providerRepository.hasAnyCredential(instance)
+                val price = if (tamaV2Test && (needsPixels || accessBlock == ModelRouter.AccessBlock.FREE_ONLY))
+                    providerRepository.tamaFreeChatStatus(instance, entry.model.id) else null
+                val pixelCostBlock = if (tamaV2Test && needsPixels)
+                    nmAutoPixelCostBlock(instance, ai.tama.router.AutomaticCostGuard.permits(context)) else null
                 val budget = nmBudgetForEntry(entry.id, entry.model.id)
                 val vendor = io.github.nanomuse.cloud.ProviderCatalogue.match(catalogue, instance)
                 val knownWindow = entry.model.contextWindow ?: vendor?.models?.get(entry.model.id)?.limits?.context
@@ -9964,7 +10006,9 @@ class ChatViewModel(
                     tokensPerMinute = budget.tokensPerMinute, enabled = instance.isEnabled,
                     visible = !entry.isHidden, credentialed = credentialed,
                     automaticApproved = AutoModelStore.approved(context, identity),
-                    automaticCostAllowed = nmAutoChatCostAllowed(entry, instance, needsPixels),
+                    automaticCostAllowed = if (tamaV2Test && needsPixels) pixelCostBlock == null
+                        else nmAutoChatCostAllowed(entry, instance, needsPixels),
+                    accessBlock = accessBlock,
                     // Catalogue ranking is not proof of a zero-cost request or spending permission.
                     verifiedFree = instance.id == freeRankInstance?.id && entry.model.id in freeRankIds,
                     preference = preference,
@@ -9975,7 +10019,8 @@ class ChatViewModel(
                         ) else 0,
                 )
                 AutoChoice(candidate, entry, instance, identity, model, AutoModelRuntime.accountVersion(instance.id),
-                    if (tamaV2Test) selectedGroupId else null, selectedMembers, needsPixels)
+                    if (tamaV2Test) selectedGroupId else null, selectedMembers, needsPixels,
+                    price = price, pixelCostBlock = pixelCostBlock)
             }
         }
 
@@ -10006,8 +10051,9 @@ class ChatViewModel(
         fun nmAutoFit(choice: AutoChoice, messages: List<LLMMessage>, snapshot: ModelHealth.Snapshot): ModelRouter.Candidate {
             val candidate = choice.candidate
             val needs = nmAutoNeeds(messages)
-            if (!candidate.enabled || !candidate.visible || !candidate.credentialed || !candidate.automaticApproved ||
-                !candidate.automaticCostAllowed || !candidate.capabilities.containsAll(needs) || snapshot.cooldown != null) return candidate
+            if (!candidate.enabled || !candidate.visible || !candidate.credentialed || candidate.accessBlock != null ||
+                !candidate.automaticApproved || !candidate.automaticCostAllowed || !candidate.capabilities.containsAll(needs) ||
+                snapshot.cooldown != null) return candidate
             val entry = choice.entry
             val instance = choice.instance
             val budget = nmBudgetForEntry(entry.id, entry.model.id)
@@ -10052,6 +10098,10 @@ class ChatViewModel(
             ModelRouter.Reason.DISABLED -> R.string.nm_auto_reason_disabled
             ModelRouter.Reason.HIDDEN -> R.string.nm_auto_reason_hidden
             ModelRouter.Reason.NO_CREDENTIAL -> R.string.nm_auto_reason_credential
+            ModelRouter.Reason.DESTINATION_BLOCKED -> R.string.nm_key_destination_blocked
+            ModelRouter.Reason.UNSUPPORTED_TRANSPORT -> R.string.nm_auto_reason_transport
+            ModelRouter.Reason.PAYMENT_REQUIRED -> R.string.nm_free_paid_action
+            ModelRouter.Reason.FREE_ONLY_BLOCKED -> R.string.nm_free_chat_choose
             ModelRouter.Reason.NOT_APPROVED -> R.string.nm_auto_reason_consent
             ModelRouter.Reason.UNVERIFIED_COST -> R.string.nm_auto_reason_unverified_cost
             ModelRouter.Reason.MISSING_CAPABILITY -> R.string.nm_auto_reason_capability
@@ -10080,17 +10130,55 @@ class ChatViewModel(
             val remaining = (until - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
             context.getString(R.string.nm_auto_wait_seconds, ((remaining + 999L) / 1000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
         }
+        // nanoMuse: decorate only the reason returned by the selector. An earlier local block
+        // explains EXCLUDED, not a different row's missing capability, key or consent.
+        fun nmAutoGate(choice: AutoChoice?, reason: ModelRouter.Reason): DiagnosticReport.EligibilityGate =
+            if (reason == ModelRouter.Reason.UNVERIFIED_COST && choice?.pixelCostBlock != null) choice.pixelCostBlock
+            else DiagnosticReport.EligibilityGate.valueOf(reason.name)
+        fun nmAutoExplanation(choice: AutoChoice?, reason: ModelRouter.Reason): String = when (nmAutoGate(choice, reason)) {
+            DiagnosticReport.EligibilityGate.FREE_ONLY_BLOCKED ->
+                context.getString(ai.tama.pricing.freeStatusAction(choice?.price))
+            DiagnosticReport.EligibilityGate.GENERAL_COST_PERMISSION -> context.getString(R.string.nm_model_cost_blocked)
+            DiagnosticReport.EligibilityGate.FREE_ONLY_PIXELS -> context.getString(R.string.nm_vision_free_only)
+            DiagnosticReport.EligibilityGate.EXCLUDED -> choice?.entry?.id?.let { nmAutoLocalBlocks[it] } ?: nmAutoReason(reason)
+            else -> nmAutoReason(reason)
+        }
+        fun nmVisionEligibility(
+            choices: List<AutoChoice>, needs: Set<Need>, rejected: List<ModelRouter.Rejection>, selectedEntryId: String? = null,
+        ): LocalEligibility {
+            val refusals = rejected.associateBy { it.entryId }
+            val selectedIndex = selectedEntryId?.let { id -> choices.indexOfFirst { it.entry.id == id }.takeIf { it >= 0 } }
+            fun requirements(values: Set<Need>) = values.mapTo(linkedSetOf()) { DiagnosticReport.Requirement.valueOf(it.name) }
+            return LocalEligibility.capture(requirements(needs), choices.size, selectedIndex,
+                label = { choices[it].let { choice -> "${choice.model.id} (${choice.instance.label})" } }) { index ->
+                val choice = choices[index]
+                val price = when (choice.price) {
+                    DocumentedFreeChat.Status.FREE -> DiagnosticReport.PriceEvidence.DOCUMENTED_CHAT
+                    DocumentedFreeChat.Status.PAID -> DiagnosticReport.PriceEvidence.LIST_PRICE
+                    DocumentedFreeChat.Status.FREE_PLAN_UNCONFIRMED -> DiagnosticReport.PriceEvidence.KEY_PLAN_UNCONFIRMED
+                    DocumentedFreeChat.Status.PAYMENT_REQUIRED -> DiagnosticReport.PriceEvidence.PAYMENT_REQUIRED
+                    else -> DiagnosticReport.PriceEvidence.UNKNOWN
+                }
+                val gate = refusals[choice.entry.id]?.reason?.let { nmAutoGate(choice, it) }
+                    ?: if (index == selectedIndex) DiagnosticReport.EligibilityGate.SELECTED else DiagnosticReport.EligibilityGate.NOT_SELECTED
+                DiagnosticReport.EligibilityRow(index + 1, requirements(needs - choice.candidate.capabilities),
+                    choice.candidate.automaticApproved, price, gate)
+            }
+        }
         fun nmAutoNoCandidate(choices: List<AutoChoice>, none: ModelRouter.Choice.None): Exception {
-            val labels = choices.associate { it.entry.id to it.entry.model.displayName }
+            val candidates = choices.associateBy { it.entry.id }
             val byEntry = nmAutoTurn?.failureRecords().orEmpty().associateBy { it.entryId }
             val details = none.rejected.map { rejected ->
                 val failed = byEntry[rejected.entryId]
-                val reason = if (failed != null) "${nmAutoFailureReason(failed.reason)} · ${nmAutoWait(failed.cooldown.untilMillis)}"
-                    else if (nmAutoLocalBlocks.containsKey(rejected.entryId)) nmAutoLocalBlocks.getValue(rejected.entryId)
+                val choice = candidates[rejected.entryId]
+                val reason = if (failed != null && (!tamaV2Test ||
+                        rejected.reason in setOf(ModelRouter.Reason.EXCLUDED, ModelRouter.Reason.COOLDOWN)))
+                        "${nmAutoFailureReason(failed.reason)} · ${nmAutoWait(failed.cooldown.untilMillis)}"
+                    else if (!tamaV2Test && rejected.entryId in nmAutoLocalBlocks) nmAutoLocalBlocks.getValue(rejected.entryId)
                     else if (rejected.reason == ModelRouter.Reason.COOLDOWN)
                         "${nmAutoReason(rejected.reason)} · ${nmAutoWait(rejected.untilMillis)}"
-                    else nmAutoReason(rejected.reason)
-                if (tamaV2Test && nmOwnKeyTurn) "• $reason" else "• ${labels[rejected.entryId] ?: rejected.entryId}: $reason"
+                    else nmAutoExplanation(choice, rejected.reason)
+                if (tamaV2Test && nmOwnKeyTurn) "• $reason" else "• ${choice?.entry?.model?.displayName ?: rejected.entryId}: $reason"
             }
             if (tamaV2Test && nmOwnKeyTurn) return LocalAutoNoCandidate(
                 (listOf(context.getString(R.string.nm_auto_none)) + details.distinct() +
@@ -10146,29 +10234,36 @@ class ChatViewModel(
                             val visionChoices = choices.filter { Need.VISION in it.candidate.capabilities && Need.CHAT in it.candidate.capabilities }
                             val ids = visionChoices.mapTo(hashSetOf()) { it.entry.id }
                             val rejected = selection.rejected.filter { it.entryId in ids }
-                            val reasons = rejected.map { it.reason }.distinct()
+                            val reasons = rejected.map { it.reason }.toSet()
+                            val byId = visionChoices.associateBy { it.entry.id }
+                            val gates = rejected.map { nmAutoGate(byId[it.entryId], it.reason) }.toSet()
                             val outcome = when {
                                 visionChoices.isEmpty() -> DiagnosticReport.ImageOutcome.VISION_NO_CONFIRMED_CAPABILITY
-                                reasons.singleOrNull() == ModelRouter.Reason.NOT_APPROVED -> DiagnosticReport.ImageOutcome.VISION_APPROVAL_MISSING
-                                reasons.singleOrNull() == ModelRouter.Reason.NO_CREDENTIAL && rejected.none { it.entryId in nmAutoLocalBlocks } ->
-                                    DiagnosticReport.ImageOutcome.VISION_NO_CREDENTIAL
-                                reasons.singleOrNull() == ModelRouter.Reason.UNVERIFIED_COST -> when {
-                                    vision.generalCostAllowed == false -> DiagnosticReport.ImageOutcome.MODEL_COST_BLOCKED
-                                    vision.automaticCostAllowed == false -> DiagnosticReport.ImageOutcome.AUTOMATIC_COST_BLOCKED
-                                    else -> DiagnosticReport.ImageOutcome.FREE_ONLY_BLOCKED
-                                }
+                                reasons == setOf(ModelRouter.Reason.NOT_APPROVED) -> DiagnosticReport.ImageOutcome.VISION_APPROVAL_MISSING
+                                reasons == setOf(ModelRouter.Reason.NO_CREDENTIAL) -> DiagnosticReport.ImageOutcome.VISION_NO_CREDENTIAL
+                                gates == setOf(DiagnosticReport.EligibilityGate.GENERAL_COST_PERMISSION) -> DiagnosticReport.ImageOutcome.MODEL_COST_BLOCKED
+                                gates == setOf(DiagnosticReport.EligibilityGate.AUTOMATIC_COST_PERMISSION) -> DiagnosticReport.ImageOutcome.AUTOMATIC_COST_BLOCKED
+                                gates == setOf(DiagnosticReport.EligibilityGate.FREE_ONLY_BLOCKED) ||
+                                    gates == setOf(DiagnosticReport.EligibilityGate.FREE_ONLY_PIXELS) -> DiagnosticReport.ImageOutcome.FREE_ONLY_BLOCKED
                                 reasons.isNotEmpty() && reasons.all {
                                     it in setOf(ModelRouter.Reason.PROFILE_TOO_SMALL, ModelRouter.Reason.CONTEXT_LIMIT,
                                         ModelRouter.Reason.MINUTE_LIMIT, ModelRouter.Reason.UNKNOWN_REQUEST_SIZE)
                                 } -> DiagnosticReport.ImageOutcome.VISION_PROFILE_OR_BUDGET
                                 else -> DiagnosticReport.ImageOutcome.VISION_NO_ELIGIBLE_ROUTE
                             }
-                            val explanations = if (visionChoices.isEmpty()) listOf(nmAutoReason(ModelRouter.Reason.MISSING_CAPABILITY))
-                                else rejected.map { nmAutoLocalBlocks[it.entryId] ?: nmAutoReason(it.reason) }.distinct()
+                            val audit = nmVisionEligibility(choices, needs, selection.rejected)
+                            val rejectedById = selection.rejected.associateBy { it.entryId }
+                            val explanations = if (visionChoices.isEmpty()) listOf("• ${nmAutoReason(ModelRouter.Reason.MISSING_CAPABILITY)}")
+                                else audit.report.rows.mapNotNull { row ->
+                                    val choice = choices[row.slot - 1]
+                                    val refusal = rejectedById[choice.entry.id] ?: return@mapNotNull null
+                                    "• C${row.slot}: ${nmAutoExplanation(choice, refusal.reason)}"
+                                }
                             throw LocalAttachmentVision(
                                 (listOf(context.getString(R.string.nm_auto_cap_vision) + ": " + context.getString(R.string.nm_auto_none)) +
-                                    explanations.map { "• $it" }).joinToString("\n"),
-                                nmVisionRefusal(vision, outcome, nmVisionDispatched || nmAuxiliaryRead.consumed),
+                                    explanations).joinToString("\n"),
+                                nmVisionRefusal(vision.copy(eligibility = audit.report), outcome, nmVisionDispatched || nmAuxiliaryRead.consumed),
+                                audit,
                             )
                         }
                         throw nmAutoNoCandidate(choices, selection)
@@ -10181,7 +10276,8 @@ class ChatViewModel(
                         )) {
                             is ai.tama.router.AutoSwitchReason.Cause.Failure -> nmAutoFailureReason(cause.reason)
                             is ai.tama.router.AutoSwitchReason.Cause.Local -> cause.explanation
-                            is ai.tama.router.AutoSwitchReason.Cause.Rejected -> nmAutoReason(cause.reason)
+                            is ai.tama.router.AutoSwitchReason.Cause.Rejected ->
+                                nmAutoExplanation(choices.firstOrNull { it.entry.id == _activeEntryId.value }, cause.reason)
                             null -> if (tamaV2Test && nmOwnKeyTurn && nmRoute.codeRequested &&
                                 selection.candidate.preference == null && selection.candidate.codePreference > 0 &&
                                 choices.any { it.entry.id == _activeEntryId.value &&
@@ -10190,8 +10286,20 @@ class ChatViewModel(
                                     it.candidate.codePreference < selection.candidate.codePreference })
                                 context.getString(R.string.nm_auto_reason_code) else null
                         }
+                        val checkedVision = vision?.let {
+                            val audit = nmVisionEligibility(choices, needs, selection.rejected, selection.candidate.entryId)
+                            it.copy(eligibility = audit.report,
+                                dispatch = if (nmVisionDispatched || nmAuxiliaryRead.consumed) DiagnosticReport.ImageDispatch.UNAVAILABLE
+                                    else DiagnosticReport.ImageDispatch.NOT_SENT,
+                            ).also { evidence ->
+                                if (nmLoopSession == activeSessionId) {
+                                    _nmImageEligibility.value = audit
+                                    _nmImageDiagnostic.value = evidence
+                                }
+                            }
+                        }
                         // The actual reservation below checks the live ledger again atomically.
-                        return selected.copy(candidate = selection.candidate, switchReason = why)
+                        return selected.copy(candidate = selection.candidate, switchReason = why, visionSelection = checkedVision)
                     }
                 }
             }
@@ -11065,10 +11173,12 @@ class ChatViewModel(
                         val nativeVision = if (tamaV2Test && currentProvider.model.hasImageInput &&
                             requestMessages.any { AttachmentVision.paths(it).isNotEmpty() }) {
                             nmVisionDispatched = true
-                            nmVisionEvidence(
+                            (nmAutoActiveChoice?.visionSelection ?: nmVisionEvidence(
                                 if (nmAutoTurn != null) DiagnosticReport.ImageLane.AUTOMATIC_VISION else DiagnosticReport.ImageLane.NATIVE_VISION,
                                 DiagnosticReport.ImageStage.TRANSPORT, planned.route.profile,
-                            ).copy(route = DiagnosticReport.ImageRoute.NATIVE_CHAT_VISION, dispatch = DiagnosticReport.ImageDispatch.UNAVAILABLE,
+                            )).copy(stage = DiagnosticReport.ImageStage.TRANSPORT,
+                                plannedProfile = DiagnosticReport.LastProfile.valueOf(planned.route.profile.name),
+                                route = DiagnosticReport.ImageRoute.NATIVE_CHAT_VISION, dispatch = DiagnosticReport.ImageDispatch.UNAVAILABLE,
                                 outcome = DiagnosticReport.ImageOutcome.VISION_DISPATCHED).also {
                                     if (nmLoopSession == activeSessionId) _nmImageDiagnostic.value = it
                                 }
@@ -12562,7 +12672,7 @@ class ChatViewModel(
                     nmConfiguredProfile = _nmProfileOverride.value
                     nmRoute = nmRouteLatest(preferTextCode = nmOwnKeyTurn, configuredProfile = nmConfiguredProfile)
                     nmVisionDispatched = false
-                    if (tamaV2Test && nmLoopSession == activeSessionId) _nmImageDiagnostic.value = null
+                    if (tamaV2Test && nmLoopSession == activeSessionId) nmClearImageDiagnostic()
                     nmCurrentInput = nmCapturePromptInput()
                     nmUsedTools = false
                     nmBrowserTurn = BrowserFollowThrough.Turn() // nanoMuse: do not attribute prior work to a queued user turn.
@@ -12632,6 +12742,7 @@ class ChatViewModel(
             withContext(Dispatchers.Main) {
                 if (activeSessionId != nmLoopSession) return@withContext
                 agentHistory.add(LLMMessage(LLMMessage.Role.ASSISTANT, text, contentParts = parts, dbMessageId = row.id))
+                _nmImageEligibility.value = blocked.eligibility
                 _nmImageDiagnostic.value = blocked.evidence
                 _nmDiagnosticFailure.value = ai.tama.diagnostics.DiagnosticReport.Failure(
                     if (blocked.costBlocked) ai.tama.diagnostics.DiagnosticReport.FailureKind.VISION_COST_UNVERIFIED

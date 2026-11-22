@@ -36,10 +36,20 @@ object ModelRouter {
         val unavailable: ModelHealth.Cooldown? = null,
         /** Advisory rank for a code request; it cannot make an ineligible candidate eligible. */
         val codePreference: Int = 0,
+        /** Static dispatch restrictions that say nothing about the key or model capabilities. */
+        val accessBlock: AccessBlock? = null,
     )
+
+    enum class AccessBlock(val reason: Reason) {
+        DESTINATION(Reason.DESTINATION_BLOCKED),
+        TRANSPORT(Reason.UNSUPPORTED_TRANSPORT),
+        PAYMENT(Reason.PAYMENT_REQUIRED),
+        FREE_ONLY(Reason.FREE_ONLY_BLOCKED),
+    }
 
     enum class Reason {
         DUPLICATE_ID, DISABLED, HIDDEN, NO_CREDENTIAL, NOT_APPROVED, UNVERIFIED_COST, MISSING_CAPABILITY,
+        DESTINATION_BLOCKED, UNSUPPORTED_TRANSPORT, PAYMENT_REQUIRED, FREE_ONLY_BLOCKED,
         PROFILE_TOO_SMALL, UNKNOWN_REQUEST_SIZE, CONTEXT_LIMIT, MINUTE_LIMIT, COOLDOWN, EXCLUDED,
     }
 
@@ -106,6 +116,7 @@ object ModelRouter {
         if (!candidate.enabled) return rejected(Reason.DISABLED)
         if (!candidate.visible) return rejected(Reason.HIDDEN)
         if (!candidate.credentialed) return rejected(Reason.NO_CREDENTIAL)
+        candidate.accessBlock?.let { return rejected(it.reason) }
         if (!candidate.automaticApproved) return rejected(Reason.NOT_APPROVED)
         if (!candidate.automaticCostAllowed) return rejected(Reason.UNVERIFIED_COST)
         val missing = needs - candidate.capabilities

@@ -1,7 +1,9 @@
 package ai.tama.media
 
-import io.github.nanomuse.media.*
-
+import ai.tama.diagnostics.DiagnosticReport
+import ai.tama.diagnostics.LocalEligibility
+import ai.tama.providers.KeyDestinationGuard
+import ai.tama.providers.ProviderEndpoints
 import android.content.Context
 import com.openminis.app.BuildConfig
 import com.openminis.app.MinisApp
@@ -40,9 +42,12 @@ internal object AutoImageSelection {
         val model: ModelEntry,
         val instance: ProviderInstance,
         val identity: AutoModelStore.Identity,
+        val price: DiagnosticReport.PriceEvidence,
     )
 
-    private fun entries(context: Context, repo: ProviderRepository, freeOnly: Boolean = false): List<Entry> {
+    private fun entries(
+        context: Context, repo: ProviderRepository, freeOnly: Boolean = false, referenceEditor: Boolean = false,
+    ): List<Entry> {
         val config = repo.config.value
         val eligible = ImageGen.eligibleInstances(context).mapTo(mutableSetOf()) { it.id }
         val cloudId = NanoMuseCloud.instance(context)?.id
@@ -70,22 +75,37 @@ internal object AutoImageSelection {
             val confirmedByRoute = AgnesImages.route(instance) && AgnesImages.model(id) != null
             val capabilities = AutoModelStore.capabilities(context, identity, if (confirmedByRoute) setOf("image_gen")
                 else vendor?.models?.get(id)?.capabilities.orEmpty())
-            val priceAllowed = if (agnes) confirmedByRoute && id in ImageGen.availableModels(context, instance)
-                else allowUnverifiedCost && (!parallel || AgnesImages.model(id) == null)
-            val supported = priceAllowed && instance.id !in duplicateProviders && (instance.id to id) !in duplicateModels &&
-                (!parallel || entry.id !in duplicateEntryIds) &&
-                instance.id in eligible && ImageModelRequests.supportsAutomaticGeneration(instance, id) &&
+            val declaredImage = agnes && confirmedByRoute && id in ImageGen.availableModels(context, instance)
+            val key = if (agnes) repo.tamaOwnApiKey(instance) else repo.usableApiKey(instance)
+            val paymentRefused = referenceEditor && agnes && repo.tamaPaymentRefused(instance.id, id)
+            val available = instance.id in eligible &&
+                (if (agnes) declaredImage else allowUnverifiedCost && (!parallel || AgnesImages.model(id) == null))
+            val transport = instance.id !in duplicateProviders && (instance.id to id) !in duplicateModels &&
+                (!parallel || entry.id !in duplicateEntryIds) && ImageModelRequests.supportsAutomaticGeneration(instance, id) &&
                 (instance.id != cloudId || id in menu)
+            // Keep the old availability predicate, but don't use it as transport evidence for an editor.
+            val accessBlock = if (!referenceEditor) null else when {
+                key != null && agnes && !KeyDestinationGuard.permits(key, ProviderEndpoints.AGNES_BASE) -> AutoImageRouter.AccessBlock.DESTINATION
+                paymentRefused -> AutoImageRouter.AccessBlock.PAYMENT
+                !available -> AutoImageRouter.AccessBlock.UNAVAILABLE
+                else -> null
+            }
+            val price = when {
+                paymentRefused -> DiagnosticReport.PriceEvidence.PAYMENT_REQUIRED
+                declaredImage -> DiagnosticReport.PriceEvidence.DECLARED_IMAGE
+                else -> DiagnosticReport.PriceEvidence.UNKNOWN
+            }
             val candidate = AutoImageRouter.Candidate(
                 entryId = entry.id, providerId = instance.id, modelId = id,
                 enabled = instance.isEnabled, visible = !entry.isHidden,
                 // An explicitly keyless compatible endpoint is represented by an empty string.
-                credentialed = (if (agnes) repo.tamaOwnApiKey(instance) else repo.usableApiKey(instance)) != null,
-                supportedTransport = supported,
+                credentialed = key != null,
+                supportedTransport = transport && (referenceEditor || available),
                 confirmedImageGeneration = Need.IMAGE_GENERATION in capabilities,
                 imageApproved = AutoModelStore.imageApproved(context, identity),
+                accessBlock = accessBlock,
             )
-            Entry(candidate, entry, instance, identity)
+            Entry(candidate, entry, instance, identity, price)
         }
     }
 
@@ -151,7 +171,7 @@ internal object AutoImageSelection {
     private fun candidates(
         context: Context, repo: ProviderRepository, freeOnly: Boolean, excluded: Set<Pair<String, String>>, referenceEditor: Boolean,
     ): List<Entry> {
-        val candidates = entries(context, repo, freeOnly).filter {
+        val candidates = entries(context, repo, freeOnly, referenceEditor).filter {
             (it.instance.id to it.model.model.id) !in excluded && (!referenceEditor ||
                 (AgnesImages.route(it.instance) && AgnesImages.model(it.model.model.id) != null))
         }
@@ -173,7 +193,7 @@ internal object AutoImageSelection {
 
     /** Does not make a network call or retain credentials. */
     fun choose(context: Context, freeOnly: Boolean = false, excluded: Set<Pair<String, String>> = emptySet(),
-               referenceEditor: Boolean = false): Selection? {
+               referenceEditor: Boolean = false, onEvaluation: ((LocalEligibility) -> Unit)? = null): Selection? {
         if (!AutoModelStore.enabled(context) || (referenceEditor && (!parallel || excluded.isNotEmpty()))) return null
         val app = context.applicationContext as? MinisApp ?: return null
         val repo = app.providerRepositoryOrNull ?: return null
@@ -181,12 +201,35 @@ internal object AutoImageSelection {
         val candidates = candidates(context, repo, freeOnly, excluded, referenceEditor)
         val preferred = ImageGen.endpoint(context)
         val choice = AutoImageRouter.pick(candidates.map { it.candidate }, preferred?.instanceId, preferred?.model)
-            as? AutoImageRouter.Choice.Selected ?: return null
-        val selected = candidates.first { it.candidate.entryId == choice.candidate.entryId }
-        if (revision != null && revision != ImageGen.imageChoiceRevision()) return null
-        val review = if (parallel) {
-            AutoModelStore.review(context, selected.identity).takeIf { it.imageApproved } ?: return null
+        val winner = (choice as? AutoImageRouter.Choice.Selected)?.candidate
+        val selectedIndex = winner?.let { candidates.indexOfFirst { entry -> entry.candidate === it }.takeIf { it >= 0 } }
+        val selected = selectedIndex?.let(candidates::get)
+        val review = if (parallel && selected != null && revision == ImageGen.imageChoiceRevision()) {
+            AutoModelStore.review(context, selected.identity)
         } else null
+        val current = selected != null && (!parallel || review?.imageApproved == true)
+        if (referenceEditor && onEvaluation != null) {
+            val rejections = when (choice) {
+                is AutoImageRouter.Choice.None -> choice.rejected
+                is AutoImageRouter.Choice.Selected -> choice.rejected
+            }.associateBy { it.entryId }
+            val requirement = DiagnosticReport.Requirement.REFERENCE_EDIT
+            onEvaluation(LocalEligibility.capture(setOf(requirement), candidates.size, selectedIndex.takeIf { current },
+                label = { candidates[it].let { entry -> "${entry.model.model.id} (${entry.instance.label})" } }) { index ->
+                val entry = candidates[index]
+                val candidate = entry.candidate
+                val gate = rejections[candidate.entryId]?.reason?.let { DiagnosticReport.EligibilityGate.valueOf(it.name) }
+                    ?: when {
+                        index != selectedIndex -> DiagnosticReport.EligibilityGate.NOT_SELECTED
+                        current -> DiagnosticReport.EligibilityGate.SELECTED
+                        else -> DiagnosticReport.EligibilityGate.AUTHORIZATION_CHANGED
+                    }
+                DiagnosticReport.EligibilityRow(index + 1,
+                    if (candidate.confirmedImageGeneration) emptySet() else setOf(requirement),
+                    candidate.imageApproved, entry.price, gate)
+            })
+        }
+        if (selected == null || !current) return null
         return Selection(selected.candidate.entryId, selected.instance.id, selected.model.model.id,
             selected.identity, review?.accountVersion ?: AutoModelRuntime.accountVersion(selected.instance.id),
             review?.reviewVersion, revision, freeOnly, excluded.toSet(), referenceEditor)

@@ -33,7 +33,14 @@ internal object OpenRouterPricing {
         val expiryMalformed: Boolean,
         val inputModalities: Set<String>? = null,
         val outputModalities: Set<String>? = null,
-    )
+    ) {
+        fun currentAt(now: Long): Boolean = !expiryMalformed && expiresAtMillis?.let { now >= it } != true
+
+        /** Structural evidence only. Neither a zero quote nor a :free suffix can supply it. */
+        fun confirmsTextChat(id: String): Boolean = textInput && textOnlyOutput && chatEndpoint && '/' in id &&
+            // :online is a hosted web-search shortcut, not the chat transport reviewed here.
+            id.split(':').drop(1).none { it.equals("online", ignoreCase = true) }
+    }
 
     data class Catalogue(val fetchedAtMillis: Long, val quotes: Map<String, Quote>)
 
@@ -105,12 +112,10 @@ internal object OpenRouterPricing {
         if (catalogue == null || catalogue.fetchedAtMillis < 0 || nowMillis < catalogue.fetchedAtMillis ||
             nowMillis - catalogue.fetchedAtMillis > MAX_AGE_MILLIS) return Status.UNKNOWN
         val quote = catalogue.quotes[modelId] ?: return Status.UNKNOWN
-        if (quote.expiryMalformed || quote.expiresAtMillis?.let { nowMillis >= it } == true) return Status.UNKNOWN
+        if (!quote.currentAt(nowMillis)) return Status.UNKNOWN
         if (quote.malformed || quote.conditional) return Status.UNKNOWN
         if (quote.prices.values.any { number(it)?.signum() == 1 }) return Status.PAID
-        if (hasMedia || !quote.textInput || !quote.textOnlyOutput || !quote.chatEndpoint) return Status.UNKNOWN
-        // :online is a hosted web-search shortcut, not the quoted text-only request.
-        if (modelId.split(':').drop(1).any { it.equals("online", ignoreCase = true) } || '/' !in modelId) return Status.UNKNOWN
+        if (hasMedia || !quote.confirmsTextChat(modelId)) return Status.UNKNOWN
         return if (quote.prices.values.all { number(it)?.signum() == 0 }) Status.ADVERTISED_FREE else Status.UNKNOWN
     }
 

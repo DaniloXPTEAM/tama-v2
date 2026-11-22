@@ -1490,6 +1490,8 @@
     <string name="nm_auto_cost_confirm_action">Permitir possíveis cobranças</string>
     <string name="nm_auto_cost_cancel">Cancelar</string>
     <string name="nm_auto_reason_consent">uso automático não autorizado</string>
+    <string name="nm_vision_free_only">O modo só grátis não permite enviar imagens para a visão do chat.</string>
+    <string name="nm_auto_reason_transport">rota automática incompatível</string>
     <string name="nm_auto_reason_capability">capacidade necessária não confirmada</string>
     <string name="nm_auto_reason_profile">ferramentas não cabem neste perfil</string>
     <string name="nm_auto_reason_size">tamanho do pedido ou orçamento de resposta indisponível</string>
@@ -1514,6 +1516,7 @@
     <string name="nm_diagnostic_subtitle">Ver e copiar dados do app</string>
     <string name="nm_diagnostic_slash_subtitle">Abrir relatório local sem chamar o modelo</string>
     <string name="nm_diagnostic_privacy">Contém versão do app, API Android, arquitetura, perfil do chat e tipo ou código HTTP da última falha, quando disponíveis. Não inclui conversas, chaves, nomes de modelos, endereços nem logs. Nada é enviado automaticamente.</string>
+    <string name="nm_diagnostic_models_local">IDs dos modelos neste aparelho. Esses nomes não são copiados.</string>
     <string name="nm_diagnostic_copy">Copiar diagnóstico</string>
     <string name="nm_diagnostic_copied">Copiado para a área de transferência.</string>
     <string name="nm_diagnostic_copy_failed">Não foi possível copiar. Tente de novo.</string>

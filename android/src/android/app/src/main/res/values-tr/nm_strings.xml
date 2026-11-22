@@ -1467,6 +1467,8 @@
     <string name="nm_auto_cost_confirm_action">Olası ücretlere izin ver</string>
     <string name="nm_auto_cost_cancel">İptal</string>
     <string name="nm_auto_reason_consent">automatic use not authorized</string>
+    <string name="nm_vision_free_only">Yalnızca ücretsiz sohbet modu, sohbette analiz için görüntü gönderilmesine izin vermez.</string>
+    <string name="nm_auto_reason_transport">otomatik rota desteklenmiyor</string>
     <string name="nm_auto_reason_capability">required capability not confirmed</string>
     <string name="nm_auto_reason_profile">tools do not fit this profile</string>
     <string name="nm_auto_reason_size">request size or output budget unavailable</string>
@@ -1490,6 +1492,7 @@
     <string name="nm_diagnostic_subtitle">Uygulama bilgilerini görüntüle ve kopyala</string>
     <string name="nm_diagnostic_slash_subtitle">Model çağırmadan yerel raporu aç</string>
     <string name="nm_diagnostic_privacy">Uygulama sürümü, Android API, mimari, sohbet profili ve varsa son hatanın türü veya HTTP durumu yer alır. Sohbet, anahtar, model adı, adres veya günlük içermez. Hiçbir şey otomatik gönderilmez.</string>
+    <string name="nm_diagnostic_models_local">Bu cihazdaki model kimlikleri. Bu adlar kopyalanmaz.</string>
     <string name="nm_diagnostic_copy">Tanılamayı kopyala</string>
     <string name="nm_diagnostic_copied">Panoya kopyalandı.</string>
     <string name="nm_diagnostic_copy_failed">Kopyalanamadı. Tekrar deneyin.</string>

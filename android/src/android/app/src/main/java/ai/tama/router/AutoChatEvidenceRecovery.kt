@@ -11,7 +11,7 @@ internal object AutoChatEvidenceRecovery {
     ): Set<String> {
         val rejected = none.rejected.filter {
             it.reason in setOf(ModelRouter.Reason.UNVERIFIED_COST, ModelRouter.Reason.NO_CREDENTIAL,
-                ModelRouter.Reason.MISSING_CAPABILITY)
+                ModelRouter.Reason.MISSING_CAPABILITY, ModelRouter.Reason.FREE_ONLY_BLOCKED)
         }.mapTo(hashSetOf()) { it.entryId }
         // On reopen the expired catalogue can be precisely what was providing chat and
         // tools metadata. Vision (or any other missing feature) cannot come from this check.

@@ -33,6 +33,32 @@ internal object DiagnosticReport {
         VISION_PROFILE_OR_BUDGET, VISION_DISPATCHED, VISION_NOT_OFFERED, VISION_ALREADY_ATTEMPTED,
     }
 
+    enum class Requirement { CHAT, TOOLS, VISION, IMAGE_GENERATION, REFERENCE_EDIT }
+    enum class PriceEvidence { UNKNOWN, DOCUMENTED_CHAT, DECLARED_IMAGE, LIST_PRICE, KEY_PLAN_UNCONFIRMED, PAYMENT_REQUIRED }
+    enum class EligibilityGate {
+        SELECTED, NOT_SELECTED, AUTHORIZATION_CHANGED, DUPLICATE_ID, AMBIGUOUS, DISABLED, HIDDEN, NO_CREDENTIAL,
+        DESTINATION_BLOCKED, UNSUPPORTED_TRANSPORT, ROUTE_UNAVAILABLE, NOT_APPROVED, PAYMENT_REQUIRED, FREE_ONLY_BLOCKED,
+        UNVERIFIED_COST, GENERAL_COST_PERMISSION, AUTOMATIC_COST_PERMISSION, FREE_ONLY_PIXELS,
+        MISSING_CAPABILITY, UNKNOWN_CAPABILITY, PROFILE_TOO_SMALL, UNKNOWN_REQUEST_SIZE, CONTEXT_LIMIT,
+        MINUTE_LIMIT, COOLDOWN, EXCLUDED,
+    }
+    data class EligibilityRow(
+        val slot: Int,
+        val missing: Set<Requirement>,
+        val approved: Boolean,
+        val price: PriceEvidence,
+        /** The deciding gate, not a list of issues aggregated across other entries. */
+        val gate: EligibilityGate,
+    )
+    /** Only short-lived positional aliases; no stable identifiers or model names. */
+    class Eligibility(
+        val required: Set<Requirement>,
+        val count: Int,
+        val selectedSlot: Int?,
+        val rows: List<EligibilityRow>,
+    )
+    const val MAX_ELIGIBILITY_ROWS = 12
+
     /** These controls are sampled at the start of the recorded decision, never when copying the report. */
     data class ImageAttempt(
         val automaticSelection: Boolean?,
@@ -47,6 +73,7 @@ internal object DiagnosticReport {
         val approval: ImageApproval = ImageApproval.NOT_REACHED,
         val outcome: ImageOutcome = ImageOutcome.IN_PROGRESS,
         val plannedProfile: LastProfile = LastProfile.NOT_USED,
+        val eligibility: Eligibility? = null,
     )
 
     fun selectedProfile(name: String?): SelectedProfile = when (name) {
@@ -150,6 +177,22 @@ internal object DiagnosticReport {
             appendLine("image_dispatch=${attempt.dispatch.name}")
             appendLine("image_operation_approval=${attempt.approval.name}")
             append("image_outcome=${attempt.outcome.name}")
+            attempt.eligibility?.let { selection ->
+                fun needs(values: Set<Requirement>) = Requirement.entries.filter { it in values }
+                    .joinToString(",") { it.name }.ifEmpty { "NONE" }
+                val count = selection.count.coerceAtLeast(0)
+                val rows = selection.rows.asSequence().filter { it.slot in 1..count }.distinctBy { it.slot }
+                    .take(MAX_ELIGIBILITY_ROWS).toList()
+                appendLine()
+                appendLine("image_selection_needs=${needs(selection.required)}")
+                val selected = selection.selectedSlot?.takeIf { slot -> rows.any { it.slot == slot && it.gate == EligibilityGate.SELECTED } }
+                appendLine("image_selection_selected=${selected?.let { "C$it" } ?: "NONE"}")
+                append("image_selection_candidates=$count")
+                for (row in rows) {
+                    appendLine()
+                    append("image_selection_C${row.slot}=gate:${row.gate.name};missing:${needs(row.missing)};approved:${flag(row.approved).name};price:${row.price.name}")
+                }
+            }
         }
     }
 }

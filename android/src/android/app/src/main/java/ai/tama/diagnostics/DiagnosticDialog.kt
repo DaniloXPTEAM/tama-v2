@@ -27,7 +27,11 @@ import io.github.nanomuse.ui.muse.setPlainText
 
 /** Preview first. Only a tap on Copy writes the closed-schema report to the clipboard. */
 @Composable
-internal fun DiagnosticDialog(snapshot: DiagnosticReport.Snapshot, onDismiss: () -> Unit) {
+internal fun DiagnosticDialog(
+    snapshot: DiagnosticReport.Snapshot,
+    onDismiss: () -> Unit,
+    localModels: List<Pair<Int, String>> = emptyList(),
+) {
     val clipboard = LocalClipboard.current
     val keyboard = LocalSoftwareKeyboardController.current
     var copied by remember { mutableStateOf<Boolean?>(null) }
@@ -48,6 +52,12 @@ internal fun DiagnosticDialog(snapshot: DiagnosticReport.Snapshot, onDismiss: ()
                     Text(stringResource(R.string.nm_reference_edit_diagnostic))
                 SelectionContainer {
                     Text(report, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("tama-diagnostic-report"))
+                }
+                if (localModels.isNotEmpty()) {
+                    Text(stringResource(R.string.nm_diagnostic_models_local))
+                    localModels.forEach { (slot, name) ->
+                        Text("C$slot: $name", style = MaterialTheme.typography.bodySmall)
+                    }
                 }
                 copied?.let {
                     Text(stringResource(if (it) R.string.nm_diagnostic_copied else R.string.nm_diagnostic_copy_failed))

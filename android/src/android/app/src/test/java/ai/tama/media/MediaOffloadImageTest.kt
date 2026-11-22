@@ -669,7 +669,8 @@ class MediaOffloadImageTest {
         var evidence: DiagnosticReport.ImageAttempt? = null
         val service = object : MediaImageServices by base {
             override fun declaredFree(endpoint: ImageGen.Endpoint) = declaredFree
-            override fun chooseReferenceEditor(freeOnly: Boolean) = base.chosen?.takeIf { !freeOnly || declaredFree }
+            override fun chooseReferenceEditor(freeOnly: Boolean, onEvaluation: (ai.tama.diagnostics.LocalEligibility) -> Unit) =
+                base.chosen?.takeIf { !freeOnly || declaredFree }
             override fun revalidate(selection: AutoImageSelection.Selection) = expected.takeIf { base.chosen == selection }
             override suspend fun editAgnes(
                 endpoint: ImageGen.Endpoint, references: List<ByteArray>, prompt: String, size: String,

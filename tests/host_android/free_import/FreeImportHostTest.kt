@@ -56,8 +56,17 @@ fun main() {
         (evidence.current(route, account, time) as? FreeChatCatalogue.OpenRouter)?.capabilities(id, time).orEmpty()
     check(caps("fixture/one:free") == setOf("chat", "tools"))
     check(caps("fixture/two:free") == setOf("chat"))
-    check(caps("fixture/paid:free").isEmpty())
-    check(caps("fixture/unknown:free").isEmpty())
+    check(caps("fixture/paid:free") == setOf("chat", "tools")) {
+        "The exact paid catalogue row has confirmed chat/tools; price erased these capabilities."
+    }
+    check(caps("fixture/unknown:free").isEmpty()) // absent exact row, not merely unknown price
+    val unknownPrice = quote("fixture/vision-unknown", "?", true).put("architecture", JSONObject()
+        .put("input_modalities", JSONArray().put("text").put("image"))
+        .put("output_modalities", JSONArray().put("text")))
+    val unknownCatalogue = FreeChatCatalogue.OpenRouter(OpenRouterPricing.parse(JSONArray().put(unknownPrice), now))
+    check(unknownCatalogue.status("fixture/vision-unknown", now) == DocumentedFreeChat.Status.UNKNOWN)
+    check(unknownCatalogue.capabilities("fixture/vision-unknown", now) == setOf("chat", "vision", "tools"))
+    check(!FreeModelList.canDispatch(unknownCatalogue.status("fixture/vision-unknown", now), true, true))
     check(caps("fixture/one:free", account = 2).isEmpty())
     check(caps("fixture/one:free", route = "changed").isEmpty())
     check(caps("fixture/one:free", time = now + OpenRouterPricing.MAX_AGE_MILLIS + 1).isEmpty())
@@ -102,5 +111,5 @@ fun main() {
     check(runCatching { DocumentedChatDispatch.checkGemini(grant, gemini, "fixture-key", gemma, true, review) }
         .exceptionOrNull() is ModelCostGuard.Blocked)
     println("PASSOU: oferta exclusiva sem preco, pago conhecido, rota exata e conta revista")
-    println("PASSOU: capacidades de catálogo filtradas por rota, conta, tempo e preço")
+    println("PASSOU: capacidades de catálogo por rota, conta e tempo; independente do preço")
 }
