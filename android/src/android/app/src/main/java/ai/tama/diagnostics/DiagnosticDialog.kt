@@ -44,6 +44,8 @@ internal fun DiagnosticDialog(snapshot: DiagnosticReport.Snapshot, onDismiss: ()
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(stringResource(R.string.nm_diagnostic_privacy))
+                if (snapshot.variant == DiagnosticReport.Variant.PARALLEL_TEST && snapshot.imageAttempt != null)
+                    Text(stringResource(R.string.nm_reference_edit_diagnostic))
                 SelectionContainer {
                     Text(report, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("tama-diagnostic-report"))
                 }

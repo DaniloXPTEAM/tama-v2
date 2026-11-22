@@ -4,12 +4,29 @@ import ai.tama.router.Need
 import ai.tama.router.Profile
 import ai.tama.router.Route
 import ai.tama.router.ToolGroup
+import ai.tama.router.ShortcutParser
 import com.openminis.app.data.model.AgentContentPart
 import com.openminis.app.data.model.LLMMessage
 import java.io.File
 
 /** Request-only view for a text model. Saved attachments and native-vision requests are unchanged. */
 internal object AttachmentVision {
+    private val describe = Regex(
+        "^(?:(?:por favor|please) )?(?:(?:descreva|descreve|analise|leia|transcreva) (?:o texto d[ae] )?(?:esta |essa |a )?(?:foto|imagem|captura de tela)|" +
+            "(?:o que (?:ha|tem|aparece|esta escrito) (?:na|nesta|nessa) (?:foto|imagem|captura de tela))|" +
+            "(?:describe|analyze|analyse|read|transcribe|what is in) (?:(?:the text in )?(?:this |that |the )?)(?:image|photo|picture|screenshot))[.?!]*$",
+    )
+
+    // An explicit visual question needs native vision, not tools just because the image has upload metadata.
+    fun automaticDescription(text: String, hasImage: Boolean, configuredProfile: Profile?): Route.Chat? =
+        if (hasImage && configuredProfile == null && describe.matches(ShortcutParser.normalized(text.trim())))
+            Route.Chat(Profile.LEAN, emptySet(), setOf(Need.CHAT, Need.VISION), referenceImage = true)
+        else null
+
+    // The existing documented chat tickets do not license a request with pixels.
+    fun automaticPixelsAllowed(generalCost: Boolean, automaticCost: Boolean, freeOnly: Boolean): Boolean =
+        generalCost && automaticCost && !freeOnly
+
     fun withReadTool(route: Route.Chat, override: Profile?): Route.Chat {
         if (Need.VISION !in route.needs) return route
         val raise = override == null && route.profile == Profile.LEAN && !route.budgetLimited

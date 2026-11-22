@@ -23,12 +23,14 @@ internal interface MediaImageServices {
     fun freeImagesOnly(endpoint: ImageGen.Endpoint? = null): Boolean = false
     suspend fun observeCliImageScope(sessionId: String?): () -> CliImageScope.State =
         { CliImageScope.State.UNRESTRICTED }
+    suspend fun observeReferenceScope(sessionId: String): () -> CliImageScope.State = observeCliImageScope(sessionId)
     fun hasDeclaredFreeImage(): Boolean = false
     fun declaredFree(endpoint: ImageGen.Endpoint): Boolean = false
     fun chooseDeclaredFree(excluded: Set<Pair<String, String>>): AutoImageSelection.Selection? = null
     fun modelCostAllowed(): Boolean
     /** Revocation witness spanning a single attempt; it is not a permission. */
     fun observeModelCost(): () -> Boolean
+    fun chooseReferenceEditor(freeOnly: Boolean): AutoImageSelection.Selection? = null
     fun choose(): AutoImageSelection.Selection?
     fun revalidate(selection: AutoImageSelection.Selection): ImageGen.Endpoint?
     fun manualEndpoint(): ImageGen.Endpoint?
@@ -64,7 +66,10 @@ internal class AndroidMediaImageServices(private val context: Context) : MediaIm
     override fun freeImagesOnly(endpoint: ImageGen.Endpoint?) =
         ImageGen.freeImagesOnly(context) || if (endpoint == null) ImageGen.noFreeImageAvailable(context)
         else ImageGen.freeImagesOnly(context, endpoint.instanceId)
-    override suspend fun observeCliImageScope(sessionId: String?): () -> CliImageScope.State {
+    override suspend fun observeCliImageScope(sessionId: String?) = observeScope(sessionId, localReference = false)
+    override suspend fun observeReferenceScope(sessionId: String) = observeScope(sessionId, localReference = true)
+
+    private suspend fun observeScope(sessionId: String?, localReference: Boolean): () -> CliImageScope.State {
         val changed = CliImageScope.State.CHANGED
         val app = context.applicationContext as? MinisApp ?: return { changed }
         val providers = app.providerRepositoryOrNull ?: return { changed }
@@ -74,8 +79,11 @@ internal class AndroidMediaImageServices(private val context: Context) : MediaIm
         return {
             val config = providers.config.value
             when {
-                !current() || accounts.isEmpty() || accounts != CliImageScope.chatAccounts(binding, config) ||
+                !current() || accounts != CliImageScope.chatAccounts(binding, config) ||
                     accounts.any { id -> config.instances.none { it.id == id } } -> changed
+                // The local person can edit without a chat provider. With an
+                // unresolvable binding, only the existing declared route may run.
+                accounts.isEmpty() -> if (localReference) CliImageScope.State.FREE_ONLY else changed
                 config.instances.any { it.id in accounts && providers.tamaFreeChatOnly(it) } -> CliImageScope.State.FREE_ONLY
                 else -> CliImageScope.State.UNRESTRICTED
             }
@@ -90,6 +98,7 @@ internal class AndroidMediaImageServices(private val context: Context) : MediaIm
         return observation::isCurrent
     }
     override fun choose() = AutoImageSelection.choose(context)
+    override fun chooseReferenceEditor(freeOnly: Boolean) = AutoImageSelection.choose(context, freeOnly, referenceEditor = true)
     override fun revalidate(selection: AutoImageSelection.Selection) = AutoImageSelection.endpointIfStillAllowed(context, selection)
     // ProviderInstance is mutable. Snapshot it so a route changed during a
     // permission dialog cannot compare equal merely because both endpoints

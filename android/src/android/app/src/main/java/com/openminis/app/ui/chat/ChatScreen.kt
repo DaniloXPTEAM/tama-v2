@@ -581,8 +581,9 @@ fun ChatScreen(
         val last by viewModel.nmActiveProfile.collectAsState()
         val compacting by viewModel.isCompacting.collectAsState()
         val failure by viewModel.nmDiagnosticFailure.collectAsState()
+        val imageAttempt by viewModel.nmImageDiagnostic.collectAsState()
         ai.tama.diagnostics.DiagnosticDialog(
-            snapshot = ai.tama.diagnostics.DiagnosticCapture.chat(selected, last, isStreaming, compacting, failure),
+            snapshot = ai.tama.diagnostics.DiagnosticCapture.chat(selected, last, isStreaming, compacting, failure, imageAttempt),
             onDismiss = viewModel::nmDismissDiagnostic,
         )
     }

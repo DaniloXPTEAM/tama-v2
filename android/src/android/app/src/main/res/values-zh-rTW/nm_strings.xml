@@ -1406,6 +1406,11 @@
     <string name="nm_image_request_failed">無法完成圖片。請求可能已收費；沒有新請求時不會重試。</string>
     <string name="nm_auto_image_missing">No registered image model currently meets all requirements: enabled and visible, a unique provider and model identity, usable credentials, a supported image route, confirmed generation capability, and separate automatic image permission. Open Settings → Models → Review model permissions and choose the provider and model.</string>
     <string name="nm_auto_image_changed">Image permission, account or configuration changed. No image request was sent; review the model permissions and try again.</string>
+    <string name="nm_reference_edit_title">依參考圖編輯</string>
+    <string name="nm_reference_edit_attachment">請在此訊息附上一張可讀取的 PNG、JPEG 或 WebP 原圖。未送出編輯請求。</string>
+    <string name="nm_reference_edit_route">目前的圖片模型沒有已確認的參考圖編輯路徑。請在設定中檢查圖片模型。</string>
+    <string name="nm_reference_edit_cost">這次手動編輯遭到費用未驗證請求的通用權限阻擋。自動路徑的費用權限不適用。未送出編輯請求。</string>
+    <string name="nm_reference_edit_diagnostic">如有圖片診斷，本節顯示同一次嘗試記錄的路徑、對話設定、費用權限和結果。</string>
     <string name="nm_auto_image_edit_blocked">Automatic image editing is not yet authorized separately. Switch automatic selection off to use the configured image model manually.</string>
     <string name="nm_auto_image_used">To generate the image, I used %1$s (%2$s).</string>
     <string name="nm_auto_model_use_blocked">Direct model use by the agent is unavailable in automatic mode because it bypasses permissions and the budget. For pictures, use an authorized image model. To use a model directly, turn off automatic selection in Settings → Models.</string>

@@ -1440,6 +1440,11 @@
     <string name="nm_image_request_failed">Görüntü tamamlanamadı. İstek ücretlendirilmiş olabilir; yeni bir istek olmadan tekrar denemeyeceğim.</string>
     <string name="nm_auto_image_missing">No registered image model currently meets all requirements: enabled and visible, a unique provider and model identity, usable credentials, a supported image route, confirmed generation capability, and separate automatic image permission. Open Settings → Models → Review model permissions and choose the provider and model.</string>
     <string name="nm_auto_image_changed">Image permission, account or configuration changed. No image request was sent; review the model permissions and try again.</string>
+    <string name="nm_reference_edit_title">Referansla düzenle</string>
+    <string name="nm_reference_edit_attachment">Bu mesaja okunabilen tek bir özgün PNG, JPEG veya WebP ekleyin. Düzenleme isteği gönderilmedi.</string>
+    <string name="nm_reference_edit_route">Ayarlanan görsel modelinde bu düzenleme için doğrulanmış bir yol yok. Ayarlarda görsel modelini kontrol edin.</string>
+    <string name="nm_reference_edit_cost">Doğrulanmamış maliyetler için genel izin bu manuel düzenlemeyi engelledi. Otomatik yol izni burada geçerli değildir. Düzenleme isteği gönderilmedi.</string>
+    <string name="nm_reference_edit_diagnostic">Varsa görsel bölümü aynı denemenin yolunu, profillerini, maliyet izinlerini ve sonucunu gösterir.</string>
     <string name="nm_auto_image_edit_blocked">Automatic image editing is not yet authorized separately. Switch automatic selection off to use the configured image model manually.</string>
     <string name="nm_auto_image_used">To generate the image, I used %1$s (%2$s).</string>
     <string name="nm_auto_model_use_blocked">Direct model use by the agent is unavailable in automatic mode because it bypasses permissions and the budget. For pictures, use an authorized image model. To use a model directly, turn off automatic selection in Settings → Models.</string>

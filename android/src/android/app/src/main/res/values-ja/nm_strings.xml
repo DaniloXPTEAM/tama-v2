@@ -1436,6 +1436,11 @@
     <string name="nm_image_request_failed">画像を完成できませんでした。リクエストが課金された可能性があります。新たな依頼なしに再試行しません。</string>
     <string name="nm_auto_image_missing">No registered image model currently meets all requirements: enabled and visible, a unique provider and model identity, usable credentials, a supported image route, confirmed generation capability, and separate automatic image permission. Open Settings → Models → Review model permissions and choose the provider and model.</string>
     <string name="nm_auto_image_changed">Image permission, account or configuration changed. No image request was sent; review the model permissions and try again.</string>
+    <string name="nm_reference_edit_title">参照画像を使って編集</string>
+    <string name="nm_reference_edit_attachment">このメッセージに開ける元画像を PNG、JPEG、WebP のいずれかで 1 枚添付してください。編集リクエストは送信されていません。</string>
+    <string name="nm_reference_edit_route">設定中の画像モデルでは参照画像を使う編集ルートが確認されていません。設定で画像モデルを確認してください。</string>
+    <string name="nm_reference_edit_cost">費用未確認のリクエストに対する一般の許可設定により、手動編集がブロックされました。自動ルートの許可は適用されません。編集は送信されていません。</string>
+    <string name="nm_reference_edit_diagnostic">画像の項目がある場合は、同じ試行で記録したルート、プロファイル、費用の許可、結果が表示されます。</string>
     <string name="nm_auto_image_edit_blocked">Automatic image editing is not yet authorized separately. Switch automatic selection off to use the configured image model manually.</string>
     <string name="nm_auto_image_used">To generate the image, I used %1$s (%2$s).</string>
     <string name="nm_auto_model_use_blocked">Direct model use by the agent is unavailable in automatic mode because it bypasses permissions and the budget. For pictures, use an authorized image model. To use a model directly, turn off automatic selection in Settings → Models.</string>

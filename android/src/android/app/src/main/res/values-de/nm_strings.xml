@@ -1440,6 +1440,11 @@
     <string name="nm_image_request_failed">Das Bild konnte nicht fertiggestellt werden. Die Anfrage kann berechnet worden sein; ohne neue Anfrage wird sie nicht wiederholt.</string>
     <string name="nm_auto_image_missing">No registered image model currently meets all requirements: enabled and visible, a unique provider and model identity, usable credentials, a supported image route, confirmed generation capability, and separate automatic image permission. Open Settings → Models → Review model permissions and choose the provider and model.</string>
     <string name="nm_auto_image_changed">Image permission, account or configuration changed. No image request was sent; review the model permissions and try again.</string>
+    <string name="nm_reference_edit_title">Mit Referenz bearbeiten</string>
+    <string name="nm_reference_edit_attachment">Hänge ein lesbares Originalbild als PNG, JPEG oder WebP an diese Nachricht an. Es wurde keine Bearbeitung gesendet.</string>
+    <string name="nm_reference_edit_route">Für das eingestellte Bildmodell ist keine Route für diese Referenzbearbeitung bestätigt. Prüfe das Bildmodell in den Einstellungen.</string>
+    <string name="nm_reference_edit_cost">Die allgemeine Freigabe für ungeprüfte Kosten hat diese manuelle Bearbeitung blockiert. Die Freigabe für automatische Routen gilt hier nicht. Es wurde keine Bearbeitung gesendet.</string>
+    <string name="nm_reference_edit_diagnostic">Der Bildabschnitt zeigt, falls verfügbar, Route, Profile, Kostenfreigaben und Ergebnis desselben Versuchs.</string>
     <string name="nm_auto_image_edit_blocked">Automatic image editing is not yet authorized separately. Switch automatic selection off to use the configured image model manually.</string>
     <string name="nm_auto_image_used">To generate the image, I used %1$s (%2$s).</string>
     <string name="nm_auto_model_use_blocked">Direct model use by the agent is unavailable in automatic mode because it bypasses permissions and the budget. For pictures, use an authorized image model. To use a model directly, turn off automatic selection in Settings → Models.</string>

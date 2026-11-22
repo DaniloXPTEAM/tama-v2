@@ -9,7 +9,7 @@ internal object DiagnosticReport {
     enum class Variant { NORMAL_DEBUG, NORMAL_RELEASE, PARALLEL_TEST, OTHER }
     enum class Architecture { ARM64, ARM32, X86_64, X86, OTHER }
     enum class SelectedProfile { AUTO, LEAN, BASIC, FULL, UNAVAILABLE }
-    enum class LastProfile { LEAN, BASIC, FULL, UNAVAILABLE }
+    enum class LastProfile { LEAN, BASIC, FULL, NOT_USED, UNAVAILABLE }
     enum class TriState { YES, NO, UNAVAILABLE }
     enum class FailureKind {
         UNREACHABLE, REGION_BLOCKED, SIGNED_OUT, QUOTA, RATE_LIMITED, NO_CREDIT,
@@ -20,6 +20,43 @@ internal object DiagnosticReport {
 
     data class Version(val major: Int, val minor: Int, val patch: Int, val tamaRevision: Int?, val testRevision: Int? = null)
     data class Failure(val kind: FailureKind, val httpStatus: Int?)
+    enum class ImageLane { REFERENCE_EDIT, AUXILIARY_VISION, NATIVE_VISION, AUTOMATIC_VISION }
+    enum class ImageStage { MODE, ATTACHMENT, EDITOR_SELECTION, COST_PREFLIGHT, OPERATION_APPROVAL, BEFORE_SEND, TRANSPORT, RESULT, VISION_PREFLIGHT, AUTO_SELECTION }
+    enum class ImageRoute { NONE, MANUAL_AGNES_EDIT, AUTOMATIC_AGNES_EDIT, NATIVE_CHAT_VISION, UNAVAILABLE }
+    enum class ImageDispatch { NOT_SENT, BOUNDARY_PASSED, RESPONSE_RECEIVED, IMAGE_SAVED, UNAVAILABLE }
+    enum class ImageApproval { NOT_REACHED, CHECKING, GRANTED_ONCE, NOT_GRANTED, NOT_APPLICABLE }
+    enum class ImageOutcome {
+        IN_PROGRESS, STOPPED, SAVED, AUTO_NO_EDIT_ROUTE, REFERENCE_UNAVAILABLE, MANUAL_ROUTE_UNAVAILABLE,
+        MODEL_COST_BLOCKED, AUTOMATIC_COST_BLOCKED, FREE_ONLY_BLOCKED, OPERATION_NOT_APPROVED, AUTHORIZATION_CHANGED,
+        EDIT_REFUSED, EDIT_UNCONFIRMED, AUXILIARY_VISION_DISABLED_IN_AUTO,
+        VISION_NO_ELIGIBLE_ROUTE, VISION_NO_CONFIRMED_CAPABILITY, VISION_APPROVAL_MISSING, VISION_NO_CREDENTIAL,
+        VISION_PROFILE_OR_BUDGET, VISION_DISPATCHED, VISION_NOT_OFFERED, VISION_ALREADY_ATTEMPTED,
+    }
+
+    /** These controls are sampled at the start of the recorded decision, never when copying the report. */
+    data class ImageAttempt(
+        val automaticSelection: Boolean?,
+        val generalCostAllowed: Boolean?,
+        val automaticCostAllowed: Boolean?,
+        val selectedProfile: SelectedProfile,
+        val effectiveProfile: LastProfile,
+        val lane: ImageLane,
+        val stage: ImageStage,
+        val route: ImageRoute = ImageRoute.NONE,
+        val dispatch: ImageDispatch = ImageDispatch.NOT_SENT,
+        val approval: ImageApproval = ImageApproval.NOT_REACHED,
+        val outcome: ImageOutcome = ImageOutcome.IN_PROGRESS,
+        val plannedProfile: LastProfile = LastProfile.NOT_USED,
+    )
+
+    fun selectedProfile(name: String?): SelectedProfile = when (name) {
+        null -> SelectedProfile.AUTO
+        "LEAN" -> SelectedProfile.LEAN
+        "BASIC" -> SelectedProfile.BASIC
+        "FULL" -> SelectedProfile.FULL
+        else -> SelectedProfile.UNAVAILABLE
+    }
+
     data class Snapshot(
         val version: Version?,
         val versionCode: Int,
@@ -31,6 +68,7 @@ internal object DiagnosticReport {
         val streaming: TriState = TriState.UNAVAILABLE,
         val compacting: TriState = TriState.UNAVAILABLE,
         val lastFailure: Failure? = null,
+        val imageAttempt: ImageAttempt? = null,
     )
 
     /** Only the project's numeric version convention is accepted, never an arbitrary string. */
@@ -98,5 +136,20 @@ internal object DiagnosticReport {
         appendLine("compacting=${snapshot.compacting.name}")
         appendLine("last_error_kind=${snapshot.lastFailure?.kind?.name ?: "UNAVAILABLE"}")
         append("last_error_http=$status")
+        if (snapshot.variant == Variant.PARALLEL_TEST) snapshot.imageAttempt?.let { attempt ->
+            appendLine()
+            appendLine("image_automatic_selection=${flag(attempt.automaticSelection).name}")
+            appendLine("image_general_cost_allowed=${flag(attempt.generalCostAllowed).name}")
+            appendLine("image_automatic_cost_allowed=${flag(attempt.automaticCostAllowed).name}")
+            appendLine("image_profile_selected=${attempt.selectedProfile.name}")
+            appendLine("image_profile_planned=${attempt.plannedProfile.name}")
+            appendLine("image_profile_effective=${attempt.effectiveProfile.name}")
+            appendLine("image_lane=${attempt.lane.name}")
+            appendLine("image_stage=${attempt.stage.name}")
+            appendLine("image_route=${attempt.route.name}")
+            appendLine("image_dispatch=${attempt.dispatch.name}")
+            appendLine("image_operation_approval=${attempt.approval.name}")
+            append("image_outcome=${attempt.outcome.name}")
+        }
     }
 }

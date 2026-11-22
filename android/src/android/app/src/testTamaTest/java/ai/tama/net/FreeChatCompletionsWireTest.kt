@@ -1,5 +1,6 @@
 package ai.tama.net
 
+import ai.tama.chat.AttachmentVision
 import ai.tama.chat.PromptProfiles
 import ai.tama.media.ImageToolStream
 import ai.tama.pricing.DocumentedChatDispatch
@@ -244,6 +245,58 @@ class FreeChatCompletionsWireTest {
             assertEquals(3, server.requestCount)
             assertFalse(ModelCostGuard.permits())
             assertFalse(AutomaticCostGuard.permits(settings))
+        }
+    }
+
+    @Test fun automaticDescriptionSendsPixelsOnlyToAnApprovedNativeVisionEntry() = runBlocking {
+        server().use { server ->
+            val caption = "Descreva a foto."
+            val route = checkNotNull(AttachmentVision.automaticDescription(caption, hasImage = true, configuredProfile = null))
+            val pixels = byteArrayOf(1, 2, 3)
+            val request = listOf(LLMMessage(LLMMessage.Role.USER, caption, contentParts = listOf(
+                AgentContentPart.Text(caption), AgentContentPart.ImageData(pixels, "image/png"),
+            )))
+            val base = Route.NVIDIA
+            val visionModel = "fixture-vision"
+            val laguna = ModelRouter.Candidate("laguna", "registered", setOf(Need.CHAT, Need.TOOLS), Profile.BASIC, 100, 32,
+                automaticApproved = true)
+            fun pick(freeOnly: Boolean = false, approved: Boolean = true) = ModelRouter.pick(listOf(laguna,
+                ModelRouter.Candidate(visionModel, "registered", setOf(Need.CHAT, Need.VISION), Profile.LEAN, 100, 32,
+                    automaticApproved = approved, automaticCostAllowed = AttachmentVision.automaticPixelsAllowed(
+                        ModelCostGuard.permits(), AutomaticCostGuard.permits(settings), freeOnly))), route.needs, laguna.entryId)
+            try {
+                assertTrue(pick() is ModelRouter.Choice.None)
+                ModelCostGuard.setAllowedForCurrentProcess(true)
+                assertTrue(pick() is ModelRouter.Choice.None)
+                AutoModelStore.setAllowUnverifiedAutomaticCost(settings, true)
+                assertTrue(pick(freeOnly = true) is ModelRouter.Choice.None)
+                assertTrue(pick(approved = false) is ModelRouter.Choice.None)
+                assertEquals(0, server.requestCount)
+                val selected = (pick() as ModelRouter.Choice.Selected).candidate
+                assertEquals(visionModel, selected.entryId)
+                // This is ordinary paid-cost-consented OpenAI-compatible streaming, no text-only ticket.
+                val client = provider(base, selected.entryId, OkHttpClient.Builder().proxy(Proxy.NO_PROXY)
+                    .callTimeout(5, TimeUnit.SECONDS).addInterceptor { chain ->
+                        val wire = chain.request()
+                        check(wire.url.toString() == "${base.base}/chat/completions")
+                        chain.proceed(wire.newBuilder().url(server.url(wire.url.encodedPath)).build())
+                    }.build())
+                server.enqueue(answer())
+                val output = client.streamMessage(request, null, 32).toList()
+                assertEquals("OK", output.filterIsInstance<LLMStreamChunk.Text>().joinToString("") { it.text })
+                val wire = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+                val json = JSONObject(wire.body.readUtf8())
+                assertEquals("/v1/chat/completions", wire.path)
+                assertEquals(visionModel, json.getString("model"))
+                assertFalse(json.has("tools"))
+                val image = json.getJSONArray("messages").getJSONObject(0).getJSONArray("content").getJSONObject(1)
+                assertEquals("image_url", image.getString("type"))
+                assertEquals("data:image/png;base64,AQID", image.getJSONObject("image_url").getString("url"))
+                assertEquals(1, server.requestCount)
+            } finally {
+                ModelCostGuard.setAllowedForCurrentProcess(false)
+                AutoModelStore.setAllowUnverifiedAutomaticCost(settings, false)
+            }
         }
     }
 

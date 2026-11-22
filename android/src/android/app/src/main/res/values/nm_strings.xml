@@ -1436,6 +1436,11 @@
     <string name="nm_image_request_failed">The image could not be completed. The request may have been charged; I will not retry without a new request.</string>
     <string name="nm_auto_image_missing">No registered image model currently meets all requirements: enabled and visible, a unique provider and model identity, usable credentials, a supported image route, confirmed generation capability, and separate automatic image permission. Open Settings → Models → Review model permissions and choose the provider and model.</string>
     <string name="nm_auto_image_changed">Image permission, account or configuration changed. No image request was sent; review the model permissions and try again.</string>
+    <string name="nm_reference_edit_title">Edit with a reference</string>
+    <string name="nm_reference_edit_attachment">Attach one readable original PNG, JPEG or WebP to this message. No edit request was sent.</string>
+    <string name="nm_reference_edit_route">The configured image model has no confirmed route for this reference edit. Check the image model in Settings.</string>
+    <string name="nm_reference_edit_cost">The general permission for model requests with unverified cost blocked this Manual edit. Automatic cost permission does not apply. No edit request was sent.</string>
+    <string name="nm_reference_edit_diagnostic">When available, the image section shows the local route, profiles, cost permissions and outcome recorded during the same attempt.</string>
     <string name="nm_auto_image_edit_blocked">Automatic image editing is not yet authorized separately. Switch automatic selection off to use the configured image model manually.</string>
     <string name="nm_auto_image_used">To generate the image, I used %1$s (%2$s).</string>
     <string name="nm_auto_model_use_blocked">Direct model use by the agent is unavailable in automatic mode because it bypasses permissions and the budget. For pictures, use an authorized image model. To use a model directly, turn off automatic selection in Settings → Models.</string>

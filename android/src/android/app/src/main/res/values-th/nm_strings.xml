@@ -1436,6 +1436,11 @@
     <string name="nm_image_request_failed">ไม่สามารถสร้างภาพให้เสร็จ คำขออาจถูกเรียกเก็บเงิน ฉันจะไม่ลองอีกหากไม่มีคำขอใหม่</string>
     <string name="nm_auto_image_missing">No registered image model currently meets all requirements: enabled and visible, a unique provider and model identity, usable credentials, a supported image route, confirmed generation capability, and separate automatic image permission. Open Settings → Models → Review model permissions and choose the provider and model.</string>
     <string name="nm_auto_image_changed">Image permission, account or configuration changed. No image request was sent; review the model permissions and try again.</string>
+    <string name="nm_reference_edit_title">แก้ไขโดยใช้ภาพอ้างอิง</string>
+    <string name="nm_reference_edit_attachment">แนบภาพต้นฉบับ PNG, JPEG หรือ WebP ที่เปิดได้หนึ่งภาพในข้อความนี้ ยังไม่ได้ส่งคำขอแก้ไข</string>
+    <string name="nm_reference_edit_route">โมเดลภาพที่ตั้งค่าไว้ยังไม่มีเส้นทางที่ยืนยันสำหรับการแก้ไขนี้ ตรวจสอบโมเดลภาพในการตั้งค่า</string>
+    <string name="nm_reference_edit_cost">สิทธิ์ทั่วไปสำหรับค่าใช้จ่ายที่ยังไม่ยืนยันบล็อกการแก้ไขแบบเลือกเอง สิทธิ์ของเส้นทางอัตโนมัติใช้ไม่ได้ในกรณีนี้ ยังไม่ได้ส่งคำขอแก้ไข</string>
+    <string name="nm_reference_edit_diagnostic">หากมีข้อมูล ส่วนภาพจะแสดงเส้นทาง โปรไฟล์ สิทธิ์ด้านค่าใช้จ่าย และผลของการลองครั้งเดียวกัน</string>
     <string name="nm_auto_image_edit_blocked">Automatic image editing is not yet authorized separately. Switch automatic selection off to use the configured image model manually.</string>
     <string name="nm_auto_image_used">To generate the image, I used %1$s (%2$s).</string>
     <string name="nm_auto_model_use_blocked">Direct model use by the agent is unavailable in automatic mode because it bypasses permissions and the budget. For pictures, use an authorized image model. To use a model directly, turn off automatic selection in Settings → Models.</string>

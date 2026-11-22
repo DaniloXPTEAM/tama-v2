@@ -1,6 +1,7 @@
 package ai.tama.chat
 
 import ai.tama.router.Need
+import ai.tama.router.ModelRouter
 import ai.tama.router.Profile
 import ai.tama.router.ProviderBudget
 import ai.tama.router.ToolGroup
@@ -25,6 +26,33 @@ class AttachmentVisionTest {
         AgentToolDefinition("browser_use", "Read web content", emptyMap()))
     private val input = PromptProfiles.Input("TAMA", "TAMA fixture", emptyList(), emptyList(), null)
     private val plain = TurnRouter.route("O que você vê?", hasImageAttachment = true)
+
+    @Test fun automaticVisualQuestionPicksRegisteredVisionWithoutToolsOrGroup() {
+        val visual = requireNotNull(AttachmentVision.automaticDescription("Transcreva o texto da imagem.", true, null))
+        val attempt = requireNotNull(TurnRequestPlanner.prepare(input, originals, visual, ProviderBudget()) { _, _ -> 20 })
+        assertEquals(setOf(Need.CHAT, Need.VISION), visual.needs)
+        assertTrue(attempt.tools.isEmpty())
+        val current = ModelRouter.Candidate("laguna", "registered-account", setOf(Need.CHAT, Need.TOOLS),
+            Profile.BASIC, 20, 100, automaticApproved = true)
+        for (general in listOf(true, false)) for (automatic in listOf(true, false)) for (freeOnly in listOf(true, false)) {
+            val reader = ModelRouter.Candidate("vision", current.providerId, setOf(Need.CHAT, Need.VISION),
+                Profile.LEAN, attempt.inputEstimate, 100, automaticApproved = true,
+                automaticCostAllowed = AttachmentVision.automaticPixelsAllowed(general, automatic, freeOnly))
+            val choice = ModelRouter.pick(listOf(current, reader), visual.needs, current.entryId)
+            if (general && automatic && !freeOnly) {
+                assertEquals(reader, (choice as ModelRouter.Choice.Selected).candidate)
+                assertTrue(ModelRouter.pick(listOf(current, reader.copy(automaticApproved = false)), visual.needs, current.entryId)
+                    is ModelRouter.Choice.None)
+            } else {
+                assertEquals(ModelRouter.Reason.UNVERIFIED_COST,
+                    (choice as ModelRouter.Choice.None).rejected.single { it.entryId == reader.entryId }.reason)
+            }
+        }
+        assertNull(AttachmentVision.automaticDescription("Mude a roupa da modelo", true, null))
+        assertNull(AttachmentVision.automaticDescription("Analise a foto e pesquise opções", true, null))
+        assertNull(AttachmentVision.automaticDescription("Descreva a foto", false, null))
+        assertNull(AttachmentVision.automaticDescription("Descreva a foto", true, Profile.BASIC))
+    }
 
     @Test fun stopAndResumeKeepTheReservationEvenWithoutAResultRow() {
         val reads = AttachmentVision.RequestReads()

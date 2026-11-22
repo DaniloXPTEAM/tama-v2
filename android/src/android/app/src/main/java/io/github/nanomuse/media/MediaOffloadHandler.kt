@@ -70,7 +70,7 @@ class MediaOffloadHandler internal constructor(
     }
 
     private class ImageReferenceUnavailable(val path: String) : Exception()
-    private enum class ImageOrigin { CLI, NATIVE }
+    private enum class ImageOrigin { CLI, NATIVE, CHAT_REFERENCE }
 
     private suspend fun image(
         args: Args, sessionId: String?, peer: ai.tama.sandbox.OffloadPeerLease?,
@@ -87,9 +87,18 @@ class MediaOffloadHandler internal constructor(
         requestedName = null, sessionId = sessionId, origin = ImageOrigin.NATIVE, peer = null, freeOnly = freeOnly,
     )
 
+    /** Only the local Test composer uses this entry. It cannot be selected by argv or tool JSON. */
+    internal suspend fun editChatReference(prompt: String, reference: ByteArray, sessionId: String, freeOnly: Boolean): NativeOffloadResult {
+        check(com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test")
+        check(ai.tama.net.NativeOffloadSession.valid(true, sessionId))
+        return image(prompt, emptyList(), null, null, sessionId, ImageOrigin.CHAT_REFERENCE,
+            peer = null, freeOnly = freeOnly, chatReference = reference)
+    }
+
     private suspend fun image(
         promptValue: String?, referencePaths: List<String>, requestedSize: String?, requestedName: String?,
         sessionId: String?, origin: ImageOrigin, peer: ai.tama.sandbox.OffloadPeerLease?, freeOnly: Boolean = false,
+        chatReference: ByteArray? = null,
     ): NativeOffloadResult {
         // nanoMuse: a CLI worker can outlive its shell; a native tool can start
         // after its own coroutine was cancelled. Check both lifetimes, even when
@@ -100,7 +109,7 @@ class MediaOffloadHandler internal constructor(
         } else null
         try {
             attempt?.requireActive()
-            return imageAttempt(promptValue, referencePaths, requestedSize, requestedName, sessionId, origin, attempt, freeOnly)
+            return imageAttempt(promptValue, referencePaths, requestedSize, requestedName, sessionId, origin, attempt, freeOnly, chatReference)
         } catch (_: ImageAttemptTracker.Stopped) {
             return if (attempt?.mayHaveSubmitted() == true) failed(
                 "image", context.getString(com.openminis.app.R.string.nm_image_request_failed), noRetry = true,
@@ -113,6 +122,7 @@ class MediaOffloadHandler internal constructor(
     private suspend fun imageAttempt(
         promptValue: String?, referencePaths: List<String>, requestedSize: String?, requestedName: String?,
         sessionId: String?, origin: ImageOrigin, attempt: ImageAttemptTracker.Attempt?, freeOnly: Boolean,
+        chatReference: ByteArray?,
     ): NativeOffloadResult {
         val prompt = promptValue?.trim().orEmpty()
         if (prompt.isEmpty() || prompt.length > 4_000) {
@@ -137,7 +147,7 @@ class MediaOffloadHandler internal constructor(
         val automatic = images.automatic()
         // nanoMuse: the host socket has already bound a CLI request to its managed chat.
         val freeAtStart = freeOnly || (parallel && CliImageScope.freeDuringTurn(sessionId))
-        val sessionScope = if (parallel && !freeAtStart && origin == ImageOrigin.CLI) try {
+        val sessionScope = if (parallel && !freeAtStart && origin != ImageOrigin.NATIVE) try {
             images.observeCliImageScope(sessionId)
         } catch (e: CancellationException) {
             throw e
@@ -194,13 +204,13 @@ class MediaOffloadHandler internal constructor(
                         else -> noFreeImage()
                     }
                 }
-                if (parallel && !fallback) images.selectionProblem()?.let { return imageRouteError(it) }
+                if (parallel && !fallback && (!automatic || origin != ImageOrigin.CHAT_REFERENCE)) images.selectionProblem()?.let { return imageRouteError(it) }
                 if (!costStillCurrent() && !hasDeclaredFree) return modelCostError("image")
                 if (automatic && !images.automaticCostAllowed() && !hasDeclaredFree) return automaticImageError(
                     "automatic_image_cost_unverified", com.openminis.app.R.string.nm_auto_reason_unverified_cost)
                 ImageDispatch.run(
                     automatic = automatic,
-                    hasReference = referencePaths.isNotEmpty(),
+                    hasReference = chatReference != null || referencePaths.isNotEmpty(),
                     automaticNow = images::automatic,
                     select = {
                         (if (restricted || !costStillCurrent()) images.chooseDeclaredFree(paymentRefused) else images.choose())
@@ -208,6 +218,9 @@ class MediaOffloadHandler internal constructor(
                     },
                     revalidate = images::revalidate,
                     manualEndpoint = images::manualEndpoint,
+                    referenceEditor = if (origin == ImageOrigin.CHAT_REFERENCE) { endpoint: ImageGen.Endpoint ->
+                        AgnesImages.route(endpoint.instance) && AgnesImages.model(endpoint.model) != null && endpoint.apiKey.isNotBlank()
+                    } else null,
                     // The legacy CLI can be invoked by scripts or automated turns, so
                     // a remembered native-tool grant is not sufficient for this call.
                     authorize = { endpoint ->
@@ -225,7 +238,7 @@ class MediaOffloadHandler internal constructor(
                             if (!costStillAllowed(endpoint)) throw ai.tama.pricing.ModelCostGuard.Blocked()
                         }
                         if (automatic && !automaticCostStillAllowed(endpoint)) throw ImageDispatch.AuthorizationChanged()
-                        imageGate.allow(endpoint, prompt, size, sessionId, freshApproval = origin == ImageOrigin.CLI || fallback)
+                        imageGate.allow(endpoint, prompt, size, sessionId, freshApproval = origin != ImageOrigin.NATIVE || fallback)
                     },
                     send = { endpoint ->
                         // nanoMuse: do not even read the reference after a session or
@@ -234,11 +247,15 @@ class MediaOffloadHandler internal constructor(
                         requireImageScope(endpoint)
                         if (!permissionStillCurrent()) throw ImageDispatch.AuthorizationChanged()
                         if (!costStillAllowed(endpoint)) throw ai.tama.pricing.ModelCostGuard.Blocked()
-                        // Only manual editing may read a private reference. DashScope can
-                        // substitute an edit model, so it is blocked for automatic use.
+                        // The local composer hands over exactly the stored bytes. CLI paths
+                        // still require Manual; DashScope can substitute an edit model.
                         val agnes = parallel && AgnesImages.route(endpoint.instance)
                         val sendSize = if (agnes && requestedSize == null) AgnesImages.sizeFromPrompt(prompt) ?: size else size
-                        val references = if (agnes) referencePaths.map { path -> loadAgnesReference(path, sessionId) } else emptyList()
+                        val references = when {
+                            chatReference != null -> listOf(chatReference)
+                            agnes -> referencePaths.map { path -> loadAgnesReference(path, sessionId) }
+                            else -> emptyList()
+                        }
                         val reference = if (agnes) null else referencePaths.lastOrNull()?.let { path ->
                             loadPicture(path, sessionId) ?: throw ImageReferenceUnavailable(path)
                         }
@@ -318,7 +335,7 @@ class MediaOffloadHandler internal constructor(
                 val endpoint = sentEndpoint
                 // Only an explicit payment refusal advances automatic selection.
                 // Never repeat the pair, use a paid alternate or reuse its approval.
-                if (e.problem == AgnesImageApi.Problem.PAYMENT && automatic && images.automatic() &&
+                if (e.problem == AgnesImageApi.Problem.PAYMENT && origin != ImageOrigin.CHAT_REFERENCE && automatic && images.automatic() &&
                     endpoint != null && AgnesImages.route(endpoint.instance) && permissionStillCurrent() &&
                     paymentRefused.add(endpoint.instanceId to endpoint.model)) continue
                 return imageRouteError(CustomImageRoute.problem(e))
@@ -386,7 +403,7 @@ class MediaOffloadHandler internal constructor(
                 ?: return failed("image", "cannot write to /var/minis/attachments without replacing an existing file", noRetry = true)
             val model = if (automatic) safeAttribution(ep.model, ep.apiKey) else ep.model
             val provider = if (automatic) safeAttribution(ep.label, ep.apiKey) else ep.label
-            if (automatic) AutoImageNotices.published(sessionId, model, provider)
+            if (automatic && origin != ImageOrigin.CHAT_REFERENCE) AutoImageNotices.published(sessionId, model, provider)
             val result = JSONObject()
                 .put("ok", true)
                 .put("path", "/var/minis/attachments/$name")

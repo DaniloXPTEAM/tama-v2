@@ -35,6 +35,7 @@ internal class AndroidMediaImageGate(
     private val context: Context,
     private val checkRisk: suspend (String, String) -> GateOutcome = RiskGate::checkShell,
     private val permissionTimeoutMs: Long = PERMISSION_TIMEOUT_MS,
+    private val actionTitle: Int = R.string.nm_models_image_title,
 ) : MediaImageGate {
     override fun observe(endpoint: ImageGen.Endpoint, sessionId: String?): MediaPermissionObservation {
         val accountVersion = AutoModelRuntime.accountVersion(endpoint.instanceId)
@@ -56,7 +57,7 @@ internal class AndroidMediaImageGate(
         if (checkRisk(sid, command) is GateOutcome.Denied) return false
         val model = ProviderReach.redactedText(endpoint.model, listOf(endpoint.apiKey), 128)
         val provider = ProviderReach.redactedText(endpoint.label, listOf(endpoint.apiKey), 128)
-        val title = context.getString(R.string.nm_models_image_title) + ": $model ($provider)"
+        val title = context.getString(actionTitle) + ": $model ($provider)"
         // A session grant applies only to the shown model, provider, transport and
         // account generation, not to another potentially more expensive route.
         // The fingerprint contains no credential or raw endpoint and is kept in memory.

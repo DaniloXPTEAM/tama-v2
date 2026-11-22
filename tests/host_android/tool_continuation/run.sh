@@ -14,7 +14,7 @@ OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 kotlinc -cp "$CP" -include-runtime -d "$OUT/tool-tests.jar" \
     "$MAIN"/ai/tama/chat/{AttachmentVision,CompactFullPrompt,PromptProfiles,PromptSize}.kt \
-    "$MAIN"/ai/tama/router/{Profile,TurnRouter,TurnRequestPlanner,ShortcutParser,ImageShortcutEligibility,ImageTurnGuard}.kt \
+    "$MAIN"/ai/tama/router/{Profile,TurnRouter,TurnRequestPlanner,ShortcutParser,ImageShortcutEligibility,ImageTurnGuard,ModelRouter,ModelHealth}.kt \
     "$MAIN"/ai/tama/tools/BrowserFollowThrough.kt \
     "$MAIN"/ai/tama/media/{ImageRawToolFilter,ImageToolStream,MediaPrompt}.kt \
     "$MAIN"/ai/tama/diagnostics/DiagnosticReport.kt \

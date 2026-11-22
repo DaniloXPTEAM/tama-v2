@@ -68,3 +68,70 @@ Reprodução local isolada: `bash tests/host_android/tool_continuation/run.sh` (
 **CI por revisão:** [77a53f3](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45030197403) montou os dois pacotes e verificou identidades; o teste de custo falhou porque a fixture não colocava a imagem no corpo. Corrigido em `afb5a44`: o teste primeiro verifica que há `image_url`. [afb5a44](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45031416376) repetiu montagem e identidades, mas o teste de edição esbarrou no contexto simulado incompleto. A revisão de testes seguinte prepara também o contexto de aplicação e roda a resolução de arquivos de sessão na fixture host. Consulte [os checks da PR](https://github.com/DaniloXPTEAM/tama-v2/pull/7/checks) para a conclusão do último SHA; não confundir com APK entregue.
 
 **Próximo no Poco:** primeiro registrar identidade do pacote instalado por leitura aprovada (pacote/versão/código, digest do APK e certificado, comparar com o recibo), vincular cada captura à tentativa e anotar os 11 campos com o diagnóstico local e sem logs brutos. Reproduzir com desenho e referência sintéticos, mantendo as configurações e sem autorizar despesa de teste não combinada. Não alegar inspeção se o relatório ou dispositivo não estiver acessível. Para reversão, reverter apenas os commits desta auditoria na mesma branch, em ordem inversa, sem reinstalar, limpar dados, reativar workflow de entrega nem mudar as escolhas do dono.
+
+## Edição com referência no modo Automático (captura #22)
+
+O Perfil da conversa e a Seleção automática de modelos são controles distintos.
+Na captura #22, a legenda “enviando de novo a imagens e referência. mantenha a
+mesma modelo só mude a roupa dela” e o anexo chegaram à recusa de visão de chat.
+O dono confirmou o seletor global ativo. A captura não identifica a versão
+instalada, a guarda interna, se houve POST, o estado de custos ou a elegibilidade
+de outros modelos da conta. Não é o arquivo original utilizado num teste.
+
+- **Editar:** no Test, um pedido direto de edição com uma foto anexada à
+  própria mensagem usa os bytes do anexo original, mantido na conversa. Não
+  prepara uma cópia para inferência, não usa chat auxiliar ou Shell e não
+  troca por geração sem referência. PNG, JPEG ou WebP legível, até 10.000.000
+  bytes. Não procura outra foto na conversa quando falta a referência exata.
+- **Selecionar e autorizar:** com o seletor global ativo, a rota exige um
+  modelo Agnes cadastrado com suporte de referência na rota conhecida,
+  credencial válida localmente e autorização de **imagem automática** para a
+  identidade exata. Uma escolha de imagem já fixada não é substituída. A
+  autorização automática não permite enviar a foto sozinha: o diálogo mostra
+  modelo/conta e pede uma decisão para aquela edição. A rota, autorização,
+  conta, sessão, arquivo e proteções de custo são verificadas antes do envio.
+  A política existente trata os modelos Agnes da lista como *declarados*
+  gratuitos, não como preço comprovado ou garantia de saldo. Não houve
+  mudança no cadastro, na política de custo ou no transporte da Agnes. Uma
+  recusa ou uma resposta incerta da edição não dispara outro modelo.
+- **Ler:** uma pergunta de descrição ou transcrição pode usar a visão nativa
+  de um modelo cadastrado, com capacidade confirmada e aprovação para chat
+  automático, sem Grupo de visão. O seletor também verifica credencial,
+  perfil e orçamento. Uma autorização de chat gratuito de texto não libera
+  envio de pixels. Sem rota apta dentro das proteções de custo, o Test informa
+  o motivo da recusa. O Grupo de visão Manual continua separado.
+- **Voltar ao chat:** a referência local continua no balão e não volta como
+  pixels no histórico do modelo. Um Stop antes do envio não pode virar
+  retomada por chat, e a edição não é repetida ao reabrir. Um pedido já
+  submetido pode ter custo, mesmo se a pessoa parar ou não receber a imagem.
+
+### Verificação isolada e aceite no aparelho
+
+A regressão inclui a legenda exata da captura, originais sintéticos com saída
+PNG diferente, consentimento por operação, controles de custo e de revisão, o
+corpo de referência no POST loopback, recusa sem novo envio e resolução do
+arquivo para renderização. O teste `ReferenceEditJourneyInstrumentedTest`
+conduz o envio no `ChatViewModel`, o diálogo real, a gravação Room, a exibição
+pelo renderizador Markdown/Coil, Stop e reabertura em emulador isolado. Ele
+usa um retorno sintético do editor, não a conta real. Compilar o teste não
+comprova que a imagem foi exibida em um aparelho.
+
+Para o aceite no Poco, somente após autorização e confirmação do pacote:
+
+1. Deixe a **Seleção automática de modelos** ligada e o **Perfil da conversa**
+   em Automático. Use a conta e o modelo cadastrados. Revise a autorização de
+   imagem da Agnes se ainda faltar; não configure um Grupo de visão para editar.
+2. Anexe o original e envie a legenda acima. Antes de aceitar, confira **Editar
+   com referência**, o modelo e a conta da Agnes. Não amplie permissões de
+   custo para conseguir rodar o teste. Só aceite o envio se estiver autorizado.
+3. Confira se aparece a **nova imagem** na conversa, não texto ou um link sem
+   arquivo. Reabra o chat e verifique se o original e o resultado ainda abrem.
+4. Num pedido novo, negue ou pare no diálogo. Não deve sair resultado nem
+   ocorrer retomada da edição. Para leitura, use outro pedido, por exemplo
+   “Descreva a foto”, mantendo os controles de custo; uma recusa local é
+   esperada se não existir uma rota autorizada para o payload multimodal.
+
+Se bloquear, copie o diagnóstico pelo botão local. A seção `image_*` separa
+perfil selecionado, planejado e usado; etapa, rota, aprovação e desfecho. O
+campo `BOUNDARY_PASSED` não é prova de POST, recebimento ou fatura. Não envie
+chave, logs brutos, foto privada ou dados de cobrança.

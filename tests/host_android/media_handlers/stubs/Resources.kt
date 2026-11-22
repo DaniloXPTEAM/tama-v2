@@ -36,4 +36,8 @@ object R { object string {
  const val nm_video_authorization_changed=14
  const val nm_media_model_change_blocked=15
  const val nm_free_image_unavailable=16
+ const val nm_reference_edit_title=17
+ const val nm_reference_edit_attachment=18
+ const val nm_reference_edit_route=19
+ const val nm_reference_edit_cost=20
 } }

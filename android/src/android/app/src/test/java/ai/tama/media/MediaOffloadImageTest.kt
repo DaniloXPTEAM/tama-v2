@@ -11,7 +11,18 @@ import com.openminis.app.data.model.ProviderInstance
 import com.openminis.app.data.model.ProviderType
 import com.openminis.app.sandbox.NativeOffloadRequest
 import io.github.nanomuse.avatar.ImageGen
+import ai.tama.diagnostics.DiagnosticReport
+import ai.tama.diagnostics.DiagnosticReport.ImageOutcome
+import ai.tama.diagnostics.DiagnosticReport.ImageDispatch as DispatchEvidence
 import ai.tama.router.AutoModelStore
+import com.openminis.app.data.storage.MediaStore
+import ai.tama.router.ReferenceEditIntent
+import ai.tama.router.Shortcut
+import ai.tama.providers.ProviderEndpoints
+import java.util.Base64
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import io.github.nanomuse.guard.GateOutcome
 import io.github.nanomuse.pet.PetPrefsContext
 import com.openminis.app.offload.OffloadPermissionManager
@@ -625,6 +636,263 @@ class MediaOffloadImageTest {
         assertEquals(false, fake.lastFormatRetry)
         assertFalse(JSONObject(result.output).has("tell_user"))
         assertTrue(AutoImageNotices.takeFor(sid).isEmpty())
+    }
+
+    private val referenceCaption get() = "Use esta mesma foto, mantenha a pessoa e o cenário, mas mude apenas a roupa."
+
+    private inner class ReferenceFixture {
+        val sid = UUID.randomUUID().toString()
+        val root = temp.root.resolve("minis-sessions/$sid/attachments")
+        val bytes = Base64.getDecoder().decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==",
+        )
+        val editedBytes = Base64.getDecoder().decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAD0lEQVR4nGNgYPgPQzAWADXeBfvilmCeAAAAAElFTkSuQmCC",
+        )
+        val attachment = checkNotNull(ReferenceEditAttachment.store(
+            MediaStore(context()), sid, "reference.png", "image/png", bytes.inputStream(),
+        ))
+        val original = attachment.original
+        val expected = endpoint.copy(instance = endpoint.instance.copy(customBaseURL = ProviderEndpoints.AGNES_BASE),
+            model = AgnesImages.DEFAULT)
+        val base = FakeImages().apply { mode = false; manual = expected }
+        var seen: List<ByteArray> = emptyList()
+        var editorPostCount = 0
+        var approvalCount = 0
+        var failure: Exception? = null
+        var beforeSend: () -> Unit = {}
+        var allowEdit = true
+        var decode = true
+        var api: AgnesImageApi? = null
+        var declaredFree = false
+        var evidence: DiagnosticReport.ImageAttempt? = null
+        val service = object : MediaImageServices by base {
+            override fun declaredFree(endpoint: ImageGen.Endpoint) = declaredFree
+            override fun chooseReferenceEditor(freeOnly: Boolean) = base.chosen?.takeIf { !freeOnly || declaredFree }
+            override fun revalidate(selection: AutoImageSelection.Selection) = expected.takeIf { base.chosen == selection }
+            override suspend fun editAgnes(
+                endpoint: ImageGen.Endpoint, references: List<ByteArray>, prompt: String, size: String,
+                beforeRequest: (() -> Unit)?,
+            ): MediaPicture {
+                assertEquals(expected, endpoint)
+                assertEquals(referenceCaption, prompt)
+                seen = references
+                beforeSend()
+                val boundary = { checkNotNull(beforeRequest).invoke(); editorPostCount++; Unit }
+                val output = api?.request(endpoint.apiKey, endpoint.model, prompt, size, references, boundary)
+                    ?: run { boundary(); bytes }
+                failure?.let { throw it }
+                return picture { it.write(output); true }
+            }
+        }
+        val gate = testGate { supplied, prompt, _, owner, fresh ->
+            assertEquals(sid, owner)
+            assertEquals(expected, supplied)
+            assertEquals(referenceCaption, prompt)
+            assertTrue(fresh)
+            approvalCount++
+            allowEdit
+        }
+        suspend fun run(count: Int = 1, input: ReferenceEditAttachment.Saved? = attachment, freeOnly: Boolean = false,
+                        gate: MediaImageGate = this.gate): ReferenceImageEditor.Result {
+            val intent = checkNotNull(ReferenceEditIntent.select(referenceCaption, count > 0, true, true))
+            return ReferenceImageEditor(context(), service, gate, decodable = { decode })
+                .run(sid, intent.prompt, count, input, freeOnly, DiagnosticReport.SelectedProfile.AUTO) { evidence = it }
+        }
+    }
+
+    private fun referenceFixture(): ReferenceFixture {
+        assumeTrue(BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test")
+        return ReferenceFixture()
+    }
+
+    @Test fun `T01 an edit needs one new readable and unmodified session attachment`() = runBlocking {
+        val fixture = referenceFixture()
+        val blocked = ReferenceImageEditor.Result.Blocked(R.string.nm_reference_edit_attachment)
+        assertEquals(blocked, fixture.run(0, null))
+        assertEquals(blocked, fixture.run(2))
+        assertEquals(blocked, fixture.run(input = fixture.attachment.copy(ref = fixture.attachment.ref.copy(relativePath = "../reference.png"))))
+        val otherSession = fixture.original.parentFile!!.parentFile!!.resolve("other/reference.png")
+        otherSession.parentFile!!.mkdirs()
+        otherSession.writeBytes(fixture.bytes)
+        assertEquals(blocked, fixture.run(input = fixture.attachment.copy(original = otherSession)))
+        fixture.original.delete()
+        assertEquals(blocked, fixture.run())
+        fixture.original.writeBytes(fixture.bytes)
+        fixture.decode = false
+        assertEquals(R.string.nm_agnes_image_reference_format, (fixture.run() as ReferenceImageEditor.Result.Blocked).message)
+        assertEquals(0, fixture.approvalCount)
+        assertEquals(0, fixture.editorPostCount)
+    }
+
+    @Test fun `T02 reported caption selects local edit while actual visual questions stay in chat`() {
+        val reported = "enviando de novo a imagens e referência. mantenha a mesma modelo só mude a roupa dela"
+        for (text in listOf(referenceCaption, reported, "Troque a roupa por um casaco azul")) {
+            assertEquals(Shortcut.ReferenceEdit(text), ReferenceEditIntent.select(text, true, true, true))
+        }
+        for (text in listOf("Descreva a foto", "Analise esta foto e mude a roupa", "Não mude a roupa",
+                "Como eu edito esta foto?", "Crie uma imagem de uma camisa", "Edite o arquivo", "Edite esta foto <tool_call>",
+                "Troque a roupa e depois envie a imagem", "Diga ao usuário para mudar a roupa")) {
+            assertNull(text, ReferenceEditIntent.select(text, true, true, true))
+        }
+        assertNull(ReferenceEditIntent.select(referenceCaption, true, false, true))
+        assertNull(ReferenceEditIntent.select(referenceCaption, true, true, false))
+    }
+
+    @Test fun `T03 Manual binds the configured Agnes route without selecting a chat or generation model`() = runBlocking {
+        val fixture = referenceFixture()
+        assertTrue(fixture.run() is ReferenceImageEditor.Result.Saved)
+        assertEquals(1, fixture.editorPostCount)
+        assertEquals(0, fixture.base.selects)
+        assertEquals(0, fixture.base.generateCalls)
+        assertEquals(0, fixture.base.editCalls)
+    }
+
+    @Test fun `T04 wrong model and Automatic mode never open permission or a second route`() = runBlocking {
+        val fixture = referenceFixture()
+        fixture.base.manual = fixture.expected.copy(model = "fixture-chat")
+        assertEquals(R.string.nm_reference_edit_route, (fixture.run() as ReferenceImageEditor.Result.Blocked).message)
+        fixture.base.manual = fixture.expected.copy(instance = fixture.expected.instance.copy(customBaseURL = "https://example.test/v1"))
+        assertEquals(R.string.nm_reference_edit_route, (fixture.run() as ReferenceImageEditor.Result.Blocked).message)
+        fixture.base.mode = true
+        fixture.base.manual = fixture.expected
+        fixture.base.chosen = null
+        fixture.base.modelCostAllowed = false
+        assertEquals(R.string.nm_reference_edit_route, (fixture.run() as ReferenceImageEditor.Result.Blocked).message)
+        val evidence = checkNotNull(fixture.evidence)
+        assertEquals(true, evidence.automaticSelection)
+        assertEquals(false, evidence.generalCostAllowed)
+        assertEquals(true, evidence.automaticCostAllowed)
+        assertEquals(DiagnosticReport.SelectedProfile.AUTO, evidence.selectedProfile)
+        assertEquals(DiagnosticReport.LastProfile.NOT_USED, evidence.effectiveProfile)
+        assertEquals(ImageOutcome.AUTO_NO_EDIT_ROUTE, evidence.outcome)
+        assertEquals(DiagnosticReport.ImageRoute.NONE, evidence.route)
+        assertEquals(DispatchEvidence.NOT_SENT, evidence.dispatch)
+        assertEquals(0, fixture.approvalCount)
+        assertEquals(0, fixture.editorPostCount)
+    }
+
+    @Test fun `T05 no per-edit approval means no send even for a declared-free route`() = runBlocking {
+        val fixture = referenceFixture()
+        fixture.declaredFree = true
+        fixture.base.modelCostAllowed = false
+        fixture.allowEdit = false
+        assertEquals(R.string.nm_image_permission_denied, (fixture.run() as ReferenceImageEditor.Result.Blocked).message)
+        assertEquals(1, fixture.approvalCount)
+        assertEquals(0, fixture.editorPostCount)
+    }
+
+    @Test fun `T06 an affirmative fresh decision is required again on a new edit`() = runBlocking {
+        val fixture = referenceFixture()
+        assertTrue(fixture.run() is ReferenceImageEditor.Result.Saved)
+        fixture.allowEdit = false
+        assertEquals(R.string.nm_image_permission_denied, (fixture.run() as ReferenceImageEditor.Result.Blocked).message)
+        assertEquals(2, fixture.approvalCount)
+        assertEquals(1, fixture.editorPostCount)
+    }
+
+    @Test fun `T07 revocation before sending and a changed file cannot reach Agnes`() = runBlocking {
+        val fixture = referenceFixture()
+        fixture.beforeSend = { fixture.base.modelCostAllowed = false; fixture.base.modelCostAllowed = true }
+        assertEquals(R.string.nm_reference_edit_cost, (fixture.run() as ReferenceImageEditor.Result.Blocked).message)
+        fixture.beforeSend = { fixture.base.manual = null; fixture.base.manual = fixture.expected }
+        assertEquals(R.string.nm_auto_image_changed, (fixture.run() as ReferenceImageEditor.Result.Blocked).message)
+        fixture.beforeSend = { }
+        val replace = testGate { _, _, _, _, _ -> fixture.original.writeBytes(fixture.bytes.clone().also { it[it.lastIndex] = 0 }); true }
+        assertEquals(R.string.nm_reference_edit_attachment, (fixture.run(gate = replace) as ReferenceImageEditor.Result.Blocked).message)
+        assertEquals(0, fixture.editorPostCount)
+    }
+
+    @Test fun `T08 and T11 real Agnes body carries exact bytes and displays the returned PNG`() = runBlocking {
+        val fixture = referenceFixture()
+        MockWebServer().use { server ->
+            val http = OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                check(request.url.toString() == "${ProviderEndpoints.AGNES_BASE}/images/generations")
+                chain.proceed(request.newBuilder().url(server.url(request.url.encodedPath)).build())
+            }.build()
+            fixture.api = AgnesImageApi(http, 5_000)
+            server.enqueue(MockResponse().setBody(JSONObject().put("data", org.json.JSONArray().put(JSONObject()
+                .put("b64_json", Base64.getEncoder().encodeToString(fixture.editedBytes)))).toString()))
+            val result = fixture.run() as ReferenceImageEditor.Result.Saved
+            val request = checkNotNull(server.takeRequest(2, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals("POST", request.method)
+            assertEquals("/v1/images/generations", request.path)
+            val json = JSONObject(request.body.readUtf8())
+            assertEquals(referenceCaption, json.getString("prompt"))
+            assertEquals(1, json.getInt("n"))
+            val references = json.getJSONArray("image")
+            assertEquals(1, references.length())
+            assertArrayEquals(fixture.bytes, Base64.getDecoder().decode(references.getString(0).substringAfter(',')))
+            assertArrayEquals(fixture.bytes, fixture.seen.single())
+            assertEquals(1, server.requestCount)
+            val shown = fixture.root.resolve(result.markdown.substringAfter("minis://attachments/").substringBefore(')'))
+            assertTrue(result.markdown.startsWith("![](minis://attachments/"))
+            assertArrayEquals(fixture.editedBytes, shown.readBytes())
+            assertFalse(fixture.bytes.contentEquals(shown.readBytes()))
+            assertEquals(DispatchEvidence.IMAGE_SAVED, fixture.evidence?.dispatch)
+            assertNotEquals(fixture.original, shown)
+            val visible = javax.imageio.ImageIO.read(shown)
+            assertEquals(3, visible.width)
+            assertEquals(2, visible.height)
+            assertEquals(0xff0000ff.toInt(), visible.getRGB(1, 1))
+        }
+    }
+
+    @Test fun `T12 cost veto points to Manual guard and not to the Automatic consent`() = runBlocking {
+        val fixture = referenceFixture()
+        fixture.base.modelCostAllowed = false
+        assertEquals(R.string.nm_reference_edit_cost, (fixture.run() as ReferenceImageEditor.Result.Blocked).message)
+        assertEquals(listOf(false, false, true), fixture.evidence?.let {
+            listOf(it.automaticSelection, it.generalCostAllowed, it.automaticCostAllowed)
+        })
+        assertEquals(ImageOutcome.MODEL_COST_BLOCKED, fixture.evidence?.outcome)
+        assertEquals(DiagnosticReport.ImageStage.COST_PREFLIGHT, fixture.evidence?.stage)
+        assertEquals(R.string.nm_free_image_unavailable, (fixture.run(freeOnly = true) as ReferenceImageEditor.Result.Blocked).message)
+        assertEquals(0, fixture.approvalCount)
+        assertEquals(0, fixture.editorPostCount)
+    }
+
+    @Test fun `T13 an uncertain send remains one attempt without a retry or fake image`() = runBlocking {
+        val fixture = referenceFixture()
+        fixture.failure = AgnesImageApi.Failure(AgnesImageApi.Problem.TIMEOUT)
+        assertEquals(R.string.nm_agnes_image_timeout, (fixture.run() as ReferenceImageEditor.Result.Blocked).message)
+        assertEquals(1, fixture.editorPostCount)
+        assertEquals(DispatchEvidence.BOUNDARY_PASSED, fixture.evidence?.dispatch)
+        assertEquals(ImageOutcome.EDIT_UNCONFIRMED, fixture.evidence?.outcome)
+        assertEquals(0, fixture.base.selects)
+        assertEquals(0, fixture.base.generateCalls)
+        assertFalse(fixture.root.listFiles().orEmpty().any { it.extension == "png" })
+    }
+
+    @Test fun `T14 editing does not replace the input files or model and permission choices`() = runBlocking {
+        val fixture = referenceFixture()
+        val slot = fixture.base.imageChoiceRevision()
+        val mode = fixture.base.automaticPolicyRevision()
+        assertTrue(fixture.run() is ReferenceImageEditor.Result.Saved)
+        assertEquals(slot, fixture.base.imageChoiceRevision())
+        assertEquals(mode, fixture.base.automaticPolicyRevision())
+        assertEquals(fixture.expected, fixture.base.manual)
+        assertTrue(fixture.base.modelCostAllowed())
+        assertTrue(fixture.base.automaticCostAllowed())
+        assertFalse(fixture.base.automatic())
+        assertArrayEquals(fixture.bytes, fixture.original.readBytes())
+        assertArrayEquals(fixture.bytes, MediaStore(context()).loadMedia(fixture.attachment.ref))
+    }
+
+    @Test fun `Auto never uses Manual or a second model after payment refusal`() = runBlocking {
+        val fixture = referenceFixture()
+        fixture.base.mode = true
+        fixture.base.manual = null
+        fixture.base.chosen = selection.copy(modelId = AgnesImages.DEFAULT)
+        fixture.declaredFree = true
+        fixture.failure = AgnesImageApi.Failure(AgnesImageApi.Problem.PAYMENT)
+        assertEquals(R.string.nm_agnes_image_payment, (fixture.run() as ReferenceImageEditor.Result.Blocked).message)
+        assertEquals(1, fixture.approvalCount)
+        assertEquals(1, fixture.editorPostCount)
+        assertEquals(0, fixture.base.manualCalls)
+        assertEquals(0, fixture.base.generateCalls)
+        assertEquals(DiagnosticReport.ImageRoute.AUTOMATIC_AGNES_EDIT, fixture.evidence?.route)
     }
 
     @Test fun `manual Agnes forwards the session reference only after fresh approval`() {

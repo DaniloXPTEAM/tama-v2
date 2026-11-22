@@ -3,7 +3,11 @@ package ai.tama.media
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
+import ai.tama.chat.SessionBindingSnapshot
+import ai.tama.diagnostics.DiagnosticReport
 import ai.tama.pricing.ModelCostGuard
+import ai.tama.providers.ProviderEndpoints
+import ai.tama.router.ReferenceEditIntent
 import ai.tama.router.AutoModelStore
 import ai.tama.router.Need
 import ai.tama.tools.ImageGenerationTool
@@ -17,11 +21,26 @@ import com.openminis.app.data.model.ProviderCredential
 import com.openminis.app.data.model.ProviderInstance
 import com.openminis.app.data.model.ProviderType
 import com.openminis.app.data.repository.ProviderRepository
+import com.openminis.app.data.repository.ChatRepository
 import com.openminis.app.sandbox.NativeOffloadRequest
+import com.openminis.app.data.storage.MediaStore
+import com.openminis.app.offload.OffloadPermissionManager
+import com.openminis.app.ui.chat.resolveMdMediaFile
+import io.github.nanomuse.guard.GateOutcome
 import io.github.nanomuse.avatar.ImageGen
 import io.github.nanomuse.media.MediaOffloadHandler
 import io.github.nanomuse.pet.PetPrefsContext
+import java.io.OutputStream
+import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -32,12 +51,13 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito
 
-/** Production selection and consent store, with an in-memory repository and preferences. No network. */
+/** Production selection and consent store with fixture settings; only loopback HTTP in the wire test. */
 class AutoImageSelectionTest {
     @get:Rule val temp = TemporaryFolder()
 
     private data class Fixture(
         val context: Context,
+        val app: MinisApp,
         val identity: AutoModelStore.Identity,
         val repo: ProviderRepository,
         val config: ProviderConfig,
@@ -71,7 +91,7 @@ class AutoImageSelectionTest {
         AutoModelStore.setAllowUnverifiedAutomaticCost(context, true)
         AutoModelStore.setCapability(context, identity, Need.IMAGE_GENERATION, true)
         AutoModelStore.setImageApproved(context, identity, true)
-        return Fixture(context, identity, repo, config, ::reopen)
+        return Fixture(context, app, identity, repo, config, ::reopen)
     }
 
     private fun Fixture.addAgnes(): Pair<ProviderInstance, List<ModelEntry>> {
@@ -200,6 +220,117 @@ class AutoImageSelectionTest {
             assertEquals(List(3) { agnes.id to AgnesImages.DEFAULT }, sent)
             assertEquals(listOf(false, false, false, true), permits) // CLI must still ask fresh permission.
         } finally { ModelCostGuard.setAllowedForCurrentProcess(false) }
+    }
+
+    @Test fun `Auto chat reference journey needs its own decision and displays only the Agnes reply`() = runBlocking {
+        assumeTrue(BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test")
+        ModelCostGuard.setAllowedForCurrentProcess(false)
+        val f = fixture()
+        val (agnes, entries) = f.addAgnes()
+        val visionOrChat = ProviderInstance(UUID.randomUUID().toString(), "NVIDIA fixture", ProviderType.openAI,
+            ProviderCredential.apiKey, customBaseURL = "https://integrate.api.nvidia.com/v1")
+        val textModel = ModelEntry(visionOrChat.id, LLMModel("poolside/laguna-xs-2.1", "Laguna XS 2.1", "nvidia",
+            inputModalities = listOf("text"), outputModalities = listOf("text")))
+        f.config.instances.add(visionOrChat)
+        f.config.modelEntries.add(textModel)
+        AutoModelStore.setApproved(f.context, AutoModelStore.identity(textModel, visionOrChat), true)
+        AutoModelStore.setAllowUnverifiedAutomaticCost(f.context, false)
+        val sid = UUID.randomUUID().toString()
+        val chat = Mockito.mock(ChatRepository::class.java)
+        Mockito.`when`(f.app.chatRepositoryOrNull).thenReturn(chat)
+        Mockito.`when`(chat.nmObserveBinding(sid)).thenReturn(SessionBindingSnapshot(
+            """{"type":"entry","entryId":"${textModel.id}"}""", textModel.model.id,
+        ) to { true })
+        val photo = Base64.getDecoder().decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==",
+        )
+        val edited = Base64.getDecoder().decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAD0lEQVR4nGNgYPgPQzAWADXeBfvilmCeAAAAAElFTkSuQmCC",
+        )
+        val caption = "enviando de novo a imagens e referência. mantenha a mesma modelo só mude a roupa dela"
+        val request = checkNotNull(ReferenceEditIntent.select(caption, hasImage = true, person = true, parallelTest = true))
+        val store = MediaStore(f.context)
+        val saved = checkNotNull(ReferenceEditAttachment.store(store, sid, "photo.png", "image/png", photo.inputStream()))
+        val identity = AutoModelStore.identity(entries.first(), agnes)
+        val manager = OffloadPermissionManager
+        manager.init(PetPrefsContext())
+        // A general Bypass grant does not authorize the upload of this photograph.
+        manager.setLevel(AndroidMediaImageGate.IMAGE_PERMISSION, OffloadPermissionManager.PermissionLevel.BYPASS)
+        try {
+            MockWebServer().use { server ->
+                val localOnly = OkHttpClient.Builder().addInterceptor { chain ->
+                    val wire = chain.request()
+                    assertEquals("${ProviderEndpoints.AGNES_BASE}/images/generations", wire.url.toString())
+                    chain.proceed(wire.newBuilder().url(server.url(wire.url.encodedPath)).build())
+                }.build()
+                val api = AgnesImageApi(localOnly, 4_000)
+                val services = object : MediaImageServices by AndroidMediaImageServices(f.context) {
+                    override fun manualEndpoint(): ImageGen.Endpoint = error("Auto switched to Manual")
+                    override suspend fun generate(endpoint: ImageGen.Endpoint, prompt: String, size: String,
+                        allowFormatRetry: Boolean, beforeRequest: (() -> Unit)?): MediaPicture = error("Lost the reference")
+                    override suspend fun editAgnes(endpoint: ImageGen.Endpoint, references: List<ByteArray>, prompt: String,
+                        size: String, beforeRequest: (() -> Unit)?): MediaPicture {
+                        assertEquals(agnes.id, endpoint.instanceId)
+                        assertArrayEquals(photo, references.single())
+                        val bytes = api.request(endpoint.apiKey, endpoint.model, prompt, size, references, checkNotNull(beforeRequest))
+                        return object : MediaPicture {
+                            override fun writeTo(output: OutputStream): Boolean { output.write(bytes); return true }
+                        }
+                    }
+                }
+                val titleContext = Mockito.mock(Context::class.java)
+                Mockito.`when`(titleContext.getString(com.openminis.app.R.string.nm_reference_edit_title)).thenReturn("Edit with a reference")
+                val gate = AndroidMediaImageGate(titleContext, checkRisk = { _, _ -> GateOutcome.Allowed() },
+                    actionTitle = com.openminis.app.R.string.nm_reference_edit_title)
+                val editor = ReferenceImageEditor(f.context, services, gate, decodable = { true })
+                var evidence: DiagnosticReport.ImageAttempt? = null
+                suspend fun send() = editor.run(sid, request.prompt, 1, saved, freeOnly = true,
+                    DiagnosticReport.SelectedProfile.AUTO) { evidence = it }
+                assertTrue(send() is ReferenceImageEditor.Result.Blocked)
+                assertEquals(DiagnosticReport.ImageOutcome.AUTO_NO_EDIT_ROUTE, evidence?.outcome)
+                assertNull(manager.pendingRequest.value)
+                assertEquals(0, server.requestCount)
+
+                assertTrue(AutoModelStore.saveReview(f.context, AutoModelStore.review(f.context, identity),
+                    chat = false, image = true, edits = emptyMap()))
+                val work = async { send() }
+                val dialog = withTimeout(5_000) { manager.pendingRequest.filterNotNull().first() }
+                assertEquals(sid, dialog.sessionId)
+                assertTrue(dialog.oneTimeOnly)
+                assertTrue(dialog.toolTitle.contains("Edit with a reference"))
+                assertTrue(dialog.toolTitle.contains(AgnesImages.DEFAULT))
+                assertEquals(0, server.requestCount)
+                server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"${Base64.getEncoder().encodeToString(edited)}"}]}"""))
+                manager.respondToRequest(dialog.requestId, OffloadPermissionManager.Response.ALLOW_ONCE)
+                val result = withTimeout(8_000) { work.await() } as ReferenceImageEditor.Result.Saved
+                val wire = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+                assertEquals("POST", wire.method)
+                assertEquals("/v1/images/generations", wire.path)
+                assertEquals("Bearer fixture-agnes-key", wire.getHeader("Authorization"))
+                val body = JSONObject(wire.body.readUtf8())
+                assertEquals(setOf("model", "prompt", "size", "n", "image"), body.keys().asSequence().toSet())
+                assertEquals(caption, body.getString("prompt"))
+                assertEquals(AgnesImages.DEFAULT, body.getString("model"))
+                assertArrayEquals(photo, Base64.getDecoder().decode(body.getJSONArray("image").getString(0).substringAfter(',')))
+                assertTrue(result.markdown.startsWith("![](minis://attachments/"))
+                val url = result.markdown.substringAfter("](").substringBefore(')')
+                val displayFile = requireNotNull(resolveMdMediaFile(f.context, url, sid))
+                assertArrayEquals(edited, displayFile.readBytes())
+                assertArrayEquals(photo, MediaStore(f.reopened()).loadMedia(saved.ref))
+                assertEquals(1, server.requestCount)
+                val attempt = checkNotNull(evidence)
+                assertEquals(DiagnosticReport.ImageRoute.AUTOMATIC_AGNES_EDIT, attempt.route)
+                assertEquals(DiagnosticReport.ImageDispatch.IMAGE_SAVED, attempt.dispatch)
+                assertEquals(DiagnosticReport.ImageApproval.GRANTED_ONCE, attempt.approval)
+                assertEquals(DiagnosticReport.LastProfile.NOT_USED, attempt.effectiveProfile)
+                assertEquals(listOf(true, false, false), listOf(attempt.automaticSelection, attempt.generalCostAllowed, attempt.automaticCostAllowed))
+                assertTrue(AutoModelStore.enabled(f.reopened()))
+                assertFalse(AutoModelStore.allowUnverifiedAutomaticCost(f.reopened()))
+                assertFalse(ModelCostGuard.permits())
+                assertTrue(AutoModelStore.approved(f.context, AutoModelStore.identity(textModel, visionOrChat)))
+                assertNull(ImageGen.savedChoice(f.context))
+            }
+        } finally { manager.clearSessionGrants(sid) }
     }
 
     @Test fun `restored image pin and review use exact saved identity independently of chat`() {

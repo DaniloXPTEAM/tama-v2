@@ -86,6 +86,21 @@ class DiagnosticReportTest {
             .contains("app_version=UNAVAILABLE"))
     }
 
+    @Test fun `image witness is separate from current profile and previous HTTP error`() {
+        val attempt = DiagnosticReport.ImageAttempt(true, false, true, DiagnosticReport.SelectedProfile.AUTO,
+            DiagnosticReport.LastProfile.NOT_USED, DiagnosticReport.ImageLane.AUTOMATIC_VISION,
+            DiagnosticReport.ImageStage.AUTO_SELECTION, approval = DiagnosticReport.ImageApproval.NOT_APPLICABLE,
+            outcome = DiagnosticReport.ImageOutcome.VISION_APPROVAL_MISSING, plannedProfile = DiagnosticReport.LastProfile.BASIC)
+        val report = DiagnosticReport.format(snapshot().copy(imageAttempt = attempt))
+        for (line in listOf("profile_last=FULL", "last_error_http=429", "image_automatic_selection=YES",
+            "image_general_cost_allowed=NO", "image_automatic_cost_allowed=YES", "image_profile_selected=AUTO",
+            "image_profile_planned=BASIC", "image_profile_effective=NOT_USED", "image_lane=AUTOMATIC_VISION", "image_stage=AUTO_SELECTION",
+            "image_route=NONE", "image_dispatch=NOT_SENT", "image_operation_approval=NOT_APPLICABLE",
+            "image_outcome=VISION_APPROVAL_MISSING")) assertTrue(line, line in report.lineSequence().toList())
+        val normal = DiagnosticReport.format(snapshot().copy(imageAttempt = attempt, variant = DiagnosticReport.Variant.NORMAL_DEBUG))
+        assertFalse(normal.contains("image_"))
+    }
+
     @Test fun `only known variants and processor names are shown`() {
         assertEquals(DiagnosticReport.Variant.NORMAL_DEBUG,
             DiagnosticReport.variant("ai.tama.assistant", "debug"))

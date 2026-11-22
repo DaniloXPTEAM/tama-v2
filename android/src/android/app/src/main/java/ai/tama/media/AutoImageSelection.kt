@@ -32,6 +32,7 @@ internal object AutoImageSelection {
         val slotRevision: Long? = null,
         val freeOnly: Boolean = false,
         val paymentRefused: Set<Pair<String, String>> = emptySet(),
+        val referenceEditor: Boolean = false,
     )
 
     private data class Entry(
@@ -148,9 +149,12 @@ internal object AutoImageSelection {
     }
 
     private fun candidates(
-        context: Context, repo: ProviderRepository, freeOnly: Boolean, excluded: Set<Pair<String, String>>,
+        context: Context, repo: ProviderRepository, freeOnly: Boolean, excluded: Set<Pair<String, String>>, referenceEditor: Boolean,
     ): List<Entry> {
-        val candidates = entries(context, repo, freeOnly).filter { (it.instance.id to it.model.model.id) !in excluded }
+        val candidates = entries(context, repo, freeOnly).filter {
+            (it.instance.id to it.model.model.id) !in excluded && (!referenceEditor ||
+                (AgnesImages.route(it.instance) && AgnesImages.model(it.model.model.id) != null))
+        }
         if (!parallel) return candidates
         val saved = ImageGen.savedChoice(context)
         if (saved != null) {
@@ -168,12 +172,13 @@ internal object AutoImageSelection {
     }
 
     /** Does not make a network call or retain credentials. */
-    fun choose(context: Context, freeOnly: Boolean = false, excluded: Set<Pair<String, String>> = emptySet()): Selection? {
-        if (!AutoModelStore.enabled(context)) return null
+    fun choose(context: Context, freeOnly: Boolean = false, excluded: Set<Pair<String, String>> = emptySet(),
+               referenceEditor: Boolean = false): Selection? {
+        if (!AutoModelStore.enabled(context) || (referenceEditor && (!parallel || excluded.isNotEmpty()))) return null
         val app = context.applicationContext as? MinisApp ?: return null
         val repo = app.providerRepositoryOrNull ?: return null
         val revision = if (parallel) ImageGen.imageChoiceRevision() else null
-        val candidates = candidates(context, repo, freeOnly, excluded)
+        val candidates = candidates(context, repo, freeOnly, excluded, referenceEditor)
         val preferred = ImageGen.endpoint(context)
         val choice = AutoImageRouter.pick(candidates.map { it.candidate }, preferred?.instanceId, preferred?.model)
             as? AutoImageRouter.Choice.Selected ?: return null
@@ -184,7 +189,7 @@ internal object AutoImageSelection {
         } else null
         return Selection(selected.candidate.entryId, selected.instance.id, selected.model.model.id,
             selected.identity, review?.accountVersion ?: AutoModelRuntime.accountVersion(selected.instance.id),
-            review?.reviewVersion, revision, freeOnly, excluded.toSet())
+            review?.reviewVersion, revision, freeOnly, excluded.toSet(), referenceEditor)
     }
 
     /** Re-read route, consent, capability, account generation and the current key before sending. */
@@ -195,7 +200,7 @@ internal object AutoImageSelection {
         if (!reviewCurrent()) return null
         val app = context.applicationContext as? MinisApp ?: return null
         val repo = app.providerRepositoryOrNull ?: return null
-        val candidates = candidates(context, repo, selection.freeOnly, selection.paymentRefused)
+        val candidates = candidates(context, repo, selection.freeOnly, selection.paymentRefused, selection.referenceEditor)
         val choice = AutoImageRouter.pick(candidates.map { it.candidate }, selection.providerId, selection.modelId)
             as? AutoImageRouter.Choice.Selected ?: return null
         if (choice.candidate.entryId != selection.entryId) return null

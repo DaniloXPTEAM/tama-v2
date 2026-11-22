@@ -4,6 +4,8 @@ All notable changes to nanoMuse. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- Routed standalone reference edits in Android Test directly to an authorized Agnes editor in Automatic or Manual mode, without sending the source photo to chat. Selected approved native vision separately for actual image questions.
+
 - Offered the image tool for recognized compound picture requests in Android Test and kept prompt-only generation out of reference turns. Replaced recognized tool imitations with a local notice without discarding real tool receipts on fallback or resume. The local diagnostic now shows the Test version and distinguishes several local blocks.
 
 - Distinguished opening a page from extracting its text in Android Test, and showed the browser's actual result when a browser-only reply ended without text.
