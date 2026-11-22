@@ -2326,7 +2326,8 @@ class OpenAIProvider private constructor(
                                                 // history image bytes before base64-inlining.
                                                 val safeBytes = com.openminis.app.provider.ImageBudget.compressUnderBudget(part.data)
                                                 val safeMime = if (safeBytes === part.data) part.mimeType else "image/jpeg"
-                                                val b64 = Base64.encodeToString(safeBytes, Base64.NO_WRAP)
+                                                // nanoMuse: same standard unwrapped Base64 on Android and in JVM wire tests.
+                                                val b64 = java.util.Base64.getEncoder().encodeToString(safeBytes)
                                                 contentArray.put(JSONObject().apply {
                                                     put("type", "image_url")
                                                     put("image_url", JSONObject().apply {

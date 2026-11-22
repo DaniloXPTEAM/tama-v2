@@ -252,7 +252,9 @@ class FreeChatCompletionsWireTest {
         server().use { server ->
             val caption = "Descreva a foto."
             val route = checkNotNull(AttachmentVision.automaticDescription(caption, hasImage = true, configuredProfile = null))
-            val pixels = byteArrayOf(1, 2, 3)
+            // A small, real PNG with padding and enough bytes to catch unwanted line wrapping.
+            val pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg=="
+            val pixels = java.util.Base64.getDecoder().decode(pngBase64)
             val request = listOf(LLMMessage(LLMMessage.Role.USER, caption, contentParts = listOf(
                 AgentContentPart.Text(caption), AgentContentPart.ImageData(pixels, "image/png"),
             )))
@@ -291,7 +293,7 @@ class FreeChatCompletionsWireTest {
                 assertFalse(json.has("tools"))
                 val image = json.getJSONArray("messages").getJSONObject(0).getJSONArray("content").getJSONObject(1)
                 assertEquals("image_url", image.getString("type"))
-                assertEquals("data:image/png;base64,AQID", image.getJSONObject("image_url").getString("url"))
+                assertEquals("data:image/png;base64,$pngBase64", image.getJSONObject("image_url").getString("url"))
                 assertEquals(1, server.requestCount)
             } finally {
                 ModelCostGuard.setAllowedForCurrentProcess(false)
