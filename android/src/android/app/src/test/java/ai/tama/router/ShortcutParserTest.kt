@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNotNull
 import org.junit.Test
 
 class ShortcutParserTest {
@@ -72,5 +73,14 @@ class ShortcutParserTest {
         assertFalse(ImageRequestIntent.explicit("Se precisar, gere uma imagem de gato"))
         assertFalse(ImageRequestIntent.explicit("Eu disse: \"gere uma imagem\""))
         assertFalse(ImageRequestIntent.explicit("gosto de imagens"))
+    }
+    @Test fun `a previous or newly attached reference is not a request for prompt-only generation`() {
+        for (text in listOf("Crie uma imagem usando a foto anterior como referência.",
+            "Create an image based on this picture.", "Crie uma figura a partir da foto anterior.")) {
+            assertNull(ShortcutParser.parse(text, parallelTest = true))
+            assertTrue(TurnRouter.route(text, parallelTest = true).referenceImage)
+            assertNotNull(ShortcutParser.parse(text)) // normal package is unchanged
+        }
+        assertNotNull(ShortcutParser.parse("Crie uma imagem de um gato e um cachorro.", parallelTest = true))
     }
 }

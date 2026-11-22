@@ -4,6 +4,8 @@ All notable changes to nanoMuse. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- Offered the image tool for recognized compound picture requests in Android Test, kept prompt-only generation out of reference turns, and stopped treating a tool imitation in chat text as a successful reply. The local diagnostic now shows the Test version and distinguishes several local blocks.
+
 - Distinguished opening a page from extracting its text in Android Test, and showed the browser's actual result when a browser-only reply ended without text.
 - Fixed image attachment routing for text-only chat in Android Test. Offered image reading only with an eligible Manual Vision Group, kept native image input intact, and refused automatic retries of an auxiliary read.
 

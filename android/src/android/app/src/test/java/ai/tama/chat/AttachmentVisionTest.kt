@@ -135,6 +135,39 @@ class AttachmentVisionTest {
         assertTrue(AttachmentVision.ReadAttempt().take())
     }
 
+    @Test fun referenceTurnNeverOffersPromptOnlyGenerationEvenAtFullProfile() {
+        val route = TurnRouter.route("Crie uma imagem com base na foto anexada.", hasImageAttachment = true,
+            override = Profile.FULL, parallelTest = true)
+        val tools = originals + AgentToolDefinition("shell_execute", "Existing shell", emptyMap())
+        val plan = checkNotNull(TurnRequestPlanner.prepare(input, tools, route, ProviderBudget()) { _, _ -> 10 })
+        assertTrue(route.referenceImage)
+        assertTrue(Need.VISION in route.needs)
+        assertFalse(Need.IMAGE_GENERATION in route.needs)
+        assertEquals(listOf("read_image", "browser_use", "shell_execute"), plan.tools.map { it.name })
+        val withoutGroup = checkNotNull(TurnRequestPlanner.prepare(input, tools.filterNot { it.name == "read_image" },
+            route, ProviderBudget()) { _, _ -> 10 })
+        assertFalse(withoutGroup.tools.any { it.name == "read_image" })
+        val normal = TurnRouter.route("Crie uma imagem com base na foto anexada.", hasImageAttachment = true,
+            override = Profile.FULL)
+        val normalPlan = checkNotNull(TurnRequestPlanner.prepare(input, tools, normal, ProviderBudget()) { _, _ -> 10 })
+        assertTrue(normalPlan.tools.any { it.name == "generate_image" })
+    }
+
+    @Test fun explicitCompoundImageWithObservedTypoGetsASchemaWithoutChangingNormalChat() {
+        val text = "Crie uma iamgem de um gato, e diga o que fez."
+        val test = TurnRouter.route(text, parallelTest = true)
+        val normal = TurnRouter.route(text)
+        val lean = TurnRouter.route(text, override = Profile.LEAN, parallelTest = true)
+        val plain = TurnRouter.route("Oi, tudo bem?", parallelTest = true)
+        fun planTools(route: ai.tama.router.Route.Chat) = checkNotNull(TurnRequestPlanner.prepare(input, originals,
+            route, ProviderBudget()) { _, _ -> 10 }).tools.map { it.name }
+        assertTrue(Need.TOOLS in test.needs && Need.IMAGE_GENERATION in test.needs)
+        assertEquals(listOf("read_image", "generate_image"), planTools(test))
+        assertTrue(planTools(normal).isEmpty())
+        assertTrue(planTools(lean).isEmpty())
+        assertTrue(planTools(plain).isEmpty())
+    }
+
     @Test fun explicitLinkReadingSelectsBrowserOnlyInTheTestRoute() {
         val text = "Leia https://example.test/solar e me diga a potência."
         assertFalse(ToolGroup.WEB in TurnRouter.route(text).hints)

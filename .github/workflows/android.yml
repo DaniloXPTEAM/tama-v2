@@ -171,6 +171,8 @@ jobs:
             --tests 'ai.tama.media.CliImageScopeTest' \
             --tests 'ai.tama.chat.SessionBindingWritesTest' \
             --tests 'ai.tama.media.ImageRawToolFilterTest' \
+            --tests 'ai.tama.tools.ImageGenerationToolTest' \
+            --tests 'ai.tama.diagnostics.DiagnosticReportTest' \
             --tests 'ai.tama.media.MediaPromptTest' \
             --tests 'ai.tama.providers.ProviderEndpointsTest' \
             --max-workers=1 --console=plain --no-daemon \

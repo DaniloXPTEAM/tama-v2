@@ -66,6 +66,7 @@ kotlinc -nowarn -cp "$CP" -include-runtime -d "$OUT/model-use-host.jar" \
     "$MAIN/ai/tama/router/ModelRouter.kt" \
     "$MAIN/ai/tama/router/CapabilityEvidence.kt" \
     "$MAIN/ai/tama/router/Profile.kt" \
+    "$MAIN/ai/tama/router/ShortcutParser.kt" \
     "$MAIN/ai/tama/router/TurnRouter.kt" \
     "$MAIN/com/openminis/app/sandbox/offload/OffloadArgs.kt" \
     "$MAIN/com/openminis/app/sandbox/offload/OffloadOutput.kt" \

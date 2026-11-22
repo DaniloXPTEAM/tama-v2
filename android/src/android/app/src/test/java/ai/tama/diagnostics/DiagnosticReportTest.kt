@@ -69,6 +69,23 @@ class DiagnosticReportTest {
         assertNull(DiagnosticReport.version("1.0.9-suffix-with-untrusted-data"))
     }
 
+    @Test fun `the known Test suffix and explicit local reasons need no raw logs`() {
+        val version = DiagnosticReport.version("1.0.9-tama.1-teste.3")
+        assertEquals(3, checkNotNull(version).testRevision)
+        for (kind in listOf(DiagnosticReport.FailureKind.TOOL_CALL_AS_TEXT,
+            DiagnosticReport.FailureKind.MODEL_COST_UNVERIFIED, DiagnosticReport.FailureKind.FREE_CHAT_NOT_ALLOWED,
+            DiagnosticReport.FailureKind.VISION_COST_UNVERIFIED, DiagnosticReport.FailureKind.VISION_UNAVAILABLE)) {
+            val report = DiagnosticReport.format(snapshot().copy(version = version,
+                lastFailure = DiagnosticReport.Failure(kind, null)))
+            assertTrue(report.contains("app_version=1.0.9-tama.1-teste.3\n"))
+            assertTrue(report.endsWith("last_error_kind=$kind\nlast_error_http=UNAVAILABLE"))
+        }
+        assertNull(DiagnosticReport.version("1.0.9-tama.1-teste.3-arbitrary"))
+        assertNull(DiagnosticReport.version("1.0.9-teste.3"))
+        assertTrue(DiagnosticReport.format(snapshot().copy(version = version, variant = DiagnosticReport.Variant.NORMAL_DEBUG))
+            .contains("app_version=UNAVAILABLE"))
+    }
+
     @Test fun `only known variants and processor names are shown`() {
         assertEquals(DiagnosticReport.Variant.NORMAL_DEBUG,
             DiagnosticReport.variant("ai.tama.assistant", "debug"))

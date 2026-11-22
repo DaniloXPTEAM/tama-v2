@@ -15,9 +15,10 @@ internal object DiagnosticReport {
         UNREACHABLE, REGION_BLOCKED, SIGNED_OUT, QUOTA, RATE_LIMITED, NO_CREDIT,
         AUTH_REJECTED, ACCESS_DENIED, REQUEST_TOO_LARGE, RESPONSE_LIMIT,
         SERVER_ERROR, PROVIDER_ERROR, OTHER,
+        TOOL_CALL_AS_TEXT, MODEL_COST_UNVERIFIED, FREE_CHAT_NOT_ALLOWED, VISION_COST_UNVERIFIED, VISION_UNAVAILABLE,
     }
 
-    data class Version(val major: Int, val minor: Int, val patch: Int, val tamaRevision: Int?)
+    data class Version(val major: Int, val minor: Int, val patch: Int, val tamaRevision: Int?, val testRevision: Int? = null)
     data class Failure(val kind: FailureKind, val httpStatus: Int?)
     data class Snapshot(
         val version: Version?,
@@ -34,10 +35,10 @@ internal object DiagnosticReport {
 
     /** Only the project's numeric version convention is accepted, never an arbitrary string. */
     fun version(value: String): Version? {
-        val match = Regex("""(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:-tama\.(\d{1,3}))?""")
+        val match = Regex("""(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:-tama\.(\d{1,3})(?:-teste\.(\d{1,3}))?)?""")
             .matchEntire(value) ?: return null
-        val (major, minor, patch, revision) = match.destructured
-        return Version(major.toInt(), minor.toInt(), patch.toInt(), revision.toIntOrNull())
+        val (major, minor, patch, revision, test) = match.destructured
+        return Version(major.toInt(), minor.toInt(), patch.toInt(), revision.toIntOrNull(), test.toIntOrNull())
     }
 
     /** Unknown or altered identifiers are never echoed. */
@@ -70,10 +71,12 @@ internal object DiagnosticReport {
         val v = snapshot.version
         val validVersion = v?.takeIf {
             it.major in 0..999 && it.minor in 0..999 && it.patch in 0..999 &&
-                (it.tamaRevision == null || it.tamaRevision in 0..999)
+                (it.tamaRevision == null || it.tamaRevision in 0..999) &&
+                (it.testRevision == null || (snapshot.variant == Variant.PARALLEL_TEST && it.tamaRevision != null && it.testRevision in 0..999))
         }
         val version = validVersion?.let {
-            "${it.major}.${it.minor}.${it.patch}" + (it.tamaRevision?.let { rev -> "-tama.$rev" } ?: "")
+            "${it.major}.${it.minor}.${it.patch}" + (it.tamaRevision?.let { rev -> "-tama.$rev" } ?: "") +
+                (it.testRevision?.let { rev -> "-teste.$rev" } ?: "")
         } ?: "UNAVAILABLE"
         val packageId = when (snapshot.variant) {
             Variant.NORMAL_DEBUG, Variant.NORMAL_RELEASE -> "ai.tama.assistant"

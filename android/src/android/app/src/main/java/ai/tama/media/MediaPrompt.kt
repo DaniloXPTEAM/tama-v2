@@ -11,12 +11,19 @@ object MediaPrompt {
             append("the chat model (you), an image model (avatar changes, pictures the user asks for) and a video model (the animated avatar, short clips). ")
             append("Image model: ").append(image ?: "NOT SET").append(". ")
             append("Video model: ").append(video ?: "NOT SET").append(".\n")
-            append("- To make one new picture the user asks for, call `generate_image` with a prompt and optional size; do not retry after a failed image request. ")
-            if (!automaticImages) append("For a manual edit of a reference use `nanomuse-media image --prompt \"...\" [--from <image path>]`; ")
+            if (testImageGuidance) {
+                append("- For one new image without a reference, use `generate_image` with prompt and optional size only if offered. Do not retry after a failed image request. ")
+                append("Reading a reference is not editing it. Never use prompt-only generation as a substitute for the file. ")
+                if (!automaticImages) append("For a manual edit, only if the route supports the exact reference and `shell_execute` is offered, " +
+                    "call it with `nanomuse-media image --prompt \"...\" --from <verified image path>`. If a prerequisite is missing, explain it. ")
+            } else {
+                append("- To make one new picture the user asks for, call `generate_image` with a prompt and optional size; do not retry after a failed image request. ")
+                if (!automaticImages) append("For a manual edit of a reference use `nanomuse-media image --prompt \"...\" [--from <image path>]`; ")
+            }
             append("for a short clip use `nanomuse-media video --prompt \"...\" [--from <image path>] [--seconds 4-15]` (takes 1-5 minutes; say so first). ")
             if (testImageGuidance) {
                 append("Use a structured tool call if offered. Never print tool syntax or claim success without a successful image result. ")
-                append("If you cannot call it, suggest `/imagem` followed by the description for a standalone new image. ")
+                append("If there is no eligible offered tool, say what is missing. Do not invent another tool or a result. ")
                 append("The app displays a saved `generate_image` result. Do not print its JSON, markdown or path. ")
                 append("For a successful Shell media call, use its returned `markdown` to show the file. ")
             } else {

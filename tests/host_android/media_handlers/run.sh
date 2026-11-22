@@ -31,6 +31,7 @@ kotlinc -nowarn -cp "$CP" -include-runtime -d "$OUT/media-host.jar" \
     "$MAIN/ai/tama/router/AccountVersions.kt" \
     "$MAIN/ai/tama/router/ModelHealth.kt" \
     "$MAIN/ai/tama/router/Profile.kt" \
+    "$MAIN/ai/tama/router/ShortcutParser.kt" \
     "$MAIN/ai/tama/router/TurnRouter.kt" \
     "$MAIN/ai/tama/net/DirectModelUseGuard.kt" \
     "$MAIN/ai/tama/net/ModelUseAttemptTracker.kt" \

@@ -8271,7 +8271,8 @@ class ChatViewModel(
     }
 
     private class LocalAutoNoCandidate(val explanation: String) : Exception(explanation)
-    private class LocalAttachmentVision(val explanation: String) : Exception(explanation) // nanoMuse
+    // nanoMuse: a local vision refusal has no provider error body or HTTP code.
+    private class LocalAttachmentVision(val explanation: String, val costBlocked: Boolean = false) : Exception(explanation)
 
     // nanoMuse: carry the diagnostic on the exception, including through wrapped Flow errors.
     private fun setInlineError(error: Throwable) {
@@ -8303,7 +8304,13 @@ class ChatViewModel(
             detail == none || detail?.startsWith("$none\n") == true -> none
             else -> context.getString(R.string.nm_error_private_generic)
         }
-        setInlineError(localMessage, llmError?.nmProviderReach, llmError?.nmRelayError)
+        // nanoMuse: identify the actual local guard, without guessing from the localized message.
+        val localKind = if (!parallel) null else when (actual) {
+            is ai.tama.pricing.ModelCostGuard.Blocked -> ai.tama.diagnostics.DiagnosticReport.FailureKind.MODEL_COST_UNVERIFIED
+            is ai.tama.pricing.FreeModelList.Blocked -> ai.tama.diagnostics.DiagnosticReport.FailureKind.FREE_CHAT_NOT_ALLOWED
+            else -> null
+        }
+        setInlineError(localMessage, llmError?.nmProviderReach, llmError?.nmRelayError, localKind)
     }
 
     /** Set error inline on the last assistant message (iOS: message.error).
@@ -8317,9 +8324,11 @@ class ChatViewModel(
         errorText: String,
         reach: io.github.nanomuse.net.ProviderReach.Reach? = null,
         relayError: io.github.nanomuse.cloud.AllowanceSignal.HttpError? = null,
+        localKind: ai.tama.diagnostics.DiagnosticReport.FailureKind? = null,
     ) {
         // nanoMuse: retain only the error enum and bounded HTTP number, never its text or route.
-        _nmDiagnosticFailure.value = ai.tama.diagnostics.DiagnosticCapture.failure(reach?.kind, reach?.httpStatus)
+        _nmDiagnosticFailure.value = if (localKind != null) ai.tama.diagnostics.DiagnosticReport.Failure(localKind, null)
+            else ai.tama.diagnostics.DiagnosticCapture.failure(reach?.kind, reach?.httpStatus)
         // [T-error-persist-android] Never let an empty/blank error string reach
         // the banner. The UI gate is `message.error?.let { … }` — a non-null ""
         // would render an EMPTY error banner, and (now that errors persist) it
@@ -10361,6 +10370,7 @@ class ChatViewModel(
             // block opens (which happens after a tool_use / thinking break
             // interrupts the text run).
             val turnTextSb = StringBuilder()
+            var nmTextToolTranscript = false // nanoMuse: this is not a structured tool call or a refusal from the provider.
             var currentTextBlockSb: StringBuilder? = null
             // [T-android-tool-splits-reply-fix] Index (into allToolBlocks) of
             // THIS turn's single text block, used only when the provider's
@@ -10472,6 +10482,7 @@ class ChatViewModel(
                         // nanoMuse: a failed partial stream cannot confirm the next attempt's cap
                         // or carry its finish reason, reasoning or usage into another provider.
                         turnFinishReason = null
+                        nmTextToolTranscript = false // nanoMuse: never carry evidence across stream attempts.
                         turnReasoningBlob = null
                         lastUsage = null
                         lastRequestedOutput = 0
@@ -10754,7 +10765,8 @@ class ChatViewModel(
                                 requestTools.none { it.name == ReadImageTool.NAME } -> R.string.nm_vision_attachment_tools
                                 else -> null
                             }
-                            if (message != null) throw LocalAttachmentVision(context.getString(message))
+                            if (message != null) throw LocalAttachmentVision(context.getString(message),
+                                costBlocked = access == VisionGroupResolver.Access.COST_BLOCKED && message == R.string.nm_model_cost_blocked)
                         }
                         val needsFreeChat = !ai.tama.pricing.ModelCostGuard.permits() || nmRequireFree() ||
                             ownInstance?.let(providerRepository::tamaFreeChatOnly) == true ||
@@ -10786,10 +10798,21 @@ class ChatViewModel(
                             thinkingLevel = if (currentModelSupportsReasoning) _thinkingLevel.value else ThinkingLevel.OFF,
                         )
                         val sourceStream = if (freeChat == null) providerStream else providerStream.flowOn(freeChat)
-                        // nanoMuse: fake tool transcripts can occur even on follow-ups or after
-                        // a chat model switch. Only alter visible text, not native tool events or opaque reasoning.
-                        val visibleStream = if (tamaV2Test)
-                            ai.tama.media.ImageToolStream.filter(sourceStream, context.getString(R.string.nm_image_raw_tool_text))
+                        // nanoMuse: a textual imitation can have a false success or link before the tag.
+                        // Discard this attempt's text, not previous receipts or real structured events.
+                        val visibleStream = if (tamaV2Test) ai.tama.media.ImageToolStream.filter(sourceStream) {
+                            nmTextToolTranscript = true
+                            turnTextSb.setLength(0)
+                            currentTextBlockSb = null
+                            turnTextBlockIdx = -1
+                            pendingChunkSb.setLength(0)
+                            allToolBlocks.removeAll { it.isText && it.id.startsWith("text_${turn}_") }
+                            withContext(Dispatchers.Main) {
+                                if (nmLoopSession == activeSessionId) {
+                                    updateAssistantMessage(assistantId, accumulatedText, true, allToolBlocks)
+                                }
+                            }
+                        }
                         else sourceStream
                         visibleStream.collect { chunk ->
                     if (nmDispatchedFreeChat) nmReceivedFreeChatChunk = true
@@ -11845,7 +11868,8 @@ class ChatViewModel(
             // nanoMuse: use real browser receipts when text is missing or navigation
             // did not supply evidence. Never claim the next model consumed a result.
             val modelText = turnTextSb.toString()
-            val browserReport = if (tamaV2Test && toolCalls.isEmpty())
+            val localToolTranscript = nmTextToolTranscript && toolCalls.isEmpty() // nanoMuse: never turn XML into calls.
+            val browserReport = if (!localToolTranscript && tamaV2Test && toolCalls.isEmpty())
                 nmBrowserTurn.terminal(modelText, turnFinishReason) else null
             val turnText = if (browserReport != null) {
                 val title = context.getString(when (browserReport.kind) {
@@ -11862,9 +11886,16 @@ class ChatViewModel(
                 allToolBlocks.add(AssistantBlock("browser_report_$turn", "text", text))
                 AppLogger.info(TAG_STREAM, "browser terminal report=${browserReport.kind}")
                 text
+            } else if (localToolTranscript) { // nanoMuse: this message is local, not a model success or a command suggestion.
+                context.getString(R.string.nm_image_raw_tool_text).also { notice ->
+                    allToolBlocks.add(AssistantBlock("tool_transcript_$turn", "text", notice))
+                    if (nmLoopSession == activeSessionId) _nmDiagnosticFailure.value = ai.tama.diagnostics.DiagnosticReport.Failure(
+                        ai.tama.diagnostics.DiagnosticReport.FailureKind.TOOL_CALL_AS_TEXT, null,
+                    )
+                }
             } else modelText
             // Accumulate text across turns
-            if (browserReport != null && accumulatedText.isNotBlank()) accumulatedText += "\n\n"
+            if ((browserReport != null || localToolTranscript) && accumulatedText.isNotBlank()) accumulatedText += "\n\n"
             accumulatedText += turnText
 
             val completedOwnKeyReply = nmOwnKeyTurn && ai.tama.router.GroupFallback.completed(
@@ -12044,9 +12075,9 @@ class ChatViewModel(
                     onTerminalFailure()
                 }
                 // Auto-title after first exchange
-                if (turn == 0) generateSessionTitleIfNeeded()
-                // nanoMuse: a local receipt is not a completed model synthesis.
-                if (browserReport != null) {
+                if (turn == 0 && !localToolTranscript) generateSessionTitleIfNeeded()
+                // nanoMuse: a local receipt or notice is not a completed model synthesis.
+                if (browserReport != null || localToolTranscript) {
                     handledLocally = true
                     onTerminalFailure()
                 } else {
@@ -12288,6 +12319,11 @@ class ChatViewModel(
             withContext(Dispatchers.Main) {
                 if (activeSessionId != nmLoopSession) return@withContext
                 agentHistory.add(LLMMessage(LLMMessage.Role.ASSISTANT, text, contentParts = parts, dbMessageId = row.id))
+                _nmDiagnosticFailure.value = ai.tama.diagnostics.DiagnosticReport.Failure(
+                    if (blocked.costBlocked) ai.tama.diagnostics.DiagnosticReport.FailureKind.VISION_COST_UNVERIFIED
+                    else ai.tama.diagnostics.DiagnosticReport.FailureKind.VISION_UNAVAILABLE,
+                    null,
+                )
                 allToolBlocks.add(AssistantBlock("vision_blocked_$assistantId", "text", text))
                 val visible = if (accumulatedText.isBlank()) text else "$accumulatedText\n\n$text"
                 updateAssistantMessage(assistantId, visible, false, allToolBlocks)

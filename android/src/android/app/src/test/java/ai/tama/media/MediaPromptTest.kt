@@ -27,7 +27,11 @@ class MediaPromptTest {
     @Test fun `Test guidance never presents a made-up result as a picture`() {
         val text = MediaPrompt.build("Agnes image", null, "minis://settings/media", testImageGuidance = true)
         assertTrue(text.contains("Never print tool syntax or claim success without a successful image result"))
-        assertTrue(text.contains("suggest `/imagem`"))
+        assertFalse(text.contains("/imagem"))
+        assertTrue(text.contains("only if offered"))
+        assertTrue(text.contains("Reading a reference is not editing it"))
+        assertTrue(text.contains("--from <verified image path>"))
+        assertFalse(text.contains("image --prompt \"...\" [--from <image path>]"))
         assertTrue(text.contains("The app displays a saved `generate_image` result. Do not print its JSON"))
         assertTrue(text.contains("successful Shell media call, use its returned `markdown`"))
     }

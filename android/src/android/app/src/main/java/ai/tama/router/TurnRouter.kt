@@ -23,6 +23,8 @@ sealed interface Route {
         val requestedProfile: Profile = profile,
         val budgetLimited: Boolean = false,
         val codeRequested: Boolean = false,
+        /** Suppresses only prompt-to-image, not reading or existing editing routes. */
+        val referenceImage: Boolean = false,
     ) : Route
 }
 
@@ -89,6 +91,11 @@ object TurnRouter {
         val normalized = normalize(text)
         val textRequested = textCode.containsMatchIn(normalized)
         val hints = groups.filterValues { containsAny(normalized, it) }.keys.toMutableSet()
+        // The dispatcher already recognizes these imperatives. A compound
+        // request must get the matching schema instead of silently going LEAN.
+        val explicitImage = parallelTest && ImageRequestIntent.explicit(text, parallelTest = true)
+        val referenceImage = parallelTest && (hasImageAttachment || ImageRequestIntent.mentionsReference(text))
+        if (explicitImage) hints += ToolGroup.IMAGE
         // A direct request to read/open a link need not contain the word "site".
         if (parallelTest && urlInText.containsMatchIn(text) && containsAny(normalized, browserVerbs)) hints += ToolGroup.WEB
         if (preferTextCode && textRequested) {
@@ -116,12 +123,14 @@ object TurnRouter {
             // routing and warnings rather than pretending the action is possible.
             if (inferred != Profile.LEAN || profile != Profile.LEAN || (keepPrevious && session.previousProfile != Profile.LEAN)) add(Need.TOOLS)
             if (hasImageAttachment) add(Need.VISION)
-            if (ToolGroup.IMAGE in hints && containsAny(normalized, listOf("gera", "gerar", "gere", "cria", "criar", "crie", "desenha", "draw", "generate", "create"))) {
+            val wantsImage = explicitImage || (ToolGroup.IMAGE in hints && containsAny(normalized,
+                listOf("gera", "gerar", "gere", "cria", "criar", "crie", "desenha", "draw", "generate", "create")))
+            if (wantsImage && !referenceImage) {
                 add(Need.IMAGE_GENERATION)
             }
         }
         val code = textRequested || containsAny(normalized, codeTerms)
-        return Route.Chat(profile = profile, hints = hints, needs = needs, codeRequested = code)
+        return Route.Chat(profile = profile, hints = hints, needs = needs, codeRequested = code, referenceImage = referenceImage)
     }
 
     /**

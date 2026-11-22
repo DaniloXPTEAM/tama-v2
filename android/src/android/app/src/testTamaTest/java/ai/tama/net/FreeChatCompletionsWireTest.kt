@@ -1,5 +1,7 @@
 package ai.tama.net
 
+import ai.tama.chat.PromptProfiles
+import ai.tama.media.ImageToolStream
 import ai.tama.pricing.DocumentedChatDispatch
 import ai.tama.pricing.DocumentedFreeChat.Route
 import ai.tama.pricing.DocumentedFreeChat.Status
@@ -18,6 +20,11 @@ import ai.tama.router.Need
 import ai.tama.router.Profile
 import ai.tama.router.AutoModelStore
 import ai.tama.router.AutomaticCostGuard
+import ai.tama.router.ProviderBudget
+import ai.tama.router.TurnRequestPlanner
+import ai.tama.router.TurnRouter
+import ai.tama.tools.ImageGenerationTool
+import com.openminis.app.data.model.AgentContentPart
 import com.openminis.app.data.model.LLMError
 import com.openminis.app.data.model.LLMMessage
 import com.openminis.app.data.model.LLMModel
@@ -165,6 +172,91 @@ class FreeChatCompletionsWireTest {
                 NvidiaChatPricing.allows(route.base, nvidia, zero, listOf("text"), listOf("text"), now)
             }
             assertEquals(1, server.requestCount)
+        }
+    }
+
+    @Test fun nvidiaLagunaStreamsTypedCallsAndNeverDispatchesLiteralTranscripts() = runBlocking {
+        server().use { server ->
+            val route = Route.NVIDIA
+            val id = "poolside/laguna-xs-2.1"
+            val description = "Crie uma iamgem de um gato, e diga o que fez."
+            val requestHistory = listOf(LLMMessage(LLMMessage.Role.USER, description))
+            val plan = checkNotNull(TurnRequestPlanner.prepare(
+                PromptProfiles.Input("TAMA", "TAMA fixture", emptyList(), emptyList(), null),
+                listOf(ImageGenerationTool.definition()), TurnRouter.route(description, parallelTest = true),
+                ProviderBudget(),
+            ) { _, _ -> 30 })
+            assertEquals(listOf("generate_image"), plan.tools.map { it.name })
+            val client = provider(route, id, local(server, route.base)).also {
+                it.model = it.model.copy(inputModalities = listOf("text"))
+            }
+            val zero = NvidiaChatPricing.isZero(JSONObject("""{"input":0,"output":0}"""))
+            val ticket = DocumentedChatDispatch(id, key, route) {
+                NvidiaChatPricing.allows(route.base, id, zero, listOf("text"), listOf("text"), now)
+            }
+            fun enqueue(vararg events: String) = server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
+                .setBody(events.joinToString(separator = "", postfix = "data: [DONE]\n\n") { "data: $it\n\n" }))
+            var transcripts = 0
+            suspend fun stream(messages: List<LLMMessage>) = ImageToolStream.filter(client.streamMessage(
+                messages, plan.system, 64, tools = plan.tools,
+            ).flowOn(ticket)) { transcripts++ }.toList()
+
+            enqueue("""{"choices":[{"delta":{"content":"Imagem pronta. <function"}}]}""",
+                """{"choices":[{"delta":{"content":"calls><functionresult>fake</functionresult>"},"finish_reason":"stop"}]}""")
+            val textual = stream(requestHistory)
+            assertEquals(1, transcripts)
+            assertTrue(textual.none { it is LLMStreamChunk.ToolUseStart || it is LLMStreamChunk.ToolCallComplete })
+            assertTrue(textual.filterIsInstance<LLMStreamChunk.Text>().none { it.text.contains("fake") })
+
+            enqueue("""{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_laguna","type":"function","function":{"name":"generate_image","arguments":"{\"prompt\":\"cat\"}"}}]},"finish_reason":"tool_calls"}]}""")
+            val structured = stream(requestHistory)
+            assertEquals(1, transcripts)
+            val call = structured.filterIsInstance<LLMStreamChunk.ToolCallComplete>().single()
+            assertEquals("call_laguna", call.id)
+            assertEquals("generate_image", call.name)
+            assertEquals("cat", call.args.getString("prompt"))
+            assertEquals("tool_calls", structured.filterIsInstance<LLMStreamChunk.Finished>().single().stopReason)
+            val receipt = AgentContentPart.ToolResult(call.id, call.name, "fixture result, not media sent")
+            val after = requestHistory + listOf(
+                LLMMessage(LLMMessage.Role.ASSISTANT, "", contentParts = listOf(AgentContentPart.ToolUse(call.id, call.name, call.args))),
+                LLMMessage(LLMMessage.Role.USER, "", contentParts = listOf(receipt)),
+            )
+            server.enqueue(answer())
+            assertEquals("OK", stream(after).filterIsInstance<LLMStreamChunk.Text>().joinToString("") { it.text })
+            repeat(3) { index ->
+                val sent = checkNotNull(server.takeRequest(3, TimeUnit.SECONDS))
+                assertEquals("/v1/chat/completions", sent.path)
+                val body = JSONObject(sent.body.readUtf8())
+                assertEquals(id, body.getString("model"))
+                val schema = body.getJSONArray("tools").getJSONObject(0).getJSONObject("function")
+                assertEquals("generate_image", schema.getString("name"))
+                assertEquals("prompt", schema.getJSONObject("parameters").getJSONArray("required").getString(0))
+                assertEquals("auto", body.getString("tool_choice"))
+                if (index == 2) {
+                    val messages = body.getJSONArray("messages")
+                    assertEquals(call.id, messages.getJSONObject(messages.length() - 2).getJSONArray("tool_calls").getJSONObject(0).getString("id"))
+                    val result = messages.getJSONObject(messages.length() - 1)
+                    assertEquals("tool", result.getString("role"))
+                    assertEquals(call.id, result.getString("tool_call_id"))
+                    assertEquals(receipt.content, result.getString("content"))
+                }
+            }
+            assertEquals(3, server.requestCount)
+            assertFalse(ModelCostGuard.permits())
+            assertFalse(AutomaticCostGuard.permits(settings))
+        }
+    }
+
+    @Test fun theNvidiaChatTicketCannotAuthorizeImageInput() = runBlocking {
+        server().use { server ->
+            val route = Route.NVIDIA
+            val client = provider(route, nvidia, local(server, route.base))
+            val ticket = DocumentedChatDispatch(nvidia, key, route) { true }
+            val photo = LLMMessage.ImagePart(byteArrayOf(1, 2, 3), "image/png")
+            val withPixels = listOf(LLMMessage(LLMMessage.Role.USER, "What is in the photo?", imageParts = listOf(photo)))
+            val error = runCatching { client.streamMessage(withPixels, null, 32).flowOn(ticket).toList() }.exceptionOrNull()
+            assertTrue(ModelCostGuard.causedByBlock(checkNotNull(error)))
+            assertEquals(0, server.requestCount)
         }
     }
 

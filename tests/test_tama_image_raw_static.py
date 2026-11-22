@@ -17,6 +17,23 @@ class ImageRawWiring(unittest.TestCase):
         self.assertIn('emit(chunk)', stream)
         self.assertNotIn('execute(', stream)
 
+    def test_raw_transcript_notice_is_local_and_does_not_erase_structured_events(self):
+        vm = (ROOT / 'com/openminis/app/ui/chat/ChatViewModel.kt').read_text()
+        filter_callback = vm.split('ImageToolStream.filter(sourceStream) {', 1)[1].split('else sourceStream', 1)[0]
+        self.assertIn('turnTextSb.setLength(0)', filter_callback)
+        self.assertIn('it.id.startsWith("text_${turn}_")', filter_callback)
+        self.assertNotIn('toolCalls.clear()', filter_callback)
+        self.assertIn('nmTextToolTranscript && toolCalls.isEmpty()', vm)
+        witness = vm.split('val completedOwnKeyReply =', 1)[1].split('val assistantParts', 1)[0]
+        self.assertIn('modelText.isNotBlank()', witness)
+        terminal = vm.split('if (turn == 0 && !localToolTranscript)', 1)[1].split('loopExitedNormally = true', 1)[0]
+        self.assertIn('if (browserReport != null || localToolTranscript)', terminal)
+        self.assertIn('handledLocally = true', terminal)
+        self.assertIn('onTerminalFailure()', terminal)
+        for path in ROOT.parent.glob('res/values*/nm_strings.xml'):
+            line = next((line for line in path.read_text().splitlines() if 'name="nm_image_raw_tool_text"' in line), '')
+            self.assertNotIn('/imagem', line, str(path))
+
     def test_missing_local_image_file_does_not_build_a_preview(self):
         renderer = (ROOT / 'com/openminis/app/ui/chat/StreamingMarkdownText.kt').read_text()
         image = renderer.split('is MdBlock.Image -> {', 1)[1].split('is MdBlock.Video', 1)[0]

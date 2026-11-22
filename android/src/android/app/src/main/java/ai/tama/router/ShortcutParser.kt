@@ -57,12 +57,25 @@ object ShortcutParser {
         } ?: return null
         val description = match.groupValues[1].replace(trailingCourtesy, "").trim().trimEnd('.', '!').trim()
         if (description.length < 2 || normalized(description) in setOf("de", "do", "da", "of")) return null
+        // A reference can be mentioned even without a newly attached file. A
+        // prompt-only generator must not treat that as permission to replace it.
+        if (parallelTest && ImageRequestIntent.mentionsReference(description)) return null
         return Shortcut.Image(description)
     }
 }
 
 /** Separate from parsing: a model may only call the image tool on a person's explicit turn. */
 object ImageRequestIntent {
+    private val reference = Regex(
+        "\\b(?:como referencia|(?:imagem|foto|figura) (?:anexa(?:da)?|anterior|de referencia)|" +
+            "(?:a partir d[ao]|com base n[ao]) (?:foto|imagem|figura)|" +
+            "as (?:a |the )?reference|(?:based on|using) (?:this|that|the|my) (?:image|photo|picture)|" +
+            "(?:attached|previous|reference) (?:image|photo|picture))\\b",
+    )
+
+    // A routing hint, not proof of a readable file or permission to send it.
+    internal fun mentionsReference(text: String): Boolean = reference.containsMatchIn(ShortcutParser.normalized(text))
+
     private val negativeOrConditional = Regex("\\b(nao|nunca|never|not|don'?t|do not|se|caso|if|unless|maybe|talvez)\\b")
     // A direct imperative or a separate imperative in a compound instruction,
     // not an incidental mention such as "explain how you generate an image".

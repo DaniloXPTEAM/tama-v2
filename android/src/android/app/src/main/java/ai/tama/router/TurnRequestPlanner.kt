@@ -30,7 +30,9 @@ object TurnRequestPlanner {
         val built = PromptProfiles.build(route.profile, input, route.hints)
         val actualPrefix = prefix.takeIf { it.isNotEmpty() && !built.prompt.startsWith(it) }
         val system = if (actualPrefix != null) "$actualPrefix\n\n${built.prompt}" else built.prompt
-        val tools = PromptProfiles.tools(route.profile, originals, route.hints)
+        // generate_image has only prompt/size; it cannot carry the reference.
+        val eligible = if (route.referenceImage) originals.filterNot { it.name == "generate_image" } else originals
+        val tools = PromptProfiles.tools(route.profile, eligible, route.hints)
         val schemaChars = PromptSize.tools(emptyList(), tools).last().afterChars
         val rows = if (actualPrefix == null) built.sizes else {
             // The authentication prefix is application-owned. Count it without retaining its text.

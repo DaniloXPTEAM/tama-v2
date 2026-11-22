@@ -7,12 +7,13 @@ import java.util.Locale
  * marker is seen, drop the suffix of this completion: it can contain a forged
  * result or attachment even after the closing tag. This is not a tool parser.
  */
-internal class ImageRawToolFilter(private val replacement: String) {
+internal class ImageRawToolFilter {
     private val pending = StringBuilder()
-    private var discarded = false
+    var suppressed = false
+        private set
 
     fun push(text: String): String {
-        if (discarded) return ""
+        if (suppressed) return ""
         if (pending.isEmpty() && '<' !in text) return text
         return buildString {
             for (char in text) {
@@ -21,8 +22,7 @@ internal class ImageRawToolFilter(private val replacement: String) {
                     val prefix = pending.toString().lowercase(Locale.ROOT)
                     if (prefix in markers) {
                         pending.setLength(0)
-                        discarded = true
-                        append(replacement)
+                        suppressed = true
                         return@buildString
                     }
                     if (markers.any { it.startsWith(prefix) }) break
@@ -38,7 +38,9 @@ internal class ImageRawToolFilter(private val replacement: String) {
         pending.setLength(0)
         // The stream can end in the middle of a recognizable marker.
         val name = value.lowercase(Locale.ROOT).removePrefix("<").removePrefix("/")
-        return if (tagPrefixes.any { name.startsWith(it) }) replacement else value
+        if (tagPrefixes.none { name.startsWith(it) }) return value
+        suppressed = true
+        return ""
     }
 
     private companion object {
