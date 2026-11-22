@@ -252,8 +252,15 @@ class FreeChatCompletionsWireTest {
             val route = Route.NVIDIA
             val client = provider(route, nvidia, local(server, route.base))
             val ticket = DocumentedChatDispatch(nvidia, key, route) { true }
-            val photo = LLMMessage.ImagePart(byteArrayOf(1, 2, 3), "image/png")
-            val withPixels = listOf(LLMMessage(LLMMessage.Role.USER, "What is in the photo?", imageParts = listOf(photo)))
+            val text = "What is in the photo?"
+            val photo = AgentContentPart.ImageData(byteArrayOf(1, 2, 3), "image/png")
+            val withPixels = listOf(LLMMessage(LLMMessage.Role.USER, text,
+                contentParts = listOf(AgentContentPart.Text(text), photo)))
+            // Assert the request really includes a pixel part. Legacy top-level images
+            // need a separate builder parameter; persisted Chat history uses contentParts.
+            val body = client.buildRequestBody(withPixels, null, 32, true, null, emptyList(), documentedChat = true)
+            val content = body.getJSONArray("messages").getJSONObject(0).getJSONArray("content")
+            assertEquals("image_url", content.getJSONObject(1).getString("type"))
             val error = runCatching { client.streamMessage(withPixels, null, 32).flowOn(ticket).toList() }.exceptionOrNull()
             assertTrue(ModelCostGuard.causedByBlock(checkNotNull(error)))
             assertEquals(0, server.requestCount)
