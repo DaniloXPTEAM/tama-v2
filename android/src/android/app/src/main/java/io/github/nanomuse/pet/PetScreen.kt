@@ -104,6 +104,12 @@ fun PetScreen(onBack: () -> Unit) {
     val presence = rememberPetPresence(streaming = activeSessions.isNotEmpty())
     val mood = PetLive.mood(presence = presence, needs = state.needs, aloneHours = state.aloneHours)
 
+    // nanoMuse: Android Test presents the same PetStore through its Habitat layout.
+    if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") {
+        ai.tama.pet.HabitatScreen(state, now, mood.agentMood(), mood.labelRes(), onBack)
+        return
+    }
+
     Scaffold(containerColor = MuseTones.canvas) { padding ->
         Column(
             modifier = Modifier
@@ -237,7 +243,7 @@ private fun PetBackdrop.color(): Color = when (this) {
 
 /** The four needs, each a labelled bar from 0 to 100. */
 @Composable
-private fun NeedsCard(needs: PetNeeds) {
+internal fun NeedsCard(needs: PetNeeds) {
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MuseTones.surface,
@@ -341,7 +347,7 @@ private fun CareButton(label: String, modifier: Modifier, onClick: () -> Unit) {
  * marked differently, so the choice is never silently lost.
  */
 @Composable
-private fun WardrobeRow(state: PetState, onPick: (PetOutfit) -> Unit) {
+internal fun WardrobeRow(state: PetState, onPick: (PetOutfit) -> Unit) {
     val level = state.progress.level
     Column(Modifier.fillMaxWidth()) {
         Text(
@@ -410,7 +416,7 @@ private fun WardrobeRow(state: PetState, onPick: (PetOutfit) -> Unit) {
 
 /** Level, XP total, and the ring towards the next level. */
 @Composable
-private fun LevelCard(pet: PetProgress) {
+internal fun LevelCard(pet: PetProgress) {
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MuseTones.surface,

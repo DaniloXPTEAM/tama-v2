@@ -4,11 +4,18 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.graphics.Bitmap
+import ai.tama.pet.HabitatDecoration
+import ai.tama.pet.HabitatMonitor
+import ai.tama.pet.HabitatPreferences
+import ai.tama.pet.HabitatRoom
+import ai.tama.pet.HabitatRug
+import com.openminis.app.BuildConfig
 import com.openminis.app.ui.theme.MinisTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -24,6 +31,7 @@ import java.util.UUID
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -36,13 +44,20 @@ class PetScreenInstrumentedTest {
     private val target = InstrumentationRegistry.getInstrumentation().targetContext
     private lateinit var name: String
     private lateinit var context: Context
+    private val habitat get() = BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test"
 
     @Before fun setUp() {
         name = "pet_ui_ci_${UUID.randomUUID().toString().replace('-', '_')}"
         context = object : ContextWrapper(target) {
             override fun getApplicationContext(): Context = this
-            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
-                super.getSharedPreferences(if (name == "minis_settings") this@PetScreenInstrumentedTest.name else name, mode)
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+                val fixture = this@PetScreenInstrumentedTest.name
+                return super.getSharedPreferences(when (name) {
+                    "minis_settings" -> fixture
+                    "tama_test_habitat" -> "${fixture}_habitat"
+                    else -> name
+                }, mode)
+            }
         }
         PetStore.forgetForTests()
     }
@@ -53,6 +68,7 @@ class PetScreenInstrumentedTest {
         compose.runOnIdle { PetStore.setVisible(context, false) }
         PetStore.forgetForTests()
         target.deleteSharedPreferences(name)
+        target.deleteSharedPreferences("${name}_habitat")
     }
 
     private fun showPet() {
@@ -84,6 +100,9 @@ class PetScreenInstrumentedTest {
         compose.runOnIdle { assertEquals(startXp + 5, PetStore.state.value.progress.xp) }
         capture("pet-alive.png")
 
+        if (habitat) {
+            compose.onNodeWithText(context.getString(R.string.nm_habitat_apps)).performScrollTo().performClick()
+        }
         val experiment = context.getString(R.string.nm_pet_activity_cost,
             context.getString(R.string.nm_pet_activity_experiment), PetActivity.EXPERIMENT.energyCost)
         compose.onNodeWithText(experiment).performScrollTo().performClick()
@@ -105,6 +124,41 @@ class PetScreenInstrumentedTest {
             assertEquals(startXp + 18, PetStore.state.value.progress.xp)
             assertTrue(PetStore.state.value.daily.completed(PetMission.MINIGAME))
         }
+    }
+
+    @Test fun habitatChangesStayCosmeticAndOnlyTheBackgroundResets() {
+        assumeTrue(habitat)
+        PetStore.load(context)
+        val before = PetStore.state.value
+        showPet()
+        fun tap(label: Int) {
+            compose.onNodeWithText(context.getString(label)).performScrollTo().performClick()
+        }
+        tap(R.string.nm_habitat_hygiene)
+        tap(R.string.nm_habitat_furniture)
+        tap(R.string.nm_habitat_mint)
+        tap(R.string.nm_habitat_equipment)
+        tap(R.string.nm_habitat_amber)
+        tap(R.string.nm_habitat_decor)
+        tap(R.string.nm_habitat_lights)
+        tap(R.string.nm_habitat_environment)
+        compose.onNodeWithText(context.getString(R.string.nm_habitat_background)).performScrollTo()
+        compose.onNodeWithContentDescription(context.getString(R.string.nm_habitat_beach)).performClick().assertIsSelected()
+        compose.runOnIdle { assertEquals(HabitatRoom.BEACH, HabitatPreferences.read(context).room) }
+        tap(R.string.nm_habitat_reset)
+        compose.runOnIdle {
+            val saved = HabitatPreferences.read(context)
+            assertEquals(HabitatRoom.ATELIER, saved.room)
+            assertEquals(HabitatRug.MINT, saved.rug)
+            assertEquals(HabitatMonitor.AMBER, saved.monitor)
+            assertEquals(HabitatDecoration.LIGHTS, saved.decoration)
+            assertEquals(before.progress, PetStore.state.value.progress)
+            assertEquals(before.needs, PetStore.state.value.needs)
+            assertEquals(before.life.lastFedAt, PetStore.state.value.life.lastFedAt)
+        }
+        tap(R.string.nm_habitat_evolve)
+        compose.onNodeWithText(context.getString(R.string.nm_habitat_evolution)).assertIsDisplayed()
+        compose.runOnIdle { assertEquals(before.progress, PetStore.state.value.progress) }
     }
 
     @Test fun memorialHasNoCareControlsAndTheNextGenerationStartsFresh() {

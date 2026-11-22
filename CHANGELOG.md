@@ -4,6 +4,8 @@ All notable changes to nanoMuse. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- Reorganized the Android Test Pet screen into a Habitat with visible care actions, scene backgrounds and local room customization. Kept the Pet's progress and care rules intact.
+
 - Displayed the saved image from an Android Test image tool call in chat, even when the model does not repeat the attachment link or agent steps are hidden.
 
 - Restored missing free-chat evidence for approved accounts in Android Test without requiring a manual model pick first. Separated Agnes image evidence from chat pricing and showed the exact saved image approval that needs attention.
