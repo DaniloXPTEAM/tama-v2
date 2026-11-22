@@ -136,7 +136,6 @@ jobs:
           from pathlib import Path
           from urllib.parse import parse_qs, urlsplit
 
-          CHUNK = 256 * 1024
           MIME = 'application/vnd.android.package-archive'
 
 
@@ -164,7 +163,7 @@ jobs:
               if mode != 'command':
                   headers['Content-Range'] = f'bytes */{total}' if query else f'bytes {offset}-{offset+len(data)-1}/{total}'
               if mode != 'range':
-                  headers['X-Goog-Upload-Command'] = 'query' if query else ('upload, finalize' if final else 'upload')
+                  headers['X-Goog-Upload-Command'] = 'query' if query else ('finalize' if final and not data else ('upload, finalize' if final else 'upload'))
                   if size is not None:
                       headers['X-Goog-Upload-Total-Size'] = total
                   if not query:
@@ -176,6 +175,9 @@ jobs:
                   status = reply.status
                   hdr = {k.lower(): v for k, v in reply.getheaders()}
                   reply.read()
+              if not query:
+                  observed = hdr.get('x-goog-upload-status', '').lower()
+                  print(f'Drive response: HTTP {status}; state={observed if observed in ("active", "final") else "not supplied"}.', flush=True)
               return state(status, hdr, final)
 
 
@@ -183,7 +185,7 @@ jobs:
               if 'location' in headers or status in (401, 403, 404, 410):
                   raise UploadStopped(f'Drive upload session not available (HTTP {status}).')
               server_state = headers.get('x-goog-upload-status', '').lower()
-              if status < 400 and server_state == 'final':
+              if status in (200, 201, 204) and server_state == 'final':
                   return 'complete', None, 'command'
               if status == 308 or (status in (200, 201, 204) and server_state == 'active'):
                   accepted = headers.get('x-goog-upload-size-received', '')
@@ -209,7 +211,7 @@ jobs:
           def main():
               operation, uri, *args = sys.argv[1:]
               p = endpoint(Path(uri).read_text(encoding='ascii').strip())
-              with closing(http.client.HTTPSConnection('www.googleapis.com', timeout=30)) as conn:
+              with closing(http.client.HTTPSConnection('www.googleapis.com', timeout=180)) as conn:
                   if operation == 'check':
                       result, offset, mode = send(conn, p, None, 0, None, 'auto')
                       if result != 'active' or offset != 0:
@@ -222,28 +224,26 @@ jobs:
                   apk, size, sha = Path(args[0]), int(args[1]), args[2]
                   if not 0 < size < 104_857_600 or apk.stat().st_size != size:
                       raise UploadStopped('Unexpected APK size.')
-                  with apk.open('rb') as f:
-                      if hashlib.file_digest(f, 'sha256').hexdigest() != sha:
-                          raise UploadStopped('APK SHA-256 mismatch before upload.')
-                      f.seek(0)
-                      mode = Path(uri+'.mode').read_text('ascii')
-                      if mode not in ('range', 'command'):
-                          raise UploadStopped('Unknown resumable upload protocol.')
-                      offset = 0
-                      while offset < size:
-                          data = f.read(CHUNK)
-                          if not data:
-                              raise UploadStopped('APK ended before the expected final chunk.')
-                          stop = offset + len(data)
-                          result, received, _ = send(conn, p, data, offset, size, mode)
-                          if result == 'complete' and stop == size:
-                              print('Drive finalized the upload; awaiting independent hash and access checks.')
-                              return
-                          if result != 'active' or received != stop or stop >= size:
-                              raise UploadStopped('Unexpected offset or finalization by Drive; will not send another copy.')
-                          offset = stop
-                          if offset % (32*CHUNK) == 0:
-                              print(f'Drive acknowledged {offset}/{size} bytes.', flush=True)
+                  # One final request needs no intermediate offset acknowledgment.
+                  data = apk.read_bytes()
+                  if len(data) != size or hashlib.sha256(data).hexdigest() != sha:
+                      raise UploadStopped('APK SHA-256 mismatch before upload.')
+                  mode = Path(uri+'.mode').read_text('ascii')
+                  if mode not in ('range', 'command'):
+                      raise UploadStopped('Unknown resumable upload protocol.')
+                  result, _, _ = send(conn, p, data, 0, size, mode)
+                  if result != 'complete':
+                      # An incomplete acknowledgment is not proof of persistence. Read the
+                      # server's committed offset; only continue if it reports progress.
+                      result, got, mode = send(conn, p, None, 0, size, 'auto')
+                      if result == 'active' and 0 < got < size:
+                          print(f'Drive persisted {got}/{size} bytes; sending only the remainder.', flush=True)
+                          result, _, _ = send(conn, p, data[got:], got, size, mode)
+                      elif result == 'active' and got == size and mode == 'command':
+                          result, _, _ = send(conn, p, b'', size, size, 'command')
+                  if result == 'complete':
+                      print('Drive finalized the upload; awaiting independent hash and access checks.')
+                      return
               raise UploadStopped('Upload ended without a final Drive receipt.')
 
 
