@@ -8,6 +8,8 @@ Linha de base: `4c08e4f`, [PR #7](https://github.com/DaniloXPTEAM/tama-v2/pull/7
 - **B, imagem anexada.** Ter miniatura e `ImageData` no histórico não prova envio de pixels. A pergunta “O que você vê?” com anexo ficava em `LEAN`/`Need.VISION`, sem hint para `read_image`. Em um chat textual a imagem virava placeholder. Configurar um Grupo de visão não assegurava conta, destino, capacidade efetiva ou custo. Abrir o arquivo e falhar na descrição podia terminar em `success=true` para o chat.
 - **Não demonstrado no Poco.** Capturas e relato não são trace de SSE, JSON de request, log de WebView ou linha de Room. Não é possível atribuir a falha a um parser, confirmar que o modelo leu o retorno, determinar o custo ou inferir o SHA da instalação. A/B têm falhas distintas observáveis no código, não uma causa única comprovada no aparelho.
 
+Para a investigação posterior das chamadas escritas como texto, referências e custo no Test, consulte [TAMA_V2_DIAGNOSTICO_INCIDENCIAS.md](TAMA_V2_DIAGNOSTICO_INCIDENCIAS.md). As evidências daquela rodada não identificam o APK instalado.
+
 ## Mapa e alteração
 
 Caminhos Kotlin relativos a `android/src/android/app/src/main/java`.

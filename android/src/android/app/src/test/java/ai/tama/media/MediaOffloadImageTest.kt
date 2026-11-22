@@ -617,6 +617,49 @@ class MediaOffloadImageTest {
         assertTrue(AutoImageNotices.takeFor(sid).isEmpty())
     }
 
+    @Test fun `manual Agnes forwards the session reference only after fresh approval`() {
+        assumeTrue(BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test")
+        val sid = UUID.randomUUID().toString()
+        val original = java.util.Base64.getDecoder().decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1CYAAAAASUVORK5CYII=",
+        )
+        val file = temp.root.resolve("minis-sessions/$sid/attachments/uploads/reference.png")
+        assertTrue(file.parentFile!!.mkdirs())
+        file.writeBytes(original)
+        val agnes = endpoint.copy(instance = endpoint.instance.copy(customBaseURL = "https://apihub.agnes-ai.com/v1"),
+            model = AgnesImages.DEFAULT)
+        val base = FakeImages().apply { mode = false; manual = agnes }
+        var allowEdit = false
+        var edits = 0
+        val service = object : MediaImageServices by base {
+            override suspend fun editAgnes(
+                endpoint: ImageGen.Endpoint, references: List<ByteArray>, prompt: String, size: String,
+                beforeRequest: (() -> Unit)?,
+            ): MediaPicture {
+                assertEquals(agnes, endpoint)
+                assertArrayEquals(original, references.single())
+                checkNotNull(beforeRequest).invoke()
+                edits++
+                return MediaPicture { output -> output.write(original); true }
+            }
+        }
+        val gate = testGate { _, _, _, owner, fresh -> assertEquals(sid, owner); assertTrue(fresh); allowEdit }
+        val handler = MediaOffloadHandler(context(), service, gate)
+        fun edit(name: String) = handler.handle(request(sid, "--prompt", "Make the square blue",
+            "--from", "/var/minis/attachments/uploads/$name", "--name", "edited.png"))
+        assertEquals(126, edit("reference.png").exitCode)
+        allowEdit = true
+        assertEquals(2, edit("missing.png").exitCode)
+        assertEquals(0, edits)
+        val result = edit("reference.png")
+        assertEquals(result.output, 0, result.exitCode)
+        assertEquals(1, edits)
+        assertEquals(0, base.generateCalls)
+        assertEquals(0, base.selects)
+        assertArrayEquals(original, file.readBytes())
+        assertArrayEquals(original, file.parentFile!!.parentFile!!.resolve("edited.png").readBytes())
+    }
+
     @Test fun `a failed operation is never retried or attributed as success`() {
         val fake = FakeImages().apply { failure = IllegalStateException("provider echoed fixture-key and private bird prompt") }
         val sid = UUID.randomUUID().toString()

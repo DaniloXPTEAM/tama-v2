@@ -1,8 +1,8 @@
 """Compile the actual agent-row serializers with fake persistence on the host.
 
-The extracted block builder and JSON serializers are production code. Assistant
-UI blocks, route metadata and database writes are fakes; this is not Room, the
-agent loop, a provider response, or an Android runtime test.
+The extracted rewind helpers, block builder and JSON serializers are production
+code. UI blocks, route metadata and database writes are fakes; this does not run
+the whole agent loop, Room, or the Android UI.
 """
 
 import sys
@@ -20,6 +20,11 @@ def section(source: str, start: str, end: str) -> str:
 
 def prepare(output: Path) -> None:
     source = VM.read_text(encoding="utf-8")
+    rewind = section(
+        source,
+        "    private fun nmInstallFallbackNotice(\n",
+        "    // nanoMuse: preserve the sequential dispatch and its guards",
+    )
     blocks = section(
         source, "    private fun buildTurnParts(\n", "    /**\n     * Persist a single agent turn:"
     )
@@ -49,7 +54,9 @@ internal data class AssistantBlock(
     val id: String, val kind: String, val content: String = "", val toolName: String = "",
     val toolTitle: String? = null, val browserURL: String? = null, val imageFilePath: String? = null,
     val thoughtSignature: String? = null,
-)
+) {
+    val isText: Boolean get() = kind == "text"
+}
 internal class FakeRepository {
     val rows = mutableListOf<MessageEntity>()
     suspend fun appendMessage(sessionId: String, role: String, parts: String): MessageEntity =
@@ -59,13 +66,22 @@ internal class SerializationFixture {
     val chatRepository = FakeRepository()
     val realSessionId = "session"
     val sessionId = "session"
-    fun assistant(blocks: List<AssistantBlock>, inputs: Map<String, String> = emptyMap(), route: String? = null): String =
-        buildAssistantPartsJson(buildTurnParts(blocks, 0, inputs), blocks.associateBy { it.id }, route)
+    fun assistant(
+        blocks: List<AssistantBlock>, inputs: Map<String, String> = emptyMap(), route: String? = null,
+        start: Int = 0, completed: Boolean = false,
+    ): String = buildAssistantPartsJson(buildTurnParts(blocks, start, inputs), blocks.associateBy { it.id }, route, completed)
+    fun fallback(blocks: MutableList<AssistantBlock>, start: Int, notice: AssistantBlock, parallelTest: Boolean) =
+        nmInstallFallbackNotice(blocks, start, notice, parallelTest)
+    fun rewindText(blocks: MutableList<AssistantBlock>, start: Int, text: StringBuilder, pending: StringBuilder) =
+        nmRewindToolTranscript(blocks, start, text, pending)
+    fun dropUnfinishedCalls(blocks: MutableList<AssistantBlock>, start: Int, calls: List<Triple<String, String, JSONObject>>) =
+        nmDropUnfinishedTranscriptCalls(blocks, start, calls)
     suspend fun results(parts: List<AgentContentPart>): MessageEntity? {
         val id = persistToolResultMessage(parts) ?: return null
         return chatRepository.rows.first { it.id == id }
     }
 """
+        + rewind
         + blocks
         + assistant
         + result

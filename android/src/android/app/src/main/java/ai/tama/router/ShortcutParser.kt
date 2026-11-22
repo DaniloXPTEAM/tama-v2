@@ -67,9 +67,10 @@ object ShortcutParser {
 /** Separate from parsing: a model may only call the image tool on a person's explicit turn. */
 object ImageRequestIntent {
     private val reference = Regex(
-        "\\b(?:como referencia|(?:imagem|foto|figura) (?:anexa(?:da)?|anterior|de referencia)|" +
-            "(?:a partir d[ao]|com base n[ao]) (?:foto|imagem|figura)|" +
-            "as (?:a |the )?reference|(?:based on|using) (?:this|that|the|my) (?:image|photo|picture)|" +
+        "\\b(?:como referencia|(?:imagem|iamgem|foto|figura) (?:anexa(?:da)?|anterior|de referencia|acima)|" +
+            "(?:a partir (?:d[ao]|desta|dessa|daquela)|com base (?:n[ao]|nesta|nessa|naquela)|" +
+            "usando (?:esta|essa|aquela)) (?:foto|imagem|iamgem|figura)|" +
+            "as (?:a |the )?reference|(?:based on|using|from) (?:this|that|the|my) (?:image|photo|picture)|" +
             "(?:attached|previous|reference) (?:image|photo|picture))\\b",
     )
 

@@ -25,8 +25,9 @@ OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 # The following fixture extracts real row serializers but replaces persistence and UI blocks.
 python3 "$ROOT/tests/host_android/chat_setup/prepare_serialization.py" "$OUT/serialization"
+python3 "$HERE/prepare_response.py" "$OUT/response"
 kotlinc -nowarn -cp "$CP" -include-runtime -d "$OUT/model-use-host.jar" \
-    "$HERE"/stubs/*.kt "$HERE/ModelUseHandlerHostTest.kt" "$HERE/StreamReceiptHostTest.kt" \
+    "$HERE"/stubs/*.kt "$HERE/ModelUseHandlerHostTest.kt" "$HERE/StreamReceiptHostTest.kt" "$OUT/response/"*.kt \
     "$ROOT/tests/host_android/chat_setup/stubs/Room.kt" \
     "$ROOT/tests/host_android/chat_setup/stubs/ChatSessionEntity.kt" \
     "$OUT/serialization/SerializationFixture.kt" "$OUT/serialization/RouteHistory.kt" \
@@ -66,8 +67,13 @@ kotlinc -nowarn -cp "$CP" -include-runtime -d "$OUT/model-use-host.jar" \
     "$MAIN/ai/tama/router/ModelRouter.kt" \
     "$MAIN/ai/tama/router/CapabilityEvidence.kt" \
     "$MAIN/ai/tama/router/Profile.kt" \
-    "$MAIN/ai/tama/router/ShortcutParser.kt" \
-    "$MAIN/ai/tama/router/TurnRouter.kt" \
+    "$MAIN"/ai/tama/router/{GroupFallback,ImageTurnGuard,ShortcutParser,TurnRouter,TurnRequestPlanner}.kt \
+    "$MAIN"/ai/tama/chat/{AttachmentVision,CompactFullPrompt,PromptProfiles,PromptSize}.kt \
+    "$MAIN"/ai/tama/media/{ImageRawToolFilter,ImageToolStream}.kt \
+    "$MAIN"/io/github/nanomuse/chat/{PromptCacheLayout,PromptDiet}.kt \
+    "$MAIN"/com/openminis/app/browser/{BrowserAction,BrowserActionResult}.kt \
+    "$MAIN"/ai/tama/tools/BrowserFollowThrough.kt \
+    "$MAIN"/com/openminis/app/tools/ToolExecutionResult.kt \
     "$MAIN/com/openminis/app/sandbox/offload/OffloadArgs.kt" \
     "$MAIN/com/openminis/app/sandbox/offload/OffloadOutput.kt" \
     "$MAIN/com/openminis/app/sandbox/offload/ModelUseOffloadHandler.kt" \
@@ -119,6 +125,7 @@ kotlinc -nowarn -cp "$CP" -include-runtime -d "$OUT/model-use-host.jar" \
     "$TEST/ai/tama/net/DirectModelUseTransportTest.kt" \
     "$TEST_TAMA/ai/tama/net/GeminiDocumentedChatWireTest.kt" \
     "$TEST_TAMA/ai/tama/net/FreeChatCompletionsWireTest.kt" \
+    "$TEST_TAMA/ai/tama/net/AgentToolContinuationWireTest.kt" \
     "$TEST_TAMA/ai/tama/net/KeyProbeWireTest.kt" \
     "$TEST/ai/tama/pricing/NvidiaChatPricingTest.kt" \
     "$TEST/ai/tama/pricing/DocumentedFreeChatTest.kt" \

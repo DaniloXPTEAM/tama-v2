@@ -86,6 +86,59 @@ class SerializationFixtureHostTest {
         assertNull(turn.terminal("", "stop")) // A local web excerpt cannot be a final response to both calls.
     }
 
+    @Test fun leadingFallbackNoticeDoesNotShiftThePersistedTurnOrCopyAbandonedCalls() = runBlocking {
+        val serializer = SerializationFixture()
+        val previous = AssistantBlock("prior", "tool_use", toolName = "read_image", imageFilePath = "/fixture/real.png")
+        val previousJson = serializer.assistant(listOf(previous))
+        val previousResult = checkNotNull(serializer.results(listOf(AgentContentPart.ToolResult("prior", "read_image", "Blue square"))))
+        val blocks = mutableListOf(previous, AssistantBlock("partial", "tool_use", toolName = "generate_image"))
+        val first = serializer.fallback(blocks, 1, AssistantBlock("fallback_1", "info"), parallelTest = true)
+        assertEquals(2, first)
+        blocks += AssistantBlock("also-partial", "tool_use", toolName = "generate_image")
+        val next = serializer.fallback(blocks, first, AssistantBlock("fallback_2", "info"), parallelTest = true)
+        assertEquals(listOf("fallback_2", "prior"), blocks.map { it.id })
+
+        val call = AssistantBlock("new", "tool_use", toolName = "generate_image", imageFilePath = "/fixture/new.png")
+        // Monolithic providers insert their own text before the first tool; rewind it, not the receipt.
+        blocks += call
+        blocks.add(next, AssistantBlock("preamble", "text", "Ready. ![](minis://attachments/fake.png)"))
+        val text = StringBuilder("Ready.")
+        val pending = StringBuilder("queued text")
+        serializer.rewindText(blocks, next, text, pending)
+        assertEquals("", text.toString())
+        assertEquals("", pending.toString())
+        serializer.dropUnfinishedCalls(blocks, next, listOf(Triple("new", "generate_image", JSONObject())))
+        assertEquals(listOf("fallback_2", "prior", "new"), blocks.map { it.id })
+        val json = JSONArray(serializer.assistant(blocks, start = next))
+        assertEquals(1, json.length())
+        val saved = json.getJSONObject(0).getJSONObject("value")
+        assertEquals("new", saved.getString("toolUseId"))
+        assertEquals("/fixture/new.png", saved.getString("imageFilePath"))
+        assertEquals(previousJson, serializer.assistant(listOf(blocks[1])))
+        assertSame(previousResult, serializer.chatRepository.rows.single())
+    }
+
+    @Test fun transcriptRewindNeverRemovesBlocksThatShareATurnNumberAcrossLifetimes() {
+        val serializer = SerializationFixture()
+        val saved = AssistantBlock("text_0_1", "text", "Previous turn's real result")
+        val blocks = mutableListOf(saved, AssistantBlock("text_0_2", "text", "Transcript prefix"),
+            AssistantBlock("streaming", "tool_use", toolName = "generate_image"))
+        serializer.rewindText(blocks, 1, StringBuilder("Transcript prefix"), StringBuilder())
+        serializer.dropUnfinishedCalls(blocks, 1, emptyList())
+        assertEquals(listOf(saved), blocks)
+        assertEquals("[]", serializer.assistant(blocks, start = 1))
+    }
+
+    @Test fun normalFallbackNoticeKeepsItsHistoricalBlockBehavior() {
+        val serializer = SerializationFixture()
+        val prior = AssistantBlock("prior", "text", "Already here")
+        val partial = AssistantBlock("partial", "text", "In progress")
+        val blocks = mutableListOf(prior, partial)
+        val notice = AssistantBlock("fallback", "info")
+        assertEquals(1, serializer.fallback(blocks, 1, notice, parallelTest = false))
+        assertEquals(listOf(notice, prior, partial), blocks)
+    }
+
     @Test fun escapedIdentifiersStillMatchAcrossTheActualSerializers() = runBlocking {
         val serializer = SerializationFixture()
         val id = "id\"\\\n雪"

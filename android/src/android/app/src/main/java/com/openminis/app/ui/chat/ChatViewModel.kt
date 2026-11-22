@@ -8903,6 +8903,34 @@ class ChatViewModel(
         }
     }
 
+    // nanoMuse: a leading fallback notice shifts the block slice used for persistence.
+    // Only the Test discards uncommitted blocks and moves that slice to the new boundary.
+    private fun nmInstallFallbackNotice(
+        blocks: MutableList<AssistantBlock>, start: Int, notice: AssistantBlock, parallelTest: Boolean,
+    ): Int {
+        if (parallelTest) blocks.subList(start, blocks.size).clear()
+        blocks.removeAll { it.kind == "info" }
+        blocks.add(0, notice)
+        return if (parallelTest) blocks.size else start
+    }
+
+    // nanoMuse: rewind only the active attempt, including text inserted ahead of a tool.
+    private fun nmRewindToolTranscript(
+        blocks: MutableList<AssistantBlock>, start: Int, text: StringBuilder, pending: StringBuilder,
+    ) {
+        text.setLength(0)
+        pending.setLength(0)
+        blocks.subList(start, blocks.size).removeAll { it.isText }
+    }
+
+    // nanoMuse: a streamed opening event alone is not a callable result.
+    private fun nmDropUnfinishedTranscriptCalls(
+        blocks: MutableList<AssistantBlock>, start: Int, calls: List<Triple<String, String, JSONObject>>,
+    ) {
+        val complete = calls.map { (id, name) -> id to name }.toSet()
+        blocks.subList(start, blocks.size).removeAll { it.kind == "tool_use" && (it.id to it.toolName) !in complete }
+    }
+
     // nanoMuse: preserve the sequential dispatch and its guards in a separate
     // method so the agent loop remains below the JVM bytecode size limit.
     private suspend fun nmDispatchToolCalls(
@@ -10361,7 +10389,7 @@ class ChatViewModel(
             // Mark where this turn's blocks start in allToolBlocks so we can persist
             // only the NEW parts from this turn (not the full accumulated history).
             // Matches iOS's per-turn RawMessage persistence.
-            val turnStartBlockIndex = allToolBlocks.size
+            var turnStartBlockIndex = allToolBlocks.size // nanoMuse: a Test fallback may insert a leading notice.
             // T307: per-delta StringBuilder for the running turn text + the
             // currently-open trailing text block. `turnText` snapshots are
             // taken (via .toString()) at flush boundaries only, never per
@@ -10802,13 +10830,13 @@ class ChatViewModel(
                         // Discard this attempt's text, not previous receipts or real structured events.
                         val visibleStream = if (tamaV2Test) ai.tama.media.ImageToolStream.filter(sourceStream) {
                             nmTextToolTranscript = true
-                            turnTextSb.setLength(0)
+                            if (nmDispatchedFreeChat) nmReceivedFreeChatChunk = true // nanoMuse: filtered content still came from the wire.
+                            nmRewindToolTranscript(allToolBlocks, turnStartBlockIndex, turnTextSb, pendingChunkSb)
                             currentTextBlockSb = null
                             turnTextBlockIdx = -1
-                            pendingChunkSb.setLength(0)
-                            allToolBlocks.removeAll { it.isText && it.id.startsWith("text_${turn}_") }
                             withContext(Dispatchers.Main) {
                                 if (nmLoopSession == activeSessionId) {
+                                    clearStreamFlushState(assistantId) // nanoMuse: never publish a queued snapshot of the discarded text.
                                     updateAssistantMessage(assistantId, accumulatedText, true, allToolBlocks)
                                 }
                             }
@@ -11176,7 +11204,13 @@ class ChatViewModel(
                         }
                     }
                         }  // end collect
-                        if (tamaV2Test && (turnFinishReason == null ||
+                        if (nmTextToolTranscript) { // nanoMuse: keep complete native calls, not partial pills from the same response.
+                            nmDropUnfinishedTranscriptCalls(allToolBlocks, turnStartBlockIndex, toolCalls)
+                        }
+                        // nanoMuse: a closed, purely textual imitation is a local refusal even
+                        // without a finish marker. It must not cause a resend as an empty drop.
+                        val transcriptOnly = nmTextToolTranscript && toolCalls.isEmpty()
+                        if (tamaV2Test && !transcriptOnly && (turnFinishReason == null ||
                                 (toolCalls.isNotEmpty() && !ai.tama.router.GroupFallback.mayExecuteTools(turnFinishReason)))) {
                             // nanoMuse: do not execute a tool assembled from a dropped, truncated
                             // or refused response. A partial image call also consumes this turn's
@@ -11188,8 +11222,9 @@ class ChatViewModel(
                             if (turnFinishReason == null) throw LLMError.TransientError(message)
                             else throw LLMError.ProviderError(message)
                         }
+                        val nmModelTextPresent = !nmTextToolTranscript && turnTextSb.isNotBlank() // nanoMuse
                         val nmCleanCompletion = ai.tama.router.GroupFallback.completed(
-                            turnFinishReason, turnTextSb.isNotBlank(), toolCalls.isNotEmpty(),
+                            turnFinishReason, nmModelTextPresent, toolCalls.isNotEmpty(),
                         )
                         if (nmTicket != null && (if (tamaV2Test) nmCleanCompletion else turnFinishReason != null)) {
                             val config = providerRepository.config.value
@@ -11211,7 +11246,7 @@ class ChatViewModel(
                         // nanoMuse: a clean tool request is intermediate. Persist only a final,
                         // nonempty answer, and compare against the original DB binding atomically.
                         if (nmFallbackCommit != null && ai.tama.router.GroupFallback.confirmsRoute(
-                                turnFinishReason, turnTextSb.isNotBlank(), toolCalls.isNotEmpty(),
+                                turnFinishReason, nmModelTextPresent, toolCalls.isNotEmpty(),
                             )) withContext(NonCancellable + Dispatchers.Main) {
                             fun routeStillValid(): Boolean {
                                 val live = providerRepository.config.value
@@ -11792,14 +11827,15 @@ class ChatViewModel(
                             val infoText = if (nmFallbackCommit != null) context.getString(
                                 R.string.nm_group_switch_attempt, fallbackReasons.last(), currentProvider.model.displayName,
                             ) else fallbackReasons.joinToString("\n") + "\n🔄 Switched to ${currentProvider.model.displayName}"
-                            allToolBlocks.removeAll { it.kind == "info" }
-                            allToolBlocks.add(0, AssistantBlock(
-                                id = "fallback_info_$turn",
-                                kind = "info",
-                                content = infoText,
-                                toolTitle = if (nmFallbackCommit != null) context.getString(R.string.nm_group_switch_title) else "Switched model",
-                                toolStatus = ToolBlockStatus.SUCCESS,
-                            ))
+                            turnStartBlockIndex = nmInstallFallbackNotice( // nanoMuse: keep the Test write boundary after the fallback notice.
+                                allToolBlocks, turnStartBlockIndex, AssistantBlock(
+                                    id = "fallback_info_$turn",
+                                    kind = "info",
+                                    content = infoText,
+                                    toolTitle = if (nmFallbackCommit != null) context.getString(R.string.nm_group_switch_title) else "Switched model",
+                                    toolStatus = ToolBlockStatus.SUCCESS,
+                                ), parallelTest = tamaV2Test,
+                            )
                             // [T-android-fallback-text-rewind] Same as the retry-
                             // rollback path above: preserve this turn's streamed text
                             // (`turnTextSb`) on screen while we switch providers.
@@ -11808,7 +11844,19 @@ class ChatViewModel(
                             // provider streams into a fresh `turnTextSb` (reset just
                             // below) and re-publishes `accumulatedText + newTurnText`.
                             withContext(Dispatchers.Main) {
-                                updateAssistantMessage(assistantId, accumulatedText + turnTextSb.toString(), true, allToolBlocks)
+                                // nanoMuse: the Test never carries unconfirmed text to the next route.
+                                if (tamaV2Test) clearStreamFlushState(assistantId)
+                                val visibleText = if (tamaV2Test) accumulatedText else accumulatedText + turnTextSb.toString()
+                                updateAssistantMessage(assistantId, visibleText, true, allToolBlocks)
+                            }
+                            if (tamaV2Test) { // nanoMuse: in-flight ids and quoted chunks belong to the failed stream.
+                                dedupeStartCounts.clear()
+                                dedupeCompleteCounts.clear()
+                                inFlightRenamedId.clear()
+                                toolInputChunkRings.clear()
+                                pendingChunkSb.setLength(0)
+                                lastUiUpdateMs = 0L
+                                lastFlushedLen = 0
                             }
                             // Reset turn state for retry with new provider
                             turnTextSb.setLength(0)
@@ -11899,7 +11947,7 @@ class ChatViewModel(
             accumulatedText += turnText
 
             val completedOwnKeyReply = nmOwnKeyTurn && ai.tama.router.GroupFallback.completed(
-                turnFinishReason, modelText.isNotBlank(), toolCalls.any { it.second.isNotBlank() },
+                turnFinishReason, !nmTextToolTranscript && modelText.isNotBlank(), toolCalls.any { it.second.isNotBlank() }, // nanoMuse
             )
             // Build assistant contentParts for history
             val assistantParts = mutableListOf<AgentContentPart>()
@@ -11960,6 +12008,12 @@ class ChatViewModel(
                 val turnParts = buildTurnParts(allToolBlocks, turnStartBlockIndex, toolInputMap)
                 val blockMeta = allToolBlocks.filter { it.kind == "tool_use" }.associateBy { it.id }
                 val terminalAssistantId = persistAssistantTurn(turnParts, lastUsage, turnReasoningContent, blockMeta, nmLastSentRoute, completedOwnKeyReply) // nanoMuse: identify the saved final row.
+                if (localToolTranscript) { // nanoMuse: not a model answer, empty-model retry, or resumable drop.
+                    handledLocally = true
+                    onTerminalFailure()
+                    loopExitedNormally = true
+                    break
+                }
                 // [T-error-persist-android] Empty-response hint: the model ended a
                 // turn (finish=stop/end_turn) with no visible text anywhere in the
                 // reply and no tool blocks — the user just sees a blank bubble.
@@ -12075,9 +12129,9 @@ class ChatViewModel(
                     onTerminalFailure()
                 }
                 // Auto-title after first exchange
-                if (turn == 0 && !localToolTranscript) generateSessionTitleIfNeeded()
-                // nanoMuse: a local receipt or notice is not a completed model synthesis.
-                if (browserReport != null || localToolTranscript) {
+                if (turn == 0) generateSessionTitleIfNeeded()
+                // nanoMuse: a local receipt is not a completed model synthesis.
+                if (browserReport != null) {
                     handledLocally = true
                     onTerminalFailure()
                 } else {

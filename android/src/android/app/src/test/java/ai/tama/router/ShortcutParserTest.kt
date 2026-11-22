@@ -76,7 +76,9 @@ class ShortcutParserTest {
     }
     @Test fun `a previous or newly attached reference is not a request for prompt-only generation`() {
         for (text in listOf("Crie uma imagem usando a foto anterior como referência.",
-            "Create an image based on this picture.", "Crie uma figura a partir da foto anterior.")) {
+            "Create an image based on this picture.", "Crie uma figura a partir da foto anterior.",
+            "Crie uma imagem a partir dessa foto.", "Crie uma imagem usando esta iamgem.",
+            "Create a picture from my photo.", "Crie uma imagem com base naquela foto.")) {
             assertNull(ShortcutParser.parse(text, parallelTest = true))
             assertTrue(TurnRouter.route(text, parallelTest = true).referenceImage)
             assertNotNull(ShortcutParser.parse(text)) // normal package is unchanged

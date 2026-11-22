@@ -20,7 +20,8 @@ fun main(args: Array<String>) {
         StreamReceiptHostTest::class.java,
         *(if (args.firstOrNull() == "normal") emptyArray<Class<*>>()
           else arrayOf(ai.tama.net.GeminiDocumentedChatWireTest::class.java,
-              ai.tama.net.FreeChatCompletionsWireTest::class.java, ai.tama.net.KeyProbeWireTest::class.java)),
+              ai.tama.net.FreeChatCompletionsWireTest::class.java,
+              ai.tama.net.AgentToolContinuationWireTest::class.java, ai.tama.net.KeyProbeWireTest::class.java)),
     )
     result.failures.forEach { System.err.println(it.trace) }
     println("identity=${com.openminis.app.BuildConfig.APPLICATION_ID} run=${result.runCount} ignored=${result.ignoreCount} assumptions=${result.assumptionFailureCount} failures=${result.failureCount}")

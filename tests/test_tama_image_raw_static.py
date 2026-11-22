@@ -20,16 +20,23 @@ class ImageRawWiring(unittest.TestCase):
     def test_raw_transcript_notice_is_local_and_does_not_erase_structured_events(self):
         vm = (ROOT / 'com/openminis/app/ui/chat/ChatViewModel.kt').read_text()
         filter_callback = vm.split('ImageToolStream.filter(sourceStream) {', 1)[1].split('else sourceStream', 1)[0]
-        self.assertIn('turnTextSb.setLength(0)', filter_callback)
-        self.assertIn('it.id.startsWith("text_${turn}_")', filter_callback)
+        self.assertIn('nmRewindToolTranscript(allToolBlocks, turnStartBlockIndex, turnTextSb, pendingChunkSb)', filter_callback)
+        self.assertIn('clearStreamFlushState(assistantId)', filter_callback)
         self.assertNotIn('toolCalls.clear()', filter_callback)
+        self.assertIn('turnStartBlockIndex = nmInstallFallbackNotice(', vm)
         self.assertIn('nmTextToolTranscript && toolCalls.isEmpty()', vm)
+        self.assertIn('tamaV2Test && !transcriptOnly && (turnFinishReason == null', vm)
+        self.assertIn('val nmModelTextPresent = !nmTextToolTranscript && turnTextSb.isNotBlank()', vm)
         witness = vm.split('val completedOwnKeyReply =', 1)[1].split('val assistantParts', 1)[0]
-        self.assertIn('modelText.isNotBlank()', witness)
-        terminal = vm.split('if (turn == 0 && !localToolTranscript)', 1)[1].split('loopExitedNormally = true', 1)[0]
-        self.assertIn('if (browserReport != null || localToolTranscript)', terminal)
+        self.assertIn('!nmTextToolTranscript && modelText.isNotBlank()', witness)
+        saved = vm.split('val terminalAssistantId = persistAssistantTurn', 1)[1]
+        terminal, remaining = saved.split('// [T-error-persist-android] Empty-response hint', 1)
+        self.assertIn('if (localToolTranscript)', terminal)
         self.assertIn('handledLocally = true', terminal)
         self.assertIn('onTerminalFailure()', terminal)
+        self.assertIn('break', terminal)
+        self.assertNotIn('onTerminalAssistantSaved(', terminal)
+        self.assertIn('onTerminalAssistantSaved(terminalAssistantId', remaining)
         for path in ROOT.parent.glob('res/values*/nm_strings.xml'):
             line = next((line for line in path.read_text().splitlines() if 'name="nm_image_raw_tool_text"' in line), '')
             self.assertNotIn('/imagem', line, str(path))

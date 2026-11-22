@@ -1,4 +1,6 @@
+import ai.tama.chat.AttachmentVision
 import ai.tama.pricing.ModelCostGuard
+import ai.tama.router.TurnRouter
 import com.openminis.app.BuildConfig
 import com.openminis.app.data.db.MessageEntity
 import com.openminis.app.data.model.AgentContentPart
@@ -10,6 +12,8 @@ import com.openminis.app.provider.anthropic.AnthropicProvider
 import com.openminis.app.provider.gemini.GeminiProvider
 import com.openminis.app.provider.openai.OpenAIProvider
 import io.github.nanomuse.hub.HeadlessTurn
+import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -22,6 +26,7 @@ import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import testfixtures.serialization.AssistantBlock
+import testfixtures.serialization.ResponseFixture
 import testfixtures.serialization.SerializationFixture
 
 /**
@@ -94,6 +99,81 @@ class StreamReceiptHostTest {
         val serializer = SerializationFixture()
         val answer = serializer.assistant(listOf(AssistantBlock("text", "text", text(chunks))))
         return receipt(listOf(row("user", "user", "[]"), row("answer", "assistant", answer)), finish(chunks))
+    }
+
+    @Test fun fallbackTranscriptDoesNotConfirmABindingOrRewriteThePreviousReceipt() = runBlocking {
+        val serializer = SerializationFixture()
+        val previous = AssistantBlock("receipt", "tool_use", toolName = "read_image", imageFilePath = "/fixture/saved.png")
+        val previousJson = serializer.assistant(listOf(previous))
+        val stored = checkNotNull(serializer.results(listOf(AgentContentPart.ToolResult("receipt", "read_image", "Blue square"))))
+        val blocks = mutableListOf(previous, AssistantBlock("abandoned", "text", "Old incomplete attempt"))
+        val start = serializer.fallback(blocks, 1, AssistantBlock("fallback", "info"), parallel)
+        val chunks = stream(Wire.CHAT,
+            """{"choices":[{"delta":{"content":"Fake success. <function"}}]}""",
+            """{"choices":[{"delta":{"content":"calls>fake</functioncalls>"},"finish_reason":"stop"}]}""",
+        )
+        val response = ResponseFixture().collectAttempt(chunks.asFlow(), blocks, start, parallel, "Previous result")
+        assertEquals(1, server.requestCount)
+        assertTrue(response.nativeIds.isEmpty())
+        assertEquals(parallel, response.transcriptOnly)
+        if (parallel) {
+            assertTrue(response.rewindPublished)
+            assertEquals("", response.visibleText)
+            assertFalse(response.healthWitness)
+            assertFalse(response.bindingWitness)
+            assertEquals(listOf("fallback", "receipt"), blocks.map { it.id })
+            val localNotice = "fixture notice, not a model answer"
+            blocks += AssistantBlock("tool_transcript_0", "text", localNotice)
+            val json = serializer.assistant(blocks, start = start, completed = response.healthWitness)
+            val parts = JSONArray(json)
+            assertEquals(1, parts.length())
+            assertEquals(localNotice, text(json))
+            assertFalse(json.contains("Fake success"))
+            assertFalse(parts.getJSONObject(0).has("_tamaReplyCompleted"))
+            assertEquals(previousJson, serializer.assistant(listOf(blocks[1])))
+            assertSame(stored, serializer.chatRepository.rows.single())
+        } else {
+            assertFalse(response.rewindPublished)
+            assertTrue(response.visibleText.contains("<functioncalls>fake"))
+            assertTrue(response.healthWitness)
+        }
+    }
+
+    @Test fun resumeUsesTheOriginalAttachedRequestAndDoesNotMistakeAnOpeningEventForAReceipt() = runBlocking {
+        val path = "/var/minis/attachments/uploads/fixture.png"
+        val pixels = byteArrayOf(1, 2, 3)
+        val user = LLMMessage(LLMMessage.Role.USER, "Crie uma imagem a partir dessa foto.",
+            imageParts = listOf(LLMMessage.ImagePart(pixels, "image/png", linuxPath = path)), dbMessageId = "person")
+        val savedCall = LLMMessage(LLMMessage.Role.ASSISTANT, "", contentParts = listOf(
+            AgentContentPart.ToolUse("prior", "read_image", JSONObject().put("path", path)),
+        ))
+        val savedReceipt = LLMMessage(LLMMessage.Role.USER, "", contentParts = listOf(
+            AgentContentPart.ToolResult("prior", "read_image", "Blue square"),
+        ))
+        val reminder = LLMMessage(LLMMessage.Role.USER, "<system-reminder>Continue.</system-reminder>")
+        val history = listOf(user, savedCall, savedReceipt, reminder)
+        val fixture = ResponseFixture(history)
+        val request = checkNotNull(fixture.resumeRequest())
+        assertSame(user, request)
+        assertEquals(parallel, TurnRouter.route(request.content, hasImageAttachment = true, parallelTest = parallel).referenceImage)
+        assertTrue(AttachmentVision.forTextModel(history).first().imageParts.isEmpty())
+        assertArrayEquals(pixels, user.imageParts.single().data)
+        if (parallel) {
+            val blocks = mutableListOf<AssistantBlock>() // a resumed loop starts a new bubble
+            val response = fixture.collectAttempt(flowOf(
+                LLMStreamChunk.Text("Ready. "),
+                LLMStreamChunk.ToolUseStart("unfinished", "generate_image"),
+                LLMStreamChunk.Text("<tool_call"), // the stream closes without a terminal event
+            ), blocks, 0, true, "")
+            assertTrue(response.transcriptOnly)
+            assertTrue(response.rewindPublished)
+            assertFalse(response.healthWitness)
+            assertFalse(response.bindingWitness)
+            assertTrue(response.nativeIds.isEmpty())
+            assertTrue(blocks.isEmpty())
+            assertEquals("prior", (savedReceipt.contentParts.single() as AgentContentPart.ToolResult).id)
+            assertEquals(0, server.requestCount)
+        }
     }
 
     @Test fun cleanTerminalEventsFeedTheStrictReceipt() = runBlocking {
