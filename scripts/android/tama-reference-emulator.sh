@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# Disposable CI guest only. Local APKs and raw instrumentation output never leave the runner.
+set -euo pipefail
+umask 077
+[[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REPOSITORY:-} == DaniloXPTEAM/tama-v2 ]]
+[[ ${GITHUB_REF:-} == refs/heads/arena/a4704b56-tama-v2 ]]
+serial=emulator-5554
+export ANDROID_SERIAL="$serial"
+mapfile -t devices < <(adb devices | awk 'NR > 1 && NF {print $1, $2}')
+[[ ${#devices[@]} == 1 && ${devices[0]} == "$serial device" ]]
+adb_guest() { adb -s "$serial" "$@"; }
+property() { adb_guest shell getprop "$1" | tr -d '\r'; }
+[[ $(property ro.kernel.qemu) == 1 && $(property ro.build.version.sdk) == 35 ]]
+[[ $(property ro.product.cpu.abi) == x86_64 ]]
+[[ $(property ro.build.type) == userdebug || $(property ro.build.type) == eng ]]
+
+# Fail before installing either APK if the guest cannot be made loopback-only.
+adb_guest root
+adb_guest wait-for-device
+[[ $(adb_guest shell id -u | tr -d '\r') == 0 ]]
+adb_guest shell 'svc wifi disable; svc data disable'
+adb_guest shell 'iptables -w -I OUTPUT 1 ! -o lo -j DROP && ip6tables -w -I OUTPUT 1 ! -o lo -j DROP'
+check_fence() {
+    adb_guest shell 'iptables -w -C OUTPUT ! -o lo -j DROP && ip6tables -w -C OUTPUT ! -o lo -j DROP'
+}
+check_fence
+[[ -z $(adb_guest reverse --list) ]]
+packages=$(adb_guest shell pm list packages | tr -d '\r')
+! grep -Eq '^package:ai\.tama\.assistant(\.|$)' <<< "$packages" || exit 1
+adb_guest shell wm dismiss-keyguard
+
+out="$RUNNER_TEMP/tama-reference-evidence"
+mkdir -- "$out"
+raw=$(mktemp -d "$RUNNER_TEMP/tama-raw.XXXXXX")
+trap 'rm -rf -- "$raw"' EXIT
+printf 'source=%s\ntest_harness=%s\nandroid_api=35\nabi=x86_64\nfresh_packages=true\negress=ipv4_and_ipv6_loopback_only\n' \
+    "$APP_SOURCE" "$GITHUB_SHA" > "$out/device.log"
+
+apk_dir=android/src/android/app/build/outputs/apk
+apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+aapt="$ANDROID_HOME/build-tools/35.0.0/aapt"
+install_pair() {
+    local variant="$1" app_id="$2" apk test_apk file expected seal installed apk_path
+    mapfile -t main < <(find "$apk_dir/$variant" -maxdepth 1 -name '*.apk' -type f)
+    mapfile -t tests < <(find "$apk_dir/androidTest/$variant" -maxdepth 1 -name '*.apk' -type f)
+    [[ ${#main[@]} == 1 && ${#tests[@]} == 1 ]]
+    apk=${main[0]}; test_apk=${tests[0]}
+    for file in "$apk" "$test_apk"; do
+        expected="$app_id"
+        if [[ "$file" == "$test_apk" ]]; then expected+=.test; fi
+        [[ $("$aapt" dump badging "$file" | sed -n "s/^package: name='\([^']*\)'.*/\1/p") == "$expected" ]]
+        "$apksigner" verify "$file"
+        seal=$(sha256sum "$file" | awk '{print $1}')
+        adb_guest install "$file" > "$raw/install.log" 2>&1
+        grep -qx 'Success' "$raw/install.log"
+        apk_path=$(adb_guest shell pm path "$expected" | tr -d '\r' | sed -n 's/^package:\(.*\/base\.apk\)$/\1/p')
+        [[ "$apk_path" == /data/app/*/base.apk && "$apk_path" != *$'\n'* ]]
+        installed=$(adb_guest shell sha256sum "$apk_path" | awk '{print $1}')
+        [[ "$seal" == "$installed" ]]
+        printf 'installed=%s sha256=%s\n' "$expected" "$seal" >> "$out/device.log"
+    done
+}
+install_pair tamaTest ai.tama.assistant.tamav2test
+install_pair debug ai.tama.assistant
+
+fail=0
+run_test() {
+    local target="$1" clazz="$2" label="$3" run_status=0
+    check_fence
+    timeout 275 adb -s "$serial" shell am instrument -w -r -e tama_isolated true -e class "$clazz" \
+        "$target.test/androidx.test.runner.AndroidJUnitRunner" > "$raw/$label.log" 2>&1 || run_status=$?
+    python3 - "$raw/$label.log" "$label" "$run_status" "$out/$label.log" <<'PY' || fail=1
+import re
+import sys
+from pathlib import Path
+
+source, label, status, output = sys.argv[1:]
+text = Path(source).read_text(encoding="utf-8", errors="replace")
+passed = status == "0" and re.search(r"^OK \(1 test\)\s*$", text, re.M) and not re.search(
+    r"^INSTRUMENTATION_FAILED|^INSTRUMENTATION_RESULT: shortMsg=|^INSTRUMENTATION_STATUS_CODE: -[1-4]\b", text, re.M)
+if passed:
+    lines = [f"{label} PASS (AndroidJUnitRunner, 1 test)"]
+else:
+    lines = [f"{label} FAIL (AndroidJUnitRunner, command exit {status})"]
+    # Do not publish device logs, exception messages, arbitrary status values or payloads.
+    exceptions = re.findall(r"^(?:INSTRUMENTATION_STATUS: stack=|Caused by: )([\w.$]{1,120})(?::|$)", text, re.M)
+    frames = re.findall(r"^\s*at (io\.github\.nanomuse\.isolated\.[\w.$]{1,140}\([\w]+\.kt:\d{1,5}\))$", text, re.M)
+    lines += [f"exception={e}" for e in dict.fromkeys(exceptions[:6])]
+    lines += [f"frame={frame}" for frame in dict.fromkeys(frames[:12])]
+Path(output).write_text("\n".join(lines) + "\n", encoding="ascii")
+print(lines[0])
+if not passed:
+    print(f"::error title={label}::Android instrumentation did not pass; see sanitized evidence")
+raise SystemExit(0 if passed else 1)
+PY
+    check_fence
+}
+base=io.github.nanomuse.isolated
+run_test ai.tama.assistant.tamav2test "$base.ReferenceEditJourneyInstrumentedTest" reference
+run_test ai.tama.assistant.tamav2test "$base.ReferenceEditScreenInstrumentedTest" screen
+run_test ai.tama.assistant.tamav2test "$base.ReferenceRegressionInstrumentedTest#literalToolTextIsNotACommand" literal-tool
+run_test ai.tama.assistant.tamav2test "$base.ReferenceRegressionInstrumentedTest#standaloneGenerationSavesOneRenderedPng" simple-generation
+run_test ai.tama.assistant.tamav2test "$base.DiagnosticDialogInstrumentedTest" diagnostic-dialog
+run_test ai.tama.assistant "$base.ReferenceRegressionInstrumentedTest#normalChatSendsAndRendersOnLoopback" normal-chat
+
+copy_evidence() {
+    local package="$1" name="$2" temp="$raw/$2"
+    if ! adb_guest exec-out run-as "$package" cat "cache/tama-reference-evidence/$name" > "$temp" 2>/dev/null; then
+        return 0
+    fi
+    python3 - "$temp" "$out/$name" <<'PY' || fail=1
+import re
+import struct
+import sys
+from pathlib import Path
+
+path, output = map(Path, sys.argv[1:])
+if not 0 < path.stat().st_size <= 4_000_000:
+    raise SystemExit(1)
+data = path.read_bytes()
+if output.suffix == ".png":
+    if not data.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"):
+        raise SystemExit(1)
+    if not all(1 <= n <= 4096 for n in struct.unpack(">II", data[16:24])):
+        raise SystemExit(1)
+elif output.suffix == ".log":
+    if len(data) > 2048 or not all(re.fullmatch(rb"[A-Z0-9_]{2,40} (?:START|PASS|FAIL)", line) for line in data.splitlines()):
+        raise SystemExit(1)
+else:
+    raise SystemExit(1)
+output.write_bytes(data)
+PY
+}
+for name in screen-steps.log reference-auto.png reference-approval.png reference-result.png reference-reopened.png \
+    generation-result.png; do
+    copy_evidence ai.tama.assistant.tamav2test "$name"
+done
+copy_evidence ai.tama.assistant normal-chat.png
+check_fence
+echo 'egress_fence_after_tests=pass' >> "$out/device.log"
+exit "$fail"

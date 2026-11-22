@@ -42,6 +42,7 @@ internal class LocalOpenAiFixture : AutoCloseable {
         promptRequestNanos.clear()
     }
     @Volatile var failModelList = false
+    @Volatile var textChunks: List<String> = listOf(REPLY)
     @Volatile private var running = true
     private val acceptThread = thread(name = "tama-fixture-accept", isDaemon = true) {
         while (running) {
@@ -131,13 +132,16 @@ internal class LocalOpenAiFixture : AutoCloseable {
                                     """{"error":{"message":"Rate limit reached"}}""")
                             }
                             else -> {
-                                val delta = JSONObject().put("id", "fixture-reply").put("object", "chat.completion.chunk")
-                                    .put("choices", JSONArray().put(JSONObject().put("index", 0)
-                                        .put("delta", JSONObject().put("role", "assistant").put("content", REPLY))))
+                                val deltas = textChunks.joinToString("") { text ->
+                                    val delta = JSONObject().put("id", "fixture-reply").put("object", "chat.completion.chunk")
+                                        .put("choices", JSONArray().put(JSONObject().put("index", 0)
+                                            .put("delta", JSONObject().put("role", "assistant").put("content", text))))
+                                    "data: $delta\n\n"
+                                }
                                 val finish = JSONObject().put("id", "fixture-reply").put("object", "chat.completion.chunk")
                                     .put("choices", JSONArray().put(JSONObject().put("index", 0)
                                         .put("delta", JSONObject()).put("finish_reason", "stop")))
-                                Triple("200 OK", "text/event-stream", "data: $delta\n\ndata: $finish\n\ndata: [DONE]\n\n")
+                                Triple("200 OK", "text/event-stream", "${deltas}data: $finish\n\ndata: [DONE]\n\n")
                             }
                         }
                     }

@@ -1,0 +1,274 @@
+package io.github.nanomuse.isolated
+
+import ai.tama.diagnostics.DiagnosticReport
+import ai.tama.media.AgnesImages
+import ai.tama.media.AndroidMediaImageServices
+import ai.tama.media.MediaImageServices
+import ai.tama.media.MediaPicture
+import ai.tama.media.ReferenceImageEditor
+import ai.tama.pricing.ModelCostGuard
+import ai.tama.providers.ProviderEndpoints
+import ai.tama.router.AutoModelStore
+import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.openminis.app.BuildConfig
+import com.openminis.app.MinisApp
+import com.openminis.app.R
+import com.openminis.app.data.model.LLMModel
+import com.openminis.app.data.model.ModelEntry
+import com.openminis.app.data.model.ProviderCredential
+import com.openminis.app.data.model.ProviderInstance
+import com.openminis.app.data.model.ProviderType
+import com.openminis.app.data.storage.MediaStore
+import com.openminis.app.offload.OffloadPermissionManager
+import com.openminis.app.ui.chat.ChatScreen
+import com.openminis.app.ui.chat.ChatViewModel
+import com.openminis.app.ui.chat.ChatViewModelStore
+import com.openminis.app.ui.chat.InputAttachment
+import com.openminis.app.ui.chat.addAttachment
+import com.openminis.app.ui.chat.resolveMdMediaFile
+import com.openminis.app.ui.theme.MinisTheme
+import io.github.nanomuse.avatar.ImageGen
+import java.io.File
+import java.io.OutputStream
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.BeforeClass
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Mount the production ChatScreen and composer, using its own session VM, Room, dialog and Coil. */
+@RunWith(AndroidJUnit4::class)
+class ReferenceEditScreenInstrumentedTest {
+    companion object {
+        @BeforeClass @JvmStatic fun isolate() {
+            requireIsolatedEmulator()
+            assertEquals("ai.tama.assistant.tamav2test", BuildConfig.APPLICATION_ID)
+        }
+    }
+
+    @get:Rule val compose = createComposeRule()
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
+
+    @Test fun automaticEditsOnlyTheShirtAndPreservesTheOriginalInTheChat() {
+        val evidence = ReferenceEmulatorEvidence(context)
+        val app = context.applicationContext as MinisApp
+        compose.waitUntil(45_000) { app.subsystemsReady() && app.providerRepositoryOrNull?.configLoaded?.value == true }
+        val providers = checkNotNull(app.providerRepositoryOrNull)
+        val chats = checkNotNull(app.chatRepositoryOrNull)
+        assertTrue("Only test-owned accounts are allowed", providers.config.value.instances.isEmpty())
+        assertFalse(ModelCostGuard.permits())
+        assertFalse(AutoModelStore.allowUnverifiedAutomaticCost(context))
+        val previousMode = AutoModelStore.enabled(context)
+        val permission = OffloadPermissionManager
+        val previousLevel = permission.getLevel("image_generation")
+        val original = ReferenceEmulatorEvidence.portrait(ReferenceEmulatorEvidence.redShirt)
+        val edited = ReferenceEmulatorEvidence.portrait(ReferenceEmulatorEvidence.blueShirt)
+        val photo = File.createTempFile("synthetic-portrait-", ".png", context.cacheDir).apply { writeBytes(original) }
+        val caption = "Mantenha a mesma pessoa e o cenário, só mude a roupa dela."
+        val stopCaption = "Troque a roupa por um casaco verde."
+        val queueCaption = "Troque a roupa por um colete azul."
+        val heldBeforeSend = AtomicBoolean(false)
+        val submissions = AtomicInteger(0)
+        val editor = ProviderInstance(UUID.randomUUID().toString(), "Agnes fixture", ProviderType.openAI,
+            ProviderCredential.apiKey, customBaseURL = ProviderEndpoints.AGNES_BASE)
+        var shown by mutableStateOf(true)
+        var sessionId: String? = null
+        try {
+            LocalOpenAiFixture().use { server ->
+                val text = ProviderInstance(UUID.randomUUID().toString(), "Text fixture", ProviderType.openAI,
+                    ProviderCredential.apiKey, customBaseURL = server.baseUrl + "/v1")
+                try {
+                    assertTrue(providers.addApiKeyInstanceChecked(text, "fixture-text-key"))
+                    assertTrue(providers.addApiKeyInstanceChecked(editor, "fixture-editor-key"))
+                    val laguna = ModelEntry(text.id, LLMModel("poolside/laguna-xs-2.1", "Laguna XS 2.1", "fixture",
+                        inputModalities = listOf("text"), outputModalities = listOf("text")))
+                    providers.addEntry(laguna)
+                    val compatible = providers.entriesFor(editor.id).single { it.model.id == AgnesImages.DEFAULT }
+                    AutoModelStore.setImageApproved(context, AutoModelStore.identity(compatible, editor), true)
+                    AutoModelStore.setEnabled(context, true)
+                    permission.setLevel("image_generation", OffloadPermissionManager.PermissionLevel.ASK_ONCE)
+                    val sid = runBlocking {
+                        chats.createSession(laguna.model.id, title = "Synthetic reference", memoryEnabled = false).also {
+                            chats.updateSessionBinding(it.id, """{"type":"entry","entryId":"${laguna.id}"}""", laguna.model.id)
+                        }.id
+                    }
+                    sessionId = sid
+                    val services = object : MediaImageServices by AndroidMediaImageServices(context) {
+                        override suspend fun generate(endpoint: ImageGen.Endpoint, prompt: String, size: String,
+                            allowFormatRetry: Boolean, beforeRequest: (() -> Unit)?): MediaPicture = error("Not an edit")
+                        override suspend fun editAgnes(endpoint: ImageGen.Endpoint, references: List<ByteArray>, prompt: String,
+                            size: String, beforeRequest: (() -> Unit)?): MediaPicture {
+                            assertEquals(editor.id, endpoint.instanceId)
+                            assertEquals(AgnesImages.DEFAULT, endpoint.model)
+                            assertArrayEquals(original, references.single())
+                            if (prompt == stopCaption) {
+                                heldBeforeSend.set(true)
+                                awaitCancellation()
+                            }
+                            assertEquals(caption, prompt)
+                            checkNotNull(beforeRequest).invoke()
+                            submissions.incrementAndGet()
+                            return object : MediaPicture {
+                                override fun writeTo(output: OutputStream): Boolean { output.write(edited); return true }
+                            }
+                        }
+                    }
+                    fun model() = ViewModelProvider(ChatViewModelStore.ownerFor(sid),
+                        ChatViewModel.factory(sid, chats, providers, context.applicationContext, null, null))[ChatViewModel::class.java]
+                    val vm = compose.runOnUiThread {
+                        model().apply { nmReferenceEditorFixture = ReferenceImageEditor(context, images = services) }
+                    }
+                    compose.setContent {
+                        MinisTheme {
+                            if (shown) ChatScreen(sid, chats, providers, onBack = { shown = false })
+                        }
+                    }
+                    fun send(prompt: String) {
+                        // Supply only the synthetic picker result. Text and Send use the real composer.
+                        compose.runOnIdle { vm.addAttachment(InputAttachment(fileName = "synthetic.png", uri = Uri.fromFile(photo),
+                            mimeType = "image/png", kind = InputAttachment.Kind.IMAGE)) }
+                        compose.onNode(hasSetTextAction()).performTextInput(prompt)
+                        compose.onNodeWithContentDescription("Send").assertIsDisplayed().performClick()
+                    }
+                    fun waitPermission() = run {
+                        compose.waitUntil(20_000) { permission.pendingRequest.value?.sessionId == sid }
+                        checkNotNull(permission.pendingRequest.value)
+                    }
+                    fun allowOnce() = compose.onNodeWithText(context.getString(R.string.offload_perm_allow_once)).performClick()
+                    fun captureEdited(name: String) {
+                        // Exact shirt colour in the production chat window verifies pixels, not only Markdown.
+                        compose.waitUntil(20_000) {
+                            val image = compose.onRoot().captureToImage().asAndroidBitmap()
+                            try { ReferenceEmulatorEvidence.visibleColor(image, ReferenceEmulatorEvidence.blueShirt) }
+                            finally { image.recycle() }
+                        }
+                        evidence.screen(compose, name)
+                    }
+                    evidence.step("OPEN_AUTO") {
+                        val label = context.getString(R.string.nm_router_request_profile_chip,
+                            context.getString(R.string.nm_router_profile_auto))
+                        compose.onNodeWithText(label).assertIsDisplayed()
+                        assertNull(vm.nmProfileOverride.value)
+                        assertTrue(AutoModelStore.enabled(context))
+                        evidence.screen(compose, "reference-auto")
+                    }
+                    val first = evidence.step("ROUTE_AND_APPROVAL") {
+                        send(caption)
+                        val request = waitPermission()
+                        assertTrue(request.oneTimeOnly)
+                        assertTrue(request.toolTitle.contains(context.getString(R.string.nm_reference_edit_title)))
+                        assertTrue(request.toolTitle.contains(AgnesImages.DEFAULT))
+                        assertTrue(request.toolTitle.contains(editor.label))
+                        assertEquals(0, submissions.get())
+                        assertEquals(0, server.posts.size)
+                        compose.onNodeWithText(request.toolTitle).assertIsDisplayed()
+                        evidence.capture("reference-approval", checkNotNull(instrumentation.uiAutomation.takeScreenshot()))
+                        request
+                    }
+                    evidence.step("ONE_EDIT_RENDERED") {
+                        allowOnce()
+                        compose.waitUntil(20_000) { !vm.isStreaming.value && vm.nmImageDiagnostic.value?.dispatch == DiagnosticReport.ImageDispatch.IMAGE_SAVED }
+                        val attempt = checkNotNull(vm.nmImageDiagnostic.value)
+                        assertEquals(DiagnosticReport.ImageLane.REFERENCE_EDIT, attempt.lane)
+                        assertEquals(DiagnosticReport.ImageRoute.AUTOMATIC_AGNES_EDIT, attempt.route)
+                        assertEquals(DiagnosticReport.LastProfile.NOT_USED, attempt.effectiveProfile)
+                        assertEquals(DiagnosticReport.ImageApproval.GRANTED_ONCE, attempt.approval)
+                        assertEquals(1, submissions.get())
+                        assertEquals(0, server.posts.size)
+                        captureEdited("reference-result")
+                    }
+                    evidence.step("FIFO_STOP_AND_DENIAL") {
+                        send(stopCaption)
+                        val stopped = waitPermission()
+                        assertTrue(stopped.oneTimeOnly)
+                        assertNotEquals(first.requestId, stopped.requestId)
+                        allowOnce()
+                        compose.waitUntil(15_000) { heldBeforeSend.get() && permission.pendingRequest.value == null }
+                        send(queueCaption)
+                        assertEquals(listOf(queueCaption), vm.promptQueue.value.map { it.text })
+                        compose.onNodeWithContentDescription("Stop").assertIsDisplayed().performClick()
+                        val next = waitPermission()
+                        assertTrue(next.oneTimeOnly)
+                        assertNotEquals(stopped.requestId, next.requestId)
+                        assertEquals(queueCaption, vm.messages.value.last { it.isLocalReferenceEdit }.content)
+                        assertTrue(vm.promptQueue.value.isEmpty())
+                        compose.onNodeWithText(context.getString(R.string.offload_perm_deny_session)).performClick()
+                        compose.waitUntil(20_000) { !vm.isStreaming.value && permission.pendingRequest.value == null }
+                        assertEquals(1, submissions.get())
+                        assertEquals(0, server.posts.size)
+                    }
+                    evidence.step("REOPEN_ORIGINAL_AND_RESULT") {
+                        compose.runOnIdle { shown = false }
+                        val reopened = compose.runOnIdle {
+                            ChatViewModelStore.release(sid)
+                            model().also { shown = true }
+                        }
+                        compose.waitUntil(20_000) { reopened.messages.value.count { it.isLocalReferenceEdit } == 3 }
+                        val rows = reopened.messages.value
+                        val originals = rows.filter { it.isLocalReferenceEdit }
+                        assertEquals(listOf(caption, stopCaption, queueCaption), originals.map { it.content })
+                        originals.forEach { assertArrayEquals(original, File(checkNotNull(it.imageUris.single().path)).readBytes()) }
+                        assertArrayEquals(original, photo.readBytes())
+                        val saved = rows.single { it.role == "assistant" && it.content.startsWith("![](") }
+                        val url = saved.content.substringAfter("![](").substringBefore(')')
+                        assertArrayEquals(edited, checkNotNull(resolveMdMediaFile(context, url, sid)).readBytes())
+                        compose.runOnIdle {
+                            assertFalse(reopened.canResume.value)
+                            reopened.resume()
+                            reopened.retryLast()
+                            assertNull(reopened.editMessage(originals.last().id))
+                            reopened.retryFromMessage(originals.last().id)
+                            assertFalse(reopened.isStreaming.value)
+                        }
+                        val index = rows.asReversed().indexOf(saved)
+                        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToIndex(index)
+                        captureEdited("reference-reopened")
+                        assertEquals(1, submissions.get())
+                        assertEquals(0, server.posts.size)
+                        assertTrue(AutoModelStore.enabled(context))
+                        assertFalse(ModelCostGuard.permits())
+                        assertFalse(AutoModelStore.allowUnverifiedAutomaticCost(context))
+                    }
+                } finally { providers.removeInstance(text.id) }
+            }
+        } finally {
+            compose.runOnUiThread { shown = false }
+            sessionId?.let { sid ->
+                compose.runOnIdle { ChatViewModelStore.release(sid) }
+                permission.clearSessionGrants(sid)
+                runBlocking { chats.deleteSession(sid) }
+                MediaStore(context).deleteSessionMedia(sid)
+                File(context.filesDir, "minis-sessions/$sid").deleteRecursively()
+            }
+            photo.delete()
+            providers.removeInstance(editor.id)
+            permission.setLevel("image_generation", previousLevel)
+            AutoModelStore.setEnabled(context, previousMode)
+        }
+    }
+}

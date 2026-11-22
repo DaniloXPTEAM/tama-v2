@@ -1,0 +1,128 @@
+name: TAMA reference edit on a disposable emulator
+
+on:
+  push:
+    branches: ["arena/a4704b56-tama-v2"]
+    paths:
+      - .github/workflows/tama-reference-emulator.yml
+      - scripts/android/tama-reference-emulator.sh
+      - android/src/android/app/src/androidTest/**
+
+permissions:
+  contents: read
+
+jobs:
+  isolated-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env:
+      APP_SOURCE: 5cc278b8cc2a7f718d92c09f60170081161bfa49
+      NDK_VERSION: 27.2.12479018
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the validated app source is unchanged
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$APP_SOURCE" "$GITHUB_SHA"
+          git diff --exit-code "$APP_SOURCE" "$GITHUB_SHA" -- . \
+            ':!.github/workflows/tama-reference-emulator.yml' \
+            ':!scripts/android/tama-reference-emulator.sh' \
+            ':!android/src/android/app/src/androidTest'
+          echo "Source: $APP_SOURCE. Test harness: $GITHUB_SHA."
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache-jdk: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26'
+          cache: false
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platforms;android-36 build-tools;35.0.0 cmake;3.22.1 ndk;${{ env.NDK_VERSION }}
+      - name: Build existing native dependencies
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          bash scripts/android/build-natives.sh
+      - name: Assemble emulator-only APKs in the runner
+        working-directory: android/src/android
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          gradle_args=(--max-workers=1 --console=plain --no-daemon
+            '-Dorg.gradle.jvmargs=-Xmx4608m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8'
+            -Pkotlin.compiler.execution.strategy=in-process -Pkotlin.incremental=false -Pnm.abi=x86_64)
+          umask 077
+          log="$RUNNER_TEMP/tama-emulator-build.log"
+          build() {
+            if ./gradlew "${gradle_args[@]}" "$@" > "$log" 2>&1; then
+              rm -f "$log"
+            else
+              status=$?
+              python3 ../../../scripts/android/summarize-build-failure.py "$log" "$status" || true
+              rm -f "$log"
+              exit "$status"
+            fi
+          }
+          build -PtamaTestInstrumentation=true :app:assembleTamaTest :app:assembleTamaTestAndroidTest
+          build :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Enable hardware acceleration on this disposable runner
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+      - name: Run on a fresh Android 15 emulator without external network
+        uses: ReactiveCircus/android-emulator-runner@1dcd0090116d15e7c562f8db72807de5e036a4ed # v2.34.0
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          avd-name: tama-reference-disposable
+          ram-size: 4096M
+          heap-size: 512M
+          disk-size: 6G
+          disable-spellchecker: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
+          script: bash scripts/android/tama-reference-emulator.sh
+      - name: Summarize and preview synthetic evidence
+        id: evidence
+        if: always()
+        run: |
+          evidence="$RUNNER_TEMP/tama-reference-evidence"
+          if [ ! -d "$evidence" ]; then
+            echo 'Emulator instrumentation did not produce evidence.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "available=true" >> "$GITHUB_OUTPUT"
+          {
+            echo '## Disposable emulator · synthetic fixtures'
+            echo '```text'
+            for log in "$evidence/"*.log; do
+              [ ! -f "$log" ] || cat "$log"
+            done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          for log in "$evidence/"*.log; do
+            [ -f "$log" ] || continue
+            value=$(<"$log")
+            printf '::notice title=tama-emulator-%s::%s\n' "$(basename "$log" .log)" "${value//$'\n'/%0A}"
+          done
+          for image in "$evidence/"*.png; do
+            [ ! -f "$image" ] || python3 scripts/android/publish-test-previews.py "$image"
+          done
+      - name: Retain only screenshots and sanitized logs (no APKs)
+        if: always() && steps.evidence.outputs.available == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tama-reference-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/tama-reference-evidence/*.png
+            ${{ runner.temp }}/tama-reference-evidence/*.log
+          retention-days: 3
+          if-no-files-found: error
