@@ -5,6 +5,7 @@ import com.openminis.app.browser.BrowserActionResult
 import com.openminis.app.tools.ToolExecutionResult
 import org.json.JSONObject
 import java.net.URI
+import java.util.Locale
 
 /** Receipts describe what the browser returned, not what the next model read or understood. */
 internal object BrowserFollowThrough {
@@ -28,15 +29,22 @@ internal object BrowserFollowThrough {
         else -> result.text
     }
 
-    // Fragments do not identify a different document. WebView may add a slash to a bare host.
+    // Fragments do not identify a different document. Compare the URL WebView actually normalizes.
     private fun document(url: String): String {
         val withoutFragment = url.substringBefore('#')
-        val uri = runCatching { URI(withoutFragment) }.getOrNull()
-        return if (uri?.rawAuthority != null && uri.rawPath.isNullOrEmpty())
-            withoutFragment.substringBefore('?') + "/" + withoutFragment.substringAfter('?', "").let {
-                if ('?' in withoutFragment) "?$it" else ""
-            }
-        else withoutFragment
+        val uri = runCatching { URI(withoutFragment) }.getOrNull() ?: return withoutFragment
+        val scheme = uri.scheme?.lowercase(Locale.ROOT)
+        if (scheme != "http" && scheme != "https") return withoutFragment
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return withoutFragment
+        val implicitPort = if (scheme == "https") 443 else 80
+        return buildString {
+            append(scheme).append("://")
+            uri.rawUserInfo?.let { append(it).append('@') }
+            append(host)
+            if (uri.port >= 0 && uri.port != implicitPort) append(':').append(uri.port)
+            append(uri.rawPath.orEmpty().ifEmpty { "/" })
+            uri.rawQuery?.let { append('?').append(it) }
+        }
     }
 
     fun sameDocument(first: String?, second: String?): Boolean =
@@ -70,7 +78,6 @@ internal object BrowserFollowThrough {
         private var destination: ToolExecutionResult? = null
         private var last: Report? = null
         private var hasOtherWork = false
-        val sawReceipt get() = last != null
 
         fun otherWork() { hasOtherWork = true }
 

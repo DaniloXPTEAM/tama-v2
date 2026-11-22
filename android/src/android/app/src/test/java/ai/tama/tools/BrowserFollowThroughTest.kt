@@ -78,6 +78,8 @@ class BrowserFollowThroughTest {
     }
 
     @Test fun lateFinishForAnotherDocumentDoesNotCompleteNewNavigation() {
+        assertTrue(BrowserFollowThrough.sameDocument("HTTPS://EXAMPLE.test:443#title", "https://example.test/"))
+        assertFalse(BrowserFollowThrough.sameDocument("https://example.test?doc=old", "https://example.test/?doc=new"))
         val waiting = BrowserFollowThrough.Navigation(page)
         val previous = "$page/previous"
         assertFalse(waiting.started(previous, previous))

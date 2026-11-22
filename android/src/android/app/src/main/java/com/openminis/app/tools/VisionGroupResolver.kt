@@ -64,7 +64,7 @@ object VisionGroupResolver {
     }
 
     private fun nmEligible(repo: ProviderRepository, instance: ProviderInstance, entry: ModelEntry): Boolean {
-        // A fresh auxiliary client must not trigger an implicit OAuth refresh or borrow a Cloud session.
+        // A fresh auxiliary client must not trigger an implicit OAuth refresh.
         if (instance.credentialType != ProviderCredential.apiKey || entry.isHidden ||
             !instance.isEnabled || !instance.providerType.isUsable ||
             !entry.model.hasImageInput || !entry.model.isTextOutput || !repo.tamaAllowsChatModel(instance, entry.model.id) ||

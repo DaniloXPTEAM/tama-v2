@@ -8919,7 +8919,7 @@ class ChatViewModel(
         // nanoMuse: a late tool request cannot target the chat that replaced its owner.
         suspend fun requireOwned() {
             if (!tamaV2Test) return
-            coroutineContext.ensureActive()
+            kotlin.coroutines.coroutineContext.ensureActive()
             if (owningSession != activeSessionId) throw CancellationException("Chat changed during tool dispatch")
         }
         // Execute all tool calls
@@ -12226,7 +12226,7 @@ class ChatViewModel(
                     nmInspectionCalled = false
                     nmVisionReceiptSeen = false
                     nmSavedImage = false
-                    didInjectEmptyToolReminder = false
+                    if (tamaV2Test) didInjectEmptyToolReminder = false
                     nmImageGuard.newTurn(handled.explicitImageRequest)
                     nmWarnedWithoutTools = false
                     nmAutoTurn?.reset()
@@ -12280,7 +12280,7 @@ class ChatViewModel(
             // nanoMuse: save a local refusal on its own row. Do not attach the
             // failure to the last (possibly unrelated) saved assistant message.
             onTerminalFailure()
-            coroutineContext.ensureActive()
+            kotlin.coroutines.coroutineContext.ensureActive()
             if (nmLoopSession != realSessionId.ifEmpty { sessionId }) return false
             val text = blocked.explanation
             val parts = listOf(AgentContentPart.Text(text))
@@ -12798,9 +12798,10 @@ class ChatViewModel(
         return try {
             val result = browserTabPool.execute(input)
             if (parallel) { // nanoMuse: do not send artifacts or open UI for a replaced chat.
-                coroutineContext.ensureActive()
+                kotlin.coroutines.coroutineContext.ensureActive()
                 if (owningSession != activeSessionId) throw CancellationException("Chat changed while using the browser")
             }
+            val artifactSession = if (parallel) owningSession else activeSessionId
             val toolTitle = try {
                 JSONObject(argsJson).optString("tool_title", "browser_use")
             } catch (_: Exception) { "browser_use" }
@@ -12828,7 +12829,7 @@ class ChatViewModel(
                     // long edge across attachments / browser / read_image.
                     inferenceBytes = resizeJpegToMaxEdge(raw, 2000) ?: raw
                     val filename = "screenshot_${System.currentTimeMillis() / 1000}.jpg"
-                    val persistPath = persistBrowserArtifact(filename, raw)
+                    val persistPath = persistBrowserArtifact(filename, raw, artifactSession)
                     if (persistPath != null) {
                         persistentImagePath = persistPath
                         linuxImagePath = "/var/minis/browser/$filename"
@@ -12843,7 +12844,7 @@ class ChatViewModel(
             val fetchData = result.fetchedFileData
             val fetchName = result.fetchedFileName
             if (fetchData != null && fetchName != null) {
-                persistBrowserArtifact(fetchName, fetchData)
+                persistBrowserArtifact(fetchName, fetchData, artifactSession)
                 linuxPathToMinisURL("/var/minis/browser/$fetchName")?.let {
                     output = "$output\nminis_url: $it"
                 }
@@ -12875,8 +12876,8 @@ class ChatViewModel(
      * read it back via file_read / file_write / minis:// URLs.
      * Returns the host absolute path on success, null otherwise.
      */
-    private fun persistBrowserArtifact(filename: String, data: ByteArray): String? {
-        val sid = activeSessionId.takeIf { it.isNotEmpty() } ?: return null
+    private fun persistBrowserArtifact(filename: String, data: ByteArray, owner: String): String? {
+        val sid = owner.takeIf { it.isNotEmpty() } ?: return null
         return try {
             val dir = java.io.File(context.filesDir, "minis-sessions/$sid/browser").apply { mkdirs() }
             val file = java.io.File(dir, filename)
