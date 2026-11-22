@@ -12,9 +12,17 @@ import com.openminis.app.provider.anthropic.AnthropicProvider
 import com.openminis.app.provider.gemini.GeminiProvider
 import com.openminis.app.provider.openai.OpenAIProvider
 import io.github.nanomuse.hub.HeadlessTurn
+import java.io.IOException
+import java.util.Base64
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.mockwebserver.MockResponse
@@ -127,11 +135,18 @@ class StreamReceiptHostTest {
             val json = serializer.assistant(blocks, start = start, completed = response.healthWitness)
             val parts = JSONArray(json)
             assertEquals(1, parts.length())
-            assertEquals(localNotice, text(json))
+            assertEquals(localNotice, extract(json))
             assertFalse(json.contains("Fake success"))
             assertFalse(parts.getJSONObject(0).has("_tamaReplyCompleted"))
             assertEquals(previousJson, serializer.assistant(listOf(blocks[1])))
             assertSame(stored, serializer.chatRepository.rows.single())
+            val restored = serializer.reopen(listOf(row("first", "assistant", previousJson), stored,
+                row("last", "assistant", json))).single()
+            assertEquals(localNotice, restored.content)
+            val restoredTool = restored.toolBlocks.single { it.kind == "tool_use" }
+            assertEquals("receipt", restoredTool.id)
+            assertEquals("Blue square", restoredTool.content)
+            assertEquals("/fixture/saved.png", restoredTool.imageFilePath)
         } else {
             assertFalse(response.rewindPublished)
             assertTrue(response.visibleText.contains("<functioncalls>fake"))
@@ -174,6 +189,76 @@ class StreamReceiptHostTest {
             assertEquals("prior", (savedReceipt.contentParts.single() as AgentContentPart.ToolResult).id)
             assertEquals(0, server.requestCount)
         }
+    }
+
+    @Test fun previousAttachmentReachesVisualChatButNotTheTextProjection() = runBlocking {
+        val pixels = Base64.getDecoder().decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1CYAAAAASUVORK5CYII=",
+        )
+        val path = "/var/minis/attachments/uploads/fixture.png"
+        val photo = AgentContentPart.ImageData(pixels, "image/png", linuxPath = path)
+        val history = listOf(
+            LLMMessage(LLMMessage.Role.USER, "Here is a photo", contentParts = listOf(AgentContentPart.Text("Here is a photo"), photo)),
+            LLMMessage(LLMMessage.Role.ASSISTANT, "Received the attachment."),
+            LLMMessage(LLMMessage.Role.USER, "Describe the previous photo."),
+        )
+        for (vision in listOf(true, false)) {
+            val body = listOf(textEvent(Wire.CHAT), completeEvent(Wire.CHAT)).joinToString("") { "data: $it\n\n" }
+            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(body))
+            val model = LLMModel.gpt4oMini.copy(inputModalities = if (vision) listOf("text", "image") else listOf("text"))
+            val client = OpenAIProvider("fixture", model, server.url("/v1").toString().trimEnd('/'))
+            val outgoing = if (vision) history else AttachmentVision.forTextModel(history)
+            val chunks = withTimeout(5000) { client.streamMessage(outgoing, null, 32).toList() }
+            assertEquals("stop", finish(chunks))
+            val req = checkNotNull(server.takeRequest(1, TimeUnit.SECONDS))
+            assertEquals("POST", req.method)
+            assertEquals("/v1/chat/completions", req.path)
+            val wire = JSONObject(req.body.readUtf8()).getJSONArray("messages")
+            val original = wire.getJSONObject(0)
+            if (vision) {
+                val attachment = original.getJSONArray("content").getJSONObject(1)
+                assertEquals("image_url", attachment.getString("type"))
+                val url = attachment.getJSONObject("image_url").getString("url")
+                assertTrue(url.startsWith("data:image/png;base64,"))
+                assertArrayEquals(pixels, Base64.getDecoder().decode(url.substringAfter(',')))
+            } else {
+                assertTrue(original.getString("content").contains(path))
+                assertFalse(wire.toString().contains("image_url"))
+            }
+            assertSame(photo, history.first().contentParts.last())
+        }
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun transcriptDoesNotSwallowAnUpstreamExceptionOrCancellation() = runBlocking {
+        val previous = AssistantBlock("prior", "tool_use", toolName = "read_image", imageFilePath = "/fixture/saved.png")
+        val blocks = mutableListOf(previous)
+        val fixture = ResponseFixture()
+        val upstreamError = IOException("fixture connection interrupted")
+        val caught = runCatching {
+            fixture.collectAttempt(flow {
+                emit(LLMStreamChunk.Text("Fake success. <functioncalls>fake</functioncalls>"))
+                throw upstreamError
+            }, blocks, 1, parallel, "Previous result")
+        }.exceptionOrNull()
+        assertSame(upstreamError, caught)
+        if (parallel) assertEquals(listOf(previous), blocks)
+        blocks.subList(1, blocks.size).clear()
+        val waiting = CompletableDeferred<Unit>()
+        val job = launch {
+            fixture.collectAttempt(flow {
+                emit(LLMStreamChunk.Text("Fake success. <functioncalls>fake</functioncalls>"))
+                waiting.complete(Unit)
+                awaitCancellation()
+            }, blocks, 1, parallel, "Previous result")
+            fail("A cancelled stream cannot return a completion witness")
+        }
+        withTimeout(5000) { waiting.await() }
+        job.cancelAndJoin()
+        assertTrue(job.isCancelled)
+        assertEquals(previous, blocks.first())
+        if (parallel) assertEquals(listOf(previous), blocks)
+        assertEquals(0, server.requestCount) // injected failure/cancellation, not a lost production request
     }
 
     @Test fun cleanTerminalEventsFeedTheStrictReceipt() = runBlocking {

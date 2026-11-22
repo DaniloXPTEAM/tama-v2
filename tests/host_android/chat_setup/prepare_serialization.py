@@ -1,8 +1,8 @@
 """Compile the actual agent-row serializers with fake persistence on the host.
 
-The extracted rewind helpers, block builder and JSON serializers are production
-code. UI blocks, route metadata and database writes are fakes; this does not run
-the whole agent loop, Room, or the Android UI.
+The rewind helpers, block builder, JSON serializers and saved-row decoder are
+copied from production. UI models, route metadata, URIs and database writes are
+fakes; this does not run the whole agent loop, Room, or the Android UI.
 """
 
 import sys
@@ -43,29 +43,56 @@ def prepare(output: Path) -> None:
         "    private fun escapeJson(text: String): String {",
         "    /**\n     * Convert a flat list of MessageEntity",
     )
+    reopen = section(
+        source, "    private val systemReminderRegex =\n", "    private fun MessageEntity.toLLMMessage():"
+    )
+    cancelled = section(
+        source, "        const val CANCELLED_MARKER =", "        /**\n         * Number of recent user-text turns"
+    )
+    statuses = section(
+        VM.with_name("ChatModels.kt").read_text(encoding="utf-8"),
+        "enum class ToolBlockStatus", "/** Slash command descriptor",
+    )
     output.mkdir(parents=True, exist_ok=True)
     (output / "SerializationFixture.kt").write_text(
         """package testfixtures.serialization
 import com.openminis.app.data.db.MessageEntity
 import com.openminis.app.data.model.AgentContentPart
 import org.json.JSONObject
+import java.io.File
 
+""" + statuses + """
 internal data class AssistantBlock(
     val id: String, val kind: String, val content: String = "", val toolName: String = "",
     val toolTitle: String? = null, val browserURL: String? = null, val imageFilePath: String? = null,
-    val thoughtSignature: String? = null,
+    val thoughtSignature: String? = null, val toolArgs: String = "", val toolStatus: ToolBlockStatus? = null,
 ) {
     val isText: Boolean get() = kind == "text"
 }
+internal data class Uri(val value: String) {
+    companion object { fun fromFile(file: File) = Uri(file.toURI().toString()) }
+}
+internal data class ChatMessage(
+    val id: String, val role: String, val content: String, val imageUris: List<Uri>,
+    val attachmentNames: List<String>, val attachmentUris: List<Uri>,
+    val toolBlocks: List<AssistantBlock>, val sourceDbIds: List<String>, val error: String?,
+)
 internal class FakeRepository {
     val rows = mutableListOf<MessageEntity>()
     suspend fun appendMessage(sessionId: String, role: String, parts: String): MessageEntity =
         MessageEntity("result-" + rows.size, sessionId, role, parts, 0, sortOrder = rows.size).also(rows::add)
 }
-internal class SerializationFixture {
+internal class SerializationFixture(private val mediaBaseDir: File? = null) {
+    private data class MediaStore(val mediaBaseDir: File)
+    private val mediaStore get() = MediaStore(checkNotNull(mediaBaseDir))
+    private object Log { fun w(tag: String, message: String) = Unit }
+    private companion object {
+        const val TAG = "SavedRowsFixture"
+""" + cancelled + """    }
     val chatRepository = FakeRepository()
     val realSessionId = "session"
     val sessionId = "session"
+    fun reopen(rows: List<MessageEntity>): List<ChatMessage> = rows.toChatMessages()
     fun assistant(
         blocks: List<AssistantBlock>, inputs: Map<String, String> = emptyMap(), route: String? = null,
         start: Int = 0, completed: Boolean = false,
@@ -86,6 +113,7 @@ internal class SerializationFixture {
         + assistant
         + result
         + escape
+        + reopen
         + "}\n",
         encoding="utf-8",
     )

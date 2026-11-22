@@ -3,6 +3,7 @@ package ai.tama.media
 import io.github.nanomuse.media.*
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import com.openminis.app.R
 import com.openminis.app.data.model.ProviderCredential
@@ -14,6 +15,7 @@ import ai.tama.router.AutoModelStore
 import io.github.nanomuse.guard.GateOutcome
 import io.github.nanomuse.pet.PetPrefsContext
 import com.openminis.app.offload.OffloadPermissionManager
+import java.io.OutputStream
 import java.util.UUID
 import java.util.concurrent.Executors
 import org.json.JSONObject
@@ -37,6 +39,12 @@ import org.mockito.Mockito
 class MediaOffloadImageTest {
     @get:Rule val temp = TemporaryFolder()
     private val allow = testGate { _, _, _, _, _ -> true }
+
+    // Use an explicit implementation for standalone JVM compilers where the
+    // SAM adapter for MediaPicture's default property can emit invalid bytecode.
+    private fun picture(write: (OutputStream) -> Boolean): MediaPicture = object : MediaPicture {
+        override fun writeTo(output: OutputStream) = write(output)
+    }
 
     private fun testGate(
         current: () -> Boolean = { true },
@@ -62,6 +70,8 @@ class MediaOffloadImageTest {
     private fun context(): Context {
         val context = Mockito.mock(Context::class.java)
         Mockito.`when`(context.filesDir).thenReturn(temp.root)
+        Mockito.`when`(context.applicationContext).thenReturn(context)
+        Mockito.`when`(context.applicationInfo).thenReturn(ApplicationInfo().apply { nativeLibraryDir = temp.root.path })
         Mockito.`when`(context.getString(R.string.nm_auto_image_missing)).thenReturn("Image permission or capability missing")
         Mockito.`when`(context.getString(R.string.nm_auto_image_changed)).thenReturn("Image authorization changed")
         Mockito.`when`(context.getString(R.string.nm_auto_reason_unverified_cost)).thenReturn("Automatic cost is not verified")
@@ -152,7 +162,7 @@ class MediaOffloadImageTest {
                 beforeRequest?.invoke()
                 downloads++
             }
-            return MediaPicture { output ->
+            return picture { output ->
                 if (writeSucceeds) output.write(byteArrayOf(1, 2, 3))
                 writeSucceeds
             }
@@ -163,7 +173,7 @@ class MediaOffloadImageTest {
             editCalls++
             beforeRequest?.invoke()
             submissions++
-            return MediaPicture { output -> output.write(byteArrayOf(4)); true }
+            return picture { output -> output.write(byteArrayOf(4)); true }
         }
     }
 
@@ -630,6 +640,7 @@ class MediaOffloadImageTest {
             model = AgnesImages.DEFAULT)
         val base = FakeImages().apply { mode = false; manual = agnes }
         var allowEdit = false
+        var revokeAtTransport = false
         var edits = 0
         val service = object : MediaImageServices by base {
             override suspend fun editAgnes(
@@ -638,9 +649,13 @@ class MediaOffloadImageTest {
             ): MediaPicture {
                 assertEquals(agnes, endpoint)
                 assertArrayEquals(original, references.single())
+                if (revokeAtTransport) {
+                    base.modelCostAllowed = false
+                    base.modelCostAllowed = true
+                }
                 checkNotNull(beforeRequest).invoke()
                 edits++
-                return MediaPicture { output -> output.write(original); true }
+                return picture { output -> output.write(original); true }
             }
         }
         val gate = testGate { _, _, _, owner, fresh -> assertEquals(sid, owner); assertTrue(fresh); allowEdit }
@@ -650,7 +665,12 @@ class MediaOffloadImageTest {
         assertEquals(126, edit("reference.png").exitCode)
         allowEdit = true
         assertEquals(2, edit("missing.png").exitCode)
+        revokeAtTransport = true
+        val revoked = edit("reference.png")
+        assertEquals(3, revoked.exitCode)
+        assertEquals("image_cost_unverified", JSONObject(revoked.output).getString("error"))
         assertEquals(0, edits)
+        revokeAtTransport = false
         val result = edit("reference.png")
         assertEquals(result.output, 0, result.exitCode)
         assertEquals(1, edits)
@@ -864,7 +884,7 @@ class MediaOffloadImageTest {
                         if (failure == AgnesImageApi.Problem.PAYMENT) learned.add(endpoint.model)
                         throw AgnesImageApi.Failure(failure)
                     }
-                    return MediaPicture { true }
+                    return picture { true }
                 }
             }
             val gate = testGate { ep, _, _, _, fresh -> approved += ep.model to fresh; true }

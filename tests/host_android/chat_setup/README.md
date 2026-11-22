@@ -3,7 +3,7 @@
 `run.sh` compiles the process-local reservation, promotion-witness,
 setup-launch, `HeadlessTurn`, `HubTasks`, context-budget/maintenance helpers,
 `MessageEntity`, `AgentContentPart` and the persistent Hub journal on the JVM.
-The latest run passed **119 JUnit tests**. There are no model or network calls.
+The latest run passed **123 JUnit tests**. There are no model or network calls.
 
 The scripts extract actual method bodies or selected statements into fixtures:
 
@@ -23,11 +23,13 @@ The scripts extract actual method bodies or selected statements into fixtures:
   simulated loop supplies a terminal id and finish reason; it is not the actual
   model loop. The pure receipt tests cover matching tool-call ids and names,
   missing/partial terminal witnesses and 100 Stop/completion races.
-- `prepare_serialization.py` copies the actual tool-block builder and assistant
-  and tool-result serializers. Three tests check their output with fake blocks,
-  route metadata and persistence. The separate `model_use_direct` harness feeds
-  four providers' simulated stream events through these serializers and the
-  receipt, but not through the real agent loop or every provider format.
+- `prepare_serialization.py` copies the tool-block builder, assistant and
+  tool-result serializers, rewind helpers and saved-row decoder. The fixtures
+  use fake persistence, view models for messages and URI/media dependencies.
+  They cover fallback boundaries and rebuilding the prior tool ID, result and
+  image path from rows. The separate `model_use_direct` harness drives the
+  provider parsers and the extracted stream checks, without the real Android
+  agent loop or tool executor.
 - `prepare_runner.py` copies `HeadlessChatRunner.prompt`, replacing its outer
   Android Main dispatcher with Default and the ViewModel, repository and model
   with fakes. Five tests exercise the real method's selection of receipt mode,

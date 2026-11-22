@@ -9,19 +9,19 @@ in selected cases, a peer stopped at the callback, and a stop after submission
 before an image download or raw/text output write. A conservative submission
 marker is not evidence that a request reached the provider or was charged.
 
-Four additional tests exercise the real provider stream parsers for simulated
-OpenAI Chat Completions, OpenAI Responses, Anthropic and Gemini SSE. The emitted
-finish reasons and tool ids are fed into the real strict `HeadlessTurn` and the
-actual extracted assistant/tool-result serializers. A fake assembles and stores
-the rows: neither `ChatViewModel` nor an Android/Room agent loop runs. These
-fixtures check clean, partial, refused and missing terminal events and a fake
-tool round-trip. In the normal identity, Gemini still synthesizes `end_turn`
-when no reason arrives; this legacy behavior is explicitly retained and the
-normal app does not use the strict receipt. The result is not a real provider
-or full end-to-end test.
+The loopback tests drive the actual OpenAI Chat Completions, OpenAI Responses,
+Anthropic and Gemini parsers. Their finish reasons and tool IDs feed the real
+strict `HeadlessTurn` and the extracted saved-row serializers. They cover the
+Laguna typed tool call and continuation, text pretending to be a tool call,
+text-only cost refusal before a pixel request, byte-preserving native vision
+versus text projection, row reconstruction, and injected exception/cancellation
+of the extracted collection path. The agent loop assembles nothing in these
+fixtures; tool results, UI and writes are substituted. In the normal identity,
+Gemini's legacy `end_turn` when the reason is missing remains a control.
 
-The latest run executed **51 tests per identity**, with one `Assume` in the
-parallel identity and 11 in the normal identity, and no failures.
+The latest run reported **115 passes in Test and 81 in normal**, with 1 and 12
+assumption failures respectively, and no JUnit failures. The `run` counts include
+`Assume` cases in JUnit; those cases are not passes.
 
 **This is not an Android build or end-to-end test.** Android Context, preferences,
 `BuildConfig`, the provider repository, `ProviderFactory`, offload socket, PRoot,
@@ -31,22 +31,15 @@ records the `record` argument; it does not exercise the real `OwnTurns` wrapper,
 OAuth, network proxy, Room, UI or Android lifecycle. The peer is injected by the
 test, not obtained from Android `LocalSocket.getPeerCredentials()`.
 
-The latest host run used Java 17 and Kotlin 2.1.20 with coroutines from that Kotlin
-installation. `TAMA_JARS_DIR` must supply JUnit 4.13.2, Hamcrest 1.3, Okio 3.6.0,
+The latest host run used Java 21 and Kotlin 2.1.0 with its coroutines JAR.
+`TAMA_JARS_DIR` must supply JUnit 4.13.2, Hamcrest 1.3, Okio 3.6.0,
 OkHttp and MockWebServer 4.12.0, and org.json 20231013. Individual paths can be
 set with `JUNIT_JAR`, `HAMCREST_JAR`, `OKIO_JAR`, `OKHTTP_JAR`, `MOCKWEB_JAR`,
 `JSON_JAR` and `COROUTINES_JAR`; see `run.sh` for default filenames. No JAR is
 checked in or downloaded by this script.
 
-In the latest run, OkHttp 4.12.0 and Okio 3.6.0 JARs were obtained from a
-third-party GitHub Maven cache; their SHA-1 digests matched the checksums in
-Apache Solr's `releases/solr/9.7.0` tag. Their SHA-256 values were respectively
-`b1050081b14bb7a3a7e55a4d3ef01b5dcfabc453b4573a4fc019767191d5f4e0` and
-`67543f0736fc422ae927ed0e504b98bc5e269fda0d3500579337cb713da28412`.
-No publisher signatures were verified. MockWebServer was compiled from the
-OkHttp 4.12.0 tagged source after replacing one deprecated `toLowerCase` call;
-JSON and JUnit were compiled from tagged sources and Hamcrest came from the
-JUnit source tree. An earlier host run used more heavily adapted OkHttp/Okio
-sources. None of these runs is an Android dependency or compatibility check.
-Re-run the Gradle Android tests with verified dependencies and test on a device
-before treating this as a release result.
+The JVM-only Okio, OkHttp and MockWebServer JARs in this run were built from
+tagged source with JVM compatibility adjustments, not verified official
+binaries. JSON and JUnit came from tagged source and Hamcrest from the JUnit
+source tree. Use the Gradle Android tests with verified dependencies and test
+on a device before treating this as a release result.

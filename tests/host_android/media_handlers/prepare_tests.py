@@ -8,7 +8,7 @@ root, output = map(Path, sys.argv[1:])
 tests = root / "android/src/android/app/src/test/java/ai/tama/media"
 
 image = (tests / "MediaOffloadImageTest.kt").read_text(encoding="utf-8")
-image = image.replace("import org.mockito.Mockito\n", "")
+image = image.replace("import org.mockito.Mockito\n", "").replace("import android.content.pm.ApplicationInfo\n", "")
 image, count = re.subn(
     r"    private fun context\(\): Context \{.*?\n    }\n\n    private fun request",
     "    private fun context(): Context = Context(temp.root)\n\n    private fun request",

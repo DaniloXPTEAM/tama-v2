@@ -37,6 +37,7 @@ kotlinc -nowarn -cp "$CP" -include-runtime -d "$OUT/media-host.jar" \
     "$MAIN/ai/tama/net/ModelUseAttemptTracker.kt" \
     "$MAIN/ai/tama/net/NativeOffloadSession.kt" \
     "$MAIN/ai/tama/sandbox/OffloadPeerBindings.kt" \
+    "$MAIN/io/github/nanomuse/sandbox/SandboxPaths.kt" \
     "$MAIN/ai/tama/pricing/ModelCostGuard.kt" \
     "$MAIN/ai/tama/chat/ChatSessionJobs.kt" \
     "$MAIN/ai/tama/chat/SessionBindingWrites.kt" \

@@ -116,6 +116,12 @@ class SerializationFixtureHostTest {
         assertEquals("/fixture/new.png", saved.getString("imageFilePath"))
         assertEquals(previousJson, serializer.assistant(listOf(blocks[1])))
         assertSame(previousResult, serializer.chatRepository.rows.single())
+        val reopened = serializer.reopen(listOf(row("previous", "assistant", previousJson), previousResult)).single()
+        val restored = reopened.toolBlocks.single()
+        assertEquals("prior", restored.id)
+        assertEquals("/fixture/real.png", restored.imageFilePath)
+        assertEquals("Blue square", restored.content)
+        assertEquals(testfixtures.serialization.ToolBlockStatus.SUCCESS, restored.toolStatus)
     }
 
     @Test fun transcriptRewindNeverRemovesBlocksThatShareATurnNumberAcrossLifetimes() {
