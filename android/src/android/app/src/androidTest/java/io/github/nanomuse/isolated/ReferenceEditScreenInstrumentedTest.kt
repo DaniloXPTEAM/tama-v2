@@ -14,7 +14,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
@@ -24,7 +24,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -42,8 +42,10 @@ import com.openminis.app.offload.OffloadPermissionManager
 import com.openminis.app.ui.chat.ChatScreen
 import com.openminis.app.ui.chat.ChatViewModel
 import com.openminis.app.ui.chat.ChatViewModelStore
+import com.openminis.app.ui.chat.FlatChatItem
 import com.openminis.app.ui.chat.InputAttachment
 import com.openminis.app.ui.chat.addAttachment
+import com.openminis.app.ui.chat.buildFlatChatItems
 import com.openminis.app.ui.chat.resolveMdMediaFile
 import com.openminis.app.ui.theme.MinisTheme
 import io.github.nanomuse.avatar.ImageGen
@@ -245,8 +247,20 @@ class ReferenceEditScreenInstrumentedTest {
                             reopened.retryFromMessage(originals.last().id)
                             assertFalse(reopened.isStreaming.value)
                         }
-                        val index = rows.asReversed().indexOf(saved)
-                        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToIndex(index)
+                        // ChatScreen flattens messages into UI rows, reverses them and adds extra rows.
+                        // Locate the persisted image's stable lazy-item key, not its DB list index.
+                        val imageRow = buildFlatChatItems(rows, showSteps = false).single { item ->
+                            when (item) {
+                                is FlatChatItem.AssistantMarkdownBlock -> item.messageId == saved.id && url in item.rawText
+                                is FlatChatItem.AssistantLegacyContent -> item.messageId == saved.id && url in item.content
+                                else -> false
+                            }
+                        }
+                        val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.IndexForKey))
+                        compose.waitUntil(20_000) {
+                            list.fetchSemanticsNode().config[SemanticsProperties.IndexForKey](imageRow.key) >= 0
+                        }
+                        list.performScrollToKey(imageRow.key)
                         captureEdited("reference-reopened")
                         assertEquals(1, submissions.get())
                         assertEquals(0, server.posts.size)
