@@ -113,8 +113,17 @@ jobs:
             value=$(<"$log")
             printf '::notice title=tama-emulator-%s::%s\n' "$(basename "$log" .log)" "${value//$'\n'/%0A}"
           done
+          preview_python=python3
+          if ! python3 -c 'from PIL import Image' 2>/dev/null && ! command -v convert >/dev/null; then
+            # Host only; the Android guest has already shut down. Keep full PNGs if a preview cannot be made.
+            venv="$RUNNER_TEMP/tama-preview-venv"
+            if python3 -m venv "$venv" && "$venv/bin/python" -m pip install --disable-pip-version-check \
+                --only-binary=:all: --no-deps 'Pillow==12.2.0' >/dev/null; then
+              preview_python="$venv/bin/python"
+            fi
+          fi
           for image in "$evidence/"*.png; do
-            [ ! -f "$image" ] || python3 scripts/android/publish-test-previews.py "$image"
+            [ ! -f "$image" ] || "$preview_python" scripts/android/publish-test-previews.py "$image"
           done
       - name: Retain only screenshots and sanitized logs (no APKs)
         if: always() && steps.evidence.outputs.available == 'true'

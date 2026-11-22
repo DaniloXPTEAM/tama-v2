@@ -132,7 +132,7 @@ output.write_bytes(data)
 PY
 }
 for name in screen-steps.log reference-auto.png reference-approval.png reference-result.png reference-reopened.png \
-    generation-result.png; do
+    reference-reopen-probe.png generation-result.png; do
     copy_evidence ai.tama.assistant.tamav2test "$name"
 done
 copy_evidence ai.tama.assistant normal-chat.png

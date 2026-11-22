@@ -15,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
@@ -26,6 +27,9 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -162,13 +166,14 @@ class ReferenceEditScreenInstrumentedTest {
                         checkNotNull(permission.pendingRequest.value)
                     }
                     fun allowOnce() = compose.onNodeWithText(context.getString(R.string.offload_perm_allow_once)).performClick()
-                    fun captureEdited(name: String) {
+                    fun editedPixelsVisible(): Boolean {
                         // Exact shirt colour in the production chat window verifies pixels, not only Markdown.
-                        compose.waitUntil(20_000) {
-                            val image = compose.onRoot().captureToImage().asAndroidBitmap()
-                            try { ReferenceEmulatorEvidence.visibleColor(image, ReferenceEmulatorEvidence.blueShirt) }
-                            finally { image.recycle() }
-                        }
+                        val image = compose.onRoot().captureToImage().asAndroidBitmap()
+                        return try { ReferenceEmulatorEvidence.visibleColor(image, ReferenceEmulatorEvidence.blueShirt) }
+                        finally { image.recycle() }
+                    }
+                    fun captureEdited(name: String) {
+                        compose.waitUntil(20_000) { editedPixelsVisible() }
                         evidence.screen(compose, name)
                     }
                     evidence.step("OPEN_AUTO") {
@@ -224,12 +229,12 @@ class ReferenceEditScreenInstrumentedTest {
                         assertEquals(1, submissions.get())
                         assertEquals(0, server.posts.size)
                     }
-                    evidence.step("REOPEN_ORIGINAL_AND_RESULT") {
-                        compose.runOnIdle { shown = false }
-                        val reopened = compose.runOnIdle {
-                            ChatViewModelStore.release(sid)
-                            model().also { shown = true }
-                        }
+                    compose.runOnIdle { shown = false }
+                    val reopened = compose.runOnIdle {
+                        ChatViewModelStore.release(sid)
+                        model().also { shown = true }
+                    }
+                    val (rows, saved, url) = evidence.step("REOPEN_ORIGINAL_AND_SAVED_BYTES") {
                         compose.waitUntil(20_000) { reopened.messages.value.count { it.isLocalReferenceEdit } == 3 }
                         val rows = reopened.messages.value
                         val originals = rows.filter { it.isLocalReferenceEdit }
@@ -247,6 +252,9 @@ class ReferenceEditScreenInstrumentedTest {
                             reopened.retryFromMessage(originals.last().id)
                             assertFalse(reopened.isStreaming.value)
                         }
+                        Triple(rows, saved, url)
+                    }
+                    evidence.step("REOPEN_RESULT_RENDERED") {
                         // ChatScreen flattens messages into UI rows, reverses them and adds extra rows.
                         // Locate the persisted image's stable lazy-item key, not its DB list index.
                         val imageRow = buildFlatChatItems(rows, showSteps = false).single { item ->
@@ -261,6 +269,21 @@ class ReferenceEditScreenInstrumentedTest {
                             list.fetchSemanticsNode().config[SemanticsProperties.IndexForKey](imageRow.key) >= 0
                         }
                         list.performScrollToKey(imageRow.key)
+                        try {
+                            compose.waitUntil(4_000) { editedPixelsVisible() }
+                        } catch (_: ComposeTimeoutException) {
+                            // Keep the original observation, then check with touch input. A lazy-list
+                            // jump can land the row under the chat chrome or race a first-layout pin.
+                            evidence.screen(compose, "reference-reopen-probe")
+                            for (towardOlder in listOf(true, false)) {
+                                repeat(5) {
+                                    if (!editedPixelsVisible()) list.performTouchInput {
+                                        if (towardOlder) swipeDown(startY = height * .32f, endY = height * .65f, durationMillis = 650L)
+                                        else swipeUp(startY = height * .65f, endY = height * .32f, durationMillis = 650L)
+                                    }
+                                }
+                            }
+                        }
                         captureEdited("reference-reopened")
                         assertEquals(1, submissions.get())
                         assertEquals(0, server.posts.size)
