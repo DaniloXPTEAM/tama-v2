@@ -11,6 +11,7 @@ on:
       - 'android/src/android/app/src/main/java/io/github/nanomuse/pet/**'
       - 'android/src/android/app/src/test/java/ai/tama/pet/**'
       - 'android/src/android/app/src/androidTest/java/io/github/nanomuse/isolated/PipPresenceInstrumentedTest.kt'
+      - 'android/src/android/app/src/androidTest/java/io/github/nanomuse/pet/**'
 
 permissions:
   contents: read

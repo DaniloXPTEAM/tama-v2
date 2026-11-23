@@ -22,6 +22,7 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -142,7 +143,13 @@ class PipPresenceInstrumentedTest {
         }
         shown = true
         compose.setContent {
-            CompositionLocalProvider(LocalContext provides context, LocalLifecycleOwner provides owner) {
+            // Keep the Activity's photo-picker registry when substituting fixture preferences.
+            val results = checkNotNull(LocalActivityResultRegistryOwner.current)
+            CompositionLocalProvider(
+                LocalContext provides context,
+                LocalLifecycleOwner provides owner,
+                LocalActivityResultRegistryOwner provides results,
+            ) {
                 MinisTheme { PetScreen(onBack = {}) }
             }
         }
@@ -329,7 +336,10 @@ class PipDemoInstrumentedTest {
             instrumentation.runOnMainSync {
                 PetStore.load(fixture.context)
                 activity.setContent {
-                    CompositionLocalProvider(LocalContext provides fixture.context) {
+                    CompositionLocalProvider(
+                        LocalContext provides fixture.context,
+                        LocalActivityResultRegistryOwner provides activity,
+                    ) {
                         MinisTheme { PetScreen(onBack = {}) }
                     }
                 }

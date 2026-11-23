@@ -57,7 +57,7 @@ run_test() {
         grep -Eq '^INSTRUMENTATION_FAILED|^INSTRUMENTATION_RESULT: shortMsg=|^INSTRUMENTATION_STATUS_CODE: -[1-4]\b' "$raw/$label.log"; then
         printf '%s FAIL (instrumentation status %s)\n' "$label" "$status" >> "$out/test-summary.txt"
         # Only identifiers and source frames, never exception messages, prefs or logcat.
-        facts=$(grep -Eo '(^INSTRUMENTATION_STATUS: (stack|test)=)[a-zA-Z0-9_.$-]{1,100}|io\.github\.nanomuse\.(isolated|pet)\.[a-zA-Z0-9_.$]{1,115}\([a-zA-Z0-9_]+\.kt:[0-9]{1,5}\)|^OK \([0-9]+ tests?\)|^INSTRUMENTATION_STATUS_CODE: -[1-4]\b' "$raw/$label.log" | awk '!seen[$0]++ && ++n <= 24' || true)
+        facts=$(grep -Eo '(^INSTRUMENTATION_STATUS: (stack|test)=)[a-zA-Z0-9_.$-]{1,100}|(io\.github\.nanomuse\.(isolated|pet)|ai\.tama\.pet|androidx\.activity\.compose)\.[a-zA-Z0-9_.$]{1,115}\([a-zA-Z0-9_]+\.kt:[0-9]{1,5}\)|^OK \([0-9]+ tests?\)|^INSTRUMENTATION_STATUS_CODE: -[1-4]\b' "$raw/$label.log" | awk '!seen[$0]++ && ++n <= 24' || true)
         printf '::error title=Pip %s::Instrumentation did not pass (command status %s).%%0A%s\n' \
             "$label" "$status" "${facts//$'\n'/%0A}"
         return 1

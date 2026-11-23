@@ -11,6 +11,7 @@ import ai.tama.pet.HabitatRoom
 import ai.tama.pet.HabitatRug
 import com.openminis.app.BuildConfig
 import com.openminis.app.ui.theme.MinisTheme
+import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -73,7 +74,9 @@ class PetScreenInstrumentedTest {
 
     private fun showPet() {
         compose.setContent {
-            CompositionLocalProvider(LocalContext provides context) {
+            // nanoMuse: Keep the real picker owner while using isolated test preferences.
+            val results = checkNotNull(LocalActivityResultRegistryOwner.current)
+            CompositionLocalProvider(LocalContext provides context, LocalActivityResultRegistryOwner provides results) {
                 MinisTheme { PetScreen(onBack = {}) }
             }
         }
