@@ -40,14 +40,6 @@ jobs:
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: platforms;android-36 build-tools;35.0.0 cmake;3.22.1 ndk;${{ env.NDK_VERSION }}
-      - name: Prepare the synthetic screen recording tools
-        run: |
-          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq --no-install-recommends ffmpeg
-          fi
-          command -v ffmpeg
-          command -v ffprobe
       - name: Prepare native libraries for the Test APK
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
@@ -94,6 +86,25 @@ jobs:
         run: |
           test -c /dev/kvm
           sudo chmod a+rw /dev/kvm
+      - name: Prepare the screen recording tools
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          tools=$(mktemp -d "$RUNNER_TEMP/tama-pip-av.XXXXXX")
+          fetch_tool() {
+            local name=$1 version=$2 digest=$3 archive="$tools/$1.tgz"
+            if command -v "$name" >/dev/null; then return; fi
+            curl --fail --silent --show-error --location --retry 2 --retry-max-time 85 \
+              --connect-timeout 12 --max-time 60 \
+              "https://registry.npmjs.org/@$name-installer/linux-x64/-/linux-x64-$version.tgz" -o "$archive"
+            printf '%s  %s\n' "$digest" "$archive" | sha256sum --check --status
+            tar -xOzf "$archive" "package/$name" > "$tools/$name"
+            chmod u+x "$tools/$name"
+            rm -- "$archive"
+          }
+          fetch_tool ffmpeg 4.1.0 b836abe532912ae6c3388dbe713952af293a3d005fc9e4d34d52f14da99dda71
+          fetch_tool ffprobe 5.2.0 8b6b2e34bad5ea7cfbe1914185145f514f620f24203a1a421e8d00a698bf8e61
+          printf '%s\n' "$tools" >> "$GITHUB_PATH"
       - name: Test the local pet and record the actual Android Habitat
         uses: ReactiveCircus/android-emulator-runner@1dcd0090116d15e7c562f8db72807de5e036a4ed # v2.34.0
         with:
