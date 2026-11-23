@@ -146,8 +146,8 @@ object ImageGen {
             repo.tamaOwnApiKey(live) == ep.apiKey && ep.model in availableModels(context, live)
     }
 
-    private fun requireImageCostScope(context: Context, ep: Endpoint, exactAccountOnly: Boolean = false) {
-        if (freeImagesOnly(context, ep.instanceId) || (!exactAccountOnly && freeImagesOnly(context))) {
+    private fun requireImageCostScope(context: Context, ep: Endpoint) {
+        if (freeImagesOnly(context, ep.instanceId) || freeImagesOnly(context)) {
             throw OwnKeyImagePolicy.NoVerifiedFreeGenerator()
         }
     }
@@ -200,7 +200,6 @@ object ImageGen {
                     return CustomImageRoute.Problem.AGNES_IMAGE_AMBIGUOUS
             }
             val ids = selected?.let { listOf(it) } ?: AgnesImages.models.map { it.id }
-            if (ids.all { repo.tamaPaymentRefused(instance.id, it) }) return CustomImageRoute.Problem.AGNES_PAYMENT
             return if (ids.any { it in availableModels(context, instance) }) null else CustomImageRoute.Problem.AGNES_UNAVAILABLE
         }
         if (saved != null && (instance == null || !instance.isEnabled || selected.isNullOrBlank()))
@@ -273,8 +272,8 @@ object ImageGen {
                 // A direct pick needs no /models response. If a row exists,
                 // honor the one registered identity and its visibility.
                 val matching = entries.filter { it.baseModel.id == id }
-                (matching.isEmpty() || AgnesImages.registeredEntry(matching)?.isHidden == false) &&
-                    !repo.tamaPaymentRefused(instance.id, id)
+                // nanoMuse: keep this route selectable for a new human-approved attempt.
+                matching.isEmpty() || AgnesImages.registeredEntry(matching)?.isHidden == false
             }
         }
         if (freeImagesOnly(context) || freeImagesOnly(context, instance.id)) return emptyList()
@@ -557,12 +556,13 @@ object ImageGen {
         val snapshot = repo.nmOAuthKeySnapshot(ep.instanceId)
         val hasReference = references.isNotEmpty()
         val studio21 = consent != null && AgnesImages.studio21(ep.instance, ep.model)
-        if (studio21) checkNotNull(consent).requirePayload(prompt, size)
+        consent?.requirePayload(prompt, size) // nanoMuse: exact prompt and size for either consented contract.
         fun requireCurrent() {
-            if (repo.tamaPaymentRefused(ep.instanceId, ep.model)) throw AgnesImageApi.Failure(AgnesImageApi.Problem.PAYMENT)
+            if (consent == null && repo.tamaPaymentRefused(ep.instanceId, ep.model))
+                throw AgnesImageApi.Failure(AgnesImageApi.Problem.PAYMENT)
             if (snapshot.key != ep.apiKey || !repo.nmOAuthKeyStillCurrent(snapshot) ||
                 !agnesEndpointCurrent(context, ep, hasReference, requireEntry = studio21)) throw ImageDispatch.AuthorizationChanged()
-            if (!studio21) requireImageCostScope(context, ep, exactAccountOnly = consent != null)
+            if (consent == null) requireImageCostScope(context, ep)
             if (consent == null) ai.tama.pricing.ModelCostGuard.requireAllowed()
             else consent.requireCurrent(ep, hasReference)
         }
@@ -576,7 +576,9 @@ object ImageGen {
                 beforeRequest?.invoke()
             }
         } catch (e: AgnesImageApi.Failure) {
-            if (e.problem == AgnesImageApi.Problem.PAYMENT) repo.tamaRecordPaymentRefusal(ep.instanceId, ep.model, snapshot.version)
+            // nanoMuse: report a scoped refusal for this attempt; do not disable later user-authorized attempts.
+            if (consent == null && e.problem == AgnesImageApi.Problem.PAYMENT)
+                repo.tamaRecordPaymentRefusal(ep.instanceId, ep.model, snapshot.version)
             throw e
         }
         requireCurrent()

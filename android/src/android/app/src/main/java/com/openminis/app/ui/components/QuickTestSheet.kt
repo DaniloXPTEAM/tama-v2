@@ -491,8 +491,8 @@ internal suspend fun performTest(
         return failure(if (ai.tama.pricing.ModelCostGuard.causedByBlock(error))
             context.getString(R.string.nm_model_cost_blocked) else error.message ?: fallback)
     }
-    // nanoMuse: exact Agnes image mode resolves capability/account/price before
-    // asking for one call, and sends through the same dedicated client as chat.
+    // nanoMuse: resolve the exact Agnes account and capability before asking for
+    // one call. Billing refusals come from the dedicated image client.
     if (kind != QuickTestKind.IMAGE_GEN && AgnesImages.imageOnlyInTest(entry.model.id)) {
         return@withContext QuickTestState.Failure(context.getString(R.string.nm_image_capability_missing))
     }

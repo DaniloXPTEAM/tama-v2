@@ -74,27 +74,21 @@ internal object AutoImageSelection {
             val id = entry.model.id
             val agnes = AgnesImages.account(instance)
             val exactAgnes = AgnesImages.model(id) != null
-            val scoped = agnes && allowAgnesConsent
-            val studio21 = scoped && AgnesImages.studio21(instance, id)
+            val scoped = allowAgnesConsent && exactAgnes && AgnesImages.route(instance)
             val declaredCapability = agnes && exactAgnes && AgnesImages.supportsOperation(id, entry.model, referenceEditor)
             val capabilities = AutoModelStore.capabilities(context, identity, if (declaredCapability) setOf("image_gen")
                 else vendor?.models?.get(id)?.capabilities.orEmpty())
             val key = if (agnes) repo.tamaOwnApiKey(instance) else repo.usableApiKey(instance)
-            val paymentRefused = agnes && repo.tamaPaymentRefused(instance.id, id)
+            // A scoped request gets its own answer from Agnes. Legacy callers keep the cached veto.
+            val paymentRefused = agnes && !scoped && repo.tamaPaymentRefused(instance.id, id)
             val available = instance.id in eligible && (if (agnes) {
-                id in ImageGen.availableModels(context, instance) && (scoped || allowUnverifiedCost)
+                id in ImageGen.availableModels(context, instance) && !paymentRefused && (scoped || allowUnverifiedCost)
             } else allowUnverifiedCost && (!parallel || !exactAgnes))
             val transport = instance.id !in duplicateProviders && (instance.id to id) !in duplicateModels &&
                 (!parallel || entry.id !in duplicateEntryIds) && ImageModelRequests.supportsAutomaticGeneration(instance, id) &&
                 (instance.id != cloudId || id in menu) && (!referenceEditor || agnes && exactAgnes)
-            val accessBlock = if (!scoped) null else when {
-                key != null && !KeyDestinationGuard.permits(key, ProviderEndpoints.AGNES_BASE) -> AutoImageRouter.AccessBlock.DESTINATION
-                paymentRefused -> AutoImageRouter.AccessBlock.PAYMENT
-                // The per-key list/chat filter is not an image permission. The
-                // Studio operation will ask for its own consent even with it on.
-                !studio21 && (freeOnly || ImageGen.freeImagesOnly(context, instance.id)) -> AutoImageRouter.AccessBlock.FREE_ONLY
-                else -> null
-            }
+            val accessBlock = if (scoped && key != null && !KeyDestinationGuard.permits(key, ProviderEndpoints.AGNES_BASE))
+                AutoImageRouter.AccessBlock.DESTINATION else null
             val price = if (paymentRefused) DiagnosticReport.PriceEvidence.PAYMENT_REQUIRED else DiagnosticReport.PriceEvidence.UNKNOWN
             val candidate = AutoImageRouter.Candidate(
                 entryId = entry.id, providerId = instance.id, modelId = id,

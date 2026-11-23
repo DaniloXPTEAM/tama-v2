@@ -675,9 +675,8 @@ class MediaOffloadImageTest {
         var evidence: DiagnosticReport.ImageAttempt? = null
         val service = object : MediaImageServices by base {
             override fun declaredFree(endpoint: ImageGen.Endpoint) = declaredFree
-            override fun referenceAccountFreeOnly(endpoint: ImageGen.Endpoint) = chatFilter
-            override fun chooseReferenceEditor(freeOnly: Boolean, onEvaluation: (ai.tama.diagnostics.LocalEligibility) -> Unit) =
-                base.chosen?.takeIf { !freeOnly || declaredFree || expected.model == AgnesImages.DEFAULT }
+            override fun freeImagesOnly(endpoint: ImageGen.Endpoint?) = chatFilter
+            override fun chooseReferenceEditor(freeOnly: Boolean, onEvaluation: (ai.tama.diagnostics.LocalEligibility) -> Unit) = base.chosen
             override fun revalidate(selection: AutoImageSelection.Selection) = expected.takeIf { base.chosen == selection }
             override suspend fun scopedAgnes(
                 endpoint: ImageGen.Endpoint, references: List<ByteArray>, prompt: String, size: String,
@@ -848,8 +847,6 @@ class MediaOffloadImageTest {
 
     @Test fun `T07 revocation before sending and a changed file cannot reach Agnes`() = runBlocking {
         val fixture = referenceFixture()
-        fixture.beforeSend = { fixture.base.modelCostAllowed = false; fixture.base.modelCostAllowed = true }
-        assertEquals(R.string.nm_auto_image_changed, (fixture.run() as ReferenceImageEditor.Result.Blocked).message)
         fixture.beforeSend = { fixture.base.manual = null; fixture.base.manual = fixture.expected }
         assertEquals(R.string.nm_auto_image_changed, (fixture.run() as ReferenceImageEditor.Result.Blocked).message)
         fixture.beforeSend = { }
@@ -903,12 +900,18 @@ class MediaOffloadImageTest {
             assertEquals("/v1/images/generations", request.path)
             val json = JSONObject(request.body.readUtf8())
             assertEquals(fixture.caption, json.getString("prompt"))
-            assertEquals("agnes-image-2.1-flash", json.getString("model"))
+            assertEquals(fixture.expected.model, json.getString("model"))
             assertEquals("Bearer ${fixture.expected.apiKey}", request.getHeader("Authorization"))
             assertEquals(1, json.getInt("n"))
-            assertEquals(setOf("response_format"), json.getJSONObject("extra_body").keys().asSequence().toSet())
-            assertEquals("url", json.getJSONObject("extra_body").getString("response_format"))
-            val references = json.getJSONArray("image")
+            val extra = json.getJSONObject("extra_body")
+            assertEquals("url", extra.getString("response_format"))
+            val references = if (fixture.expected.model == AgnesImages.DEFAULT) {
+                assertFalse(extra.has("image"))
+                json.getJSONArray("image")
+            } else {
+                assertFalse(json.has("image"))
+                extra.getJSONArray("image")
+            }
             assertEquals(1, references.length())
             assertArrayEquals(fixture.bytes, Base64.getDecoder().decode(references.getString(0).substringAfter(',')))
             assertArrayEquals(fixture.bytes, fixture.seen.single())
@@ -924,7 +927,7 @@ class MediaOffloadImageTest {
         }
     }
 
-    @Test fun `T12 Studio consent is separate from chat cost and the historical 2 point 0 filter stays`() = runBlocking {
+    @Test fun `T12 both consented Agnes editors are independent of the chat filters`() = runBlocking {
         val fixture = referenceFixture()
         fixture.base.modelCostAllowed = false
         fixture.base.costAllowed = false
@@ -942,21 +945,25 @@ class MediaOffloadImageTest {
         assertEquals(false, fixture.evidence?.automaticCostAllowed)
 
         val historical = referenceFixture(AgnesImages.FLASH_20)
-        assertEquals(R.string.nm_image_free_only_action, (historical.run(freeOnly = true) as ReferenceImageEditor.Result.Blocked).message)
-        assertEquals(ImageOutcome.FREE_ONLY_BLOCKED, historical.evidence?.outcome)
-        assertEquals(0, historical.approvalCount)
-        assertEquals(0, historical.editorPostCount)
+        historical.base.modelCostAllowed = false
+        historical.base.costAllowed = false
+        historical.chatFilter = true
+        checkReferenceWire(historical, chatFreeOnly = true)
     }
 
-    @Test fun `Studio reference must still respect a managed free-only turn`() = runBlocking {
+    @Test fun `Studio reference with inherited free-only still needs an independent approval`() = runBlocking {
         val fixture = referenceFixture()
         val turn = Job()
         CliImageScope.markFreeTurn(fixture.sid, turn)
         try {
-            assertEquals(R.string.nm_image_free_only_action, (fixture.run(freeOnly = true) as ReferenceImageEditor.Result.Blocked).message)
-            assertEquals(ImageOutcome.FREE_ONLY_BLOCKED, fixture.evidence?.outcome)
-            assertEquals(0, fixture.approvalCount)
+            fixture.allowEdit = false
+            assertEquals(R.string.nm_image_permission_needed, (fixture.run(freeOnly = true) as ReferenceImageEditor.Result.Blocked).message)
             assertEquals(0, fixture.editorPostCount)
+            fixture.allowEdit = true
+            assertTrue(fixture.run(freeOnly = true) is ReferenceImageEditor.Result.Saved)
+            assertEquals(2, fixture.approvalCount)
+            assertEquals(1, fixture.editorPostCount)
+            assertTrue(CliImageScope.freeDuringTurn(fixture.sid))
         } finally {
             turn.cancel()
         }
@@ -1284,6 +1291,10 @@ class MediaOffloadImageTest {
         assertEquals(1, studioPosts)
         assertEquals(1, base.submissions)
         assertEquals(listOf(studio.model to true, selection.modelId to false), permissions)
+        assertEquals(0, handler.generateImage(prompt, null, sid, freeOnly = true, chatFreeOnly = true, personShortcut = true).exitCode)
+        assertEquals(2, studioPosts)
+        assertEquals(1, base.submissions)
+        assertEquals(listOf(studio.model to true, selection.modelId to false, studio.model to true), permissions)
     }
 
     @Test fun `an unavailable image pick blocks before permission even with a free and paid alternate`() = runBlocking {

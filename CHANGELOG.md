@@ -4,6 +4,8 @@ All notable changes to nanoMuse. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- Let explicitly approved Agnes image requests in Android Test reach the provider without local price guesses or a cached refusal. Reported explicit payment refusals without a retry or model switch.
+
 - Routed attached-photo requests to keep the same person and outfit in a different setting to the Android Test reference editor, not to image reading.
 
 - Gave the Android Test Habitat local Pip animations for breathing, blinking, touch, rest and confirmed agent outcomes. Kept care and progress rules unchanged.

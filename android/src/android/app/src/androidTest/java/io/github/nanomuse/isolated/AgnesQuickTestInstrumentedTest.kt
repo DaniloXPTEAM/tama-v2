@@ -81,21 +81,18 @@ class AgnesQuickTestInstrumentedTest {
                     runCatching { compose.onNodeWithText(context.getString(id)).assertIsDisplayed() }.isSuccess
                 }
                 fun allow() = compose.onNodeWithText(context.getString(R.string.offload_perm_allow_once)).performClick()
-                evidence.step("QUICK_OPEN_AND_FREE_ONLY_ZERO_POST") {
+                evidence.step("QUICK_OPEN_WITH_CHAT_FILTER_ZERO_POST") {
                     open()
                     compose.onNodeWithText(context.getString(R.string.nm_quick_image_run)).assertIsDisplayed()
                     assertNull(permissions.pendingRequest.value)
                     assertTrue(server.requests.isEmpty())
                     assertTrue(repo.setTamaImportFreeOnly(account.id, true))
                     assertEquals(entry, repo.entriesFor(account.id).single { it.id == entry.id })
-                    begin()
-                    waitMessage(R.string.nm_image_free_only_action)
                     assertTrue(server.requests.isEmpty())
                     assertNull(permissions.pendingRequest.value)
-                    assertTrue(repo.setTamaImportFreeOnly(account.id, false))
                 }
                 val denied = evidence.step("QUICK_DENIAL_ZERO_POST") {
-                    again()
+                    begin()
                     val request = waitDialog()
                     compose.onNodeWithText(context.getString(R.string.offload_perm_deny_session)).performClick()
                     waitMessage(R.string.nm_image_permission_needed)
@@ -178,6 +175,32 @@ class AgnesQuickTestInstrumentedTest {
                     assertFalse(ModelCostGuard.permits())
                     assertNull(permissions.pendingRequest.value)
                     assertEquals(List(3) { "POST /v1/images/generations" }, server.requests.toList())
+                }
+                evidence.step("QUICK_STUDIO_PAYMENT_THEN_FRESH_ATTEMPT") {
+                    server.replyImagePaymentRequired()
+                    again()
+                    val refused = waitDialog(AgnesImages.DEFAULT)
+                    assertEquals(3, server.imagePosts.size)
+                    allow()
+                    waitMessage(R.string.nm_agnes_image_payment)
+                    assertEquals(4, server.imagePosts.size)
+                    assertFalse(repo.tamaPaymentRefused(account.id, AgnesImages.DEFAULT))
+                    // Simulate a previous legacy request leaving a cached refusal on this exact account.
+                    repo.tamaRecordPaymentRefusal(account.id, AgnesImages.DEFAULT,
+                        ai.tama.router.AutoModelRuntime.accountVersion(account.id))
+                    assertTrue(repo.tamaPaymentRefused(account.id, AgnesImages.DEFAULT))
+                    server.replyImage(ReferenceEmulatorEvidence.portrait(ReferenceEmulatorEvidence.blueShirt))
+                    again()
+                    assertNotEquals(refused.requestId, waitDialog(AgnesImages.DEFAULT).requestId)
+                    assertEquals(4, server.imagePosts.size)
+                    allow()
+                    compose.waitUntil(15_000) {
+                        val shot = instrumentation.uiAutomation.takeScreenshot() ?: return@waitUntil false
+                        try { server.imagePosts.size == 5 && ReferenceEmulatorEvidence.visibleColor(shot, ReferenceEmulatorEvidence.blueShirt) }
+                        finally { shot.recycle() }
+                    }
+                    assertEquals(List(5) { "POST /v1/images/generations" }, server.requests.toList())
+                    assertTrue(server.posts.isEmpty())
                 }
             }
         } finally {

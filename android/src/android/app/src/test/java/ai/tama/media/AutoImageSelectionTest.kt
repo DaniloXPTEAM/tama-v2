@@ -203,19 +203,22 @@ class AutoImageSelectionTest {
             AutoModelStore.setAllowUnverifiedAutomaticCost(f.reopened(), false)
             ModelCostGuard.setAllowedForCurrentProcess(false)
             freeOnlyForChat = true
-            suspend fun verifyNoImage() {
-                val result = handler.generateImage(prompt, null, sid, freeOnly = true, chatFreeOnly = true)
-                assertEquals("no_verified_free_image_generator", JSONObject(result.output).getString("error"))
+            suspend fun verifyStudioWithFreeFilter() {
+                val result = handler.generateImage(prompt, null, sid, freeOnly = true, chatFreeOnly = true, personShortcut = true)
+                assertEquals(0, result.exitCode)
+                assertEquals(AgnesImages.DEFAULT, JSONObject(result.output).getString("model"))
             }
-            verifyNoImage()
+            verifyStudioWithFreeFilter()
             val managedTurn = Job()
             CliImageScope.markFreeTurn(sid, managedTurn)
             try {
                 val blocked = tool(prompt)
                 assertFalse(blocked.success)
                 assertEquals("no_verified_free_image_generator", JSONObject(blocked.output).getString("error"))
-                assertTrue(permits.isEmpty())
-                assertTrue(sent.isEmpty())
+                assertEquals(1, sent.size)
+                verifyStudioWithFreeFilter()
+                assertEquals(List(2) { true }, permits)
+                assertEquals(List(2) { agnes.id to AgnesImages.DEFAULT }, sent)
             } finally { managedTurn.cancel() }
             val manual = tool(prompt)
             assertTrue(manual.success)
@@ -224,13 +227,13 @@ class AutoImageSelectionTest {
             AutoModelStore.setEnabled(f.reopened(), true)
             val review = AutoModelStore.review(f.reopened(), AutoModelStore.identity(entries.first(), agnes))
             assertTrue(AutoModelStore.saveReview(f.reopened(), review, chat = false, image = true, edits = emptyMap()))
-            verifyNoImage()
+            verifyStudioWithFreeFilter()
             permissionGranted = false
             val denied = ImageShortcutRunner.run(prompt, "could not draw", "Settings",
                 safeFailureMessages = mapOf("permission_denied" to "permission not granted"), execute = ::tool)
             assertFalse(denied.success)
             assertTrue(denied.text.contains("[Settings](minis://settings/permissions)"))
-            assertEquals(listOf(agnes.id to AgnesImages.DEFAULT), sent)
+            assertEquals(List(4) { agnes.id to AgnesImages.DEFAULT }, sent)
 
             permissionGranted = true
             val shortcut = ImageShortcutRunner.run(prompt, "could not draw", "Settings", execute = ::tool)
@@ -244,8 +247,8 @@ class AutoImageSelectionTest {
             val fromCli = handler.handle(cli)
             assertEquals(0, fromCli.exitCode)
             assertEquals(AgnesImages.DEFAULT, JSONObject(fromCli.output).getString("model"))
-            assertEquals(List(3) { agnes.id to AgnesImages.DEFAULT }, sent)
-            assertEquals(listOf(true, true, true, true), permits) // CLI must still ask fresh permission.
+            assertEquals(List(6) { agnes.id to AgnesImages.DEFAULT }, sent)
+            assertEquals(List(7) { true }, permits) // CLI must still ask fresh permission.
         } finally { ModelCostGuard.setAllowedForCurrentProcess(false) }
     }
 
@@ -336,15 +339,8 @@ class AutoImageSelectionTest {
 
                 assertTrue(AutoModelStore.saveReview(f.context, AutoModelStore.review(f.context, identity),
                     chat = false, image = true, edits = emptyMap()))
+                // A refusal from a prior legacy request does not veto a new native operation.
                 Mockito.`when`(f.repo.tamaPaymentRefused(agnes.id, AgnesImages.DEFAULT)).thenReturn(true)
-                assertTrue(send() is ReferenceImageEditor.Result.Blocked)
-                assertNull(selection().selectedSlot)
-                assertEquals(DiagnosticReport.EligibilityGate.PAYMENT_REQUIRED, row().gate)
-                assertEquals(DiagnosticReport.PriceEvidence.PAYMENT_REQUIRED, row().price)
-                assertTrue(row().approved && row().missing.isEmpty())
-                assertNull(manager.pendingRequest.value)
-                assertEquals(0, server.requestCount)
-                Mockito.`when`(f.repo.tamaPaymentRefused(agnes.id, AgnesImages.DEFAULT)).thenReturn(false)
 
                 val deniedEdit = async { send(chatFreeOnly = true) }
                 val denialDialog = withTimeout(5_000) { manager.pendingRequest.filterNotNull().first() }
@@ -522,9 +518,10 @@ class AutoImageSelectionTest {
         assertNotNull(AutoImageSelection.endpointIfStillAllowed(f.context, selected))
 
         Mockito.`when`(f.repo.tamaPaymentRefused(agnes.id, model)).thenReturn(true)
-        assertEquals(CustomImageRoute.Problem.AGNES_PAYMENT, ImageGen.selectionProblem(f.context))
-        assertNull(AutoImageSelection.choose(f.context))
-        assertNull(ImageGen.endpoint(f.context)) // Manual never switches after payment.
+        assertNull(ImageGen.selectionProblem(f.context))
+        assertNull(AutoImageSelection.choose(f.context)) // Unscoped Auto still honors the legacy refusal.
+        assertEquals(model, ImageGen.endpoint(f.context)?.model) // Never switch the Manual pick.
+        assertEquals(model, AutoImageSelection.choose(f.context, freeOnly = true, allowAgnesConsent = true)?.modelId)
         assertNull(AutoImageSelection.choose(f.context, freeOnly = true, excluded = setOf(agnes.id to model)))
         // With no pin, an explicit operation may select a separately approved candidate.
         ImageGen.clear(f.context)

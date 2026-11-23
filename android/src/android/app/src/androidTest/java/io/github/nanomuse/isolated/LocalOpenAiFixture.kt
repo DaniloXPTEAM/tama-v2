@@ -42,6 +42,7 @@ internal class LocalOpenAiFixture : AutoCloseable {
         ))).toString()
     }
     fun replyImageEmpty() { imageReply = "200 OK" to "{}" }
+    fun replyImagePaymentRequired() { imageReply = "402 Payment Required" to "{}" }
     fun agnesClient(): AgnesImageApi = AgnesImageApi(OkHttpClient.Builder().proxy(Proxy.NO_PROXY).addInterceptor { chain ->
         val request = chain.request()
         check(request.method == "POST" && request.url.toString() == "${ProviderEndpoints.AGNES_BASE}/images/generations")

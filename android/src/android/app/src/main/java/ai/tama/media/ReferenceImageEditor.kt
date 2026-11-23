@@ -43,7 +43,7 @@ internal class ReferenceImageEditor(
         ) : Result
     }
 
-    /** [chatFreeOnly] comes from the current chat. A managed free-only turn remains a separate veto. */
+    /** [chatFreeOnly] describes the conversation, not the independently approved edit. */
     suspend fun run(
         sessionId: String, prompt: String, attachedImageCount: Int, source: ReferenceEditAttachment.Saved?, chatFreeOnly: Boolean,
         profile: DiagnosticReport.SelectedProfile = DiagnosticReport.SelectedProfile.UNAVAILABLE,
@@ -54,7 +54,6 @@ internal class ReferenceImageEditor(
         val managedFreeAtStart = CliImageScope.freeDuringTurn(sessionId)
         val revision = images.automaticPolicyRevision()
         val automatic = images.automatic()
-        val cost = images.observeCostSetting()
         val generalCost = images.modelCostAllowed()
         val automaticCost = images.automaticCostAllowed()
         val stableMode = revision == images.automaticPolicyRevision()
@@ -167,12 +166,6 @@ internal class ReferenceImageEditor(
         selectedRoute = io.github.nanomuse.net.ProviderReach.redactedText(
             "${endpoint.model} (${endpoint.label})", listOf(endpoint.apiKey), 128,
         ).replace(Regex("[\\[\\]()*_!`<>]"), "")
-        stage(ImageStage.COST_PREFLIGHT)
-        fun requiresFreeEditor() = managedFreeAtStart || CliImageScope.freeDuringTurn(sessionId) ||
-            !studio21 && (chatFreeOnly || scope() == CliImageScope.State.FREE_ONLY || images.referenceAccountFreeOnly(endpoint))
-        val restricted = (sessionRestricted && !studio21) || requiresFreeEditor()
-        val declared = images.declaredFree(endpoint)
-        if (!OwnKeyImagePolicy.mayRequest(restricted, declared)) return@withContext freeOnly()
         fun current() {
             owner.ensureActive()
             if (images.automatic() != automatic || images.automaticPolicyRevision() != revision || images.imageChoiceRevision() != slot ||
@@ -181,9 +174,6 @@ internal class ReferenceImageEditor(
                 (if (selection == null) images.scopedManualEndpoint() else images.revalidate(selection)) != endpoint) {
                 throw ImageDispatch.AuthorizationChanged()
             }
-            if (!cost()) throw ImageDispatch.AuthorizationChanged()
-            if (!OwnKeyImagePolicy.mayRequest(restricted || requiresFreeEditor(), declared && images.declaredFree(endpoint)))
-                throw OwnKeyImagePolicy.NoVerifiedFreeGenerator()
         }
         // Pin the preflight's choice until the handler's own boundary checks. In
         // particular, a changed slot may not turn this into another editor or a generation.
@@ -196,18 +186,11 @@ internal class ReferenceImageEditor(
                 return endpoint
             }
             override fun choose() = selection
-            override fun chooseDeclaredFree(excluded: Set<Pair<String, String>>) = selection?.takeIf { excluded.isEmpty() }
             override fun revalidate(selection: AutoImageSelection.Selection): ImageGen.Endpoint? {
                 current()
                 return endpoint.takeIf { selection == reviewedEditor }
             }
-            override fun declaredFree(endpoint: ImageGen.Endpoint) = declared && images.declaredFree(endpoint)
-            override fun hasDeclaredFreeImage() = declaredFree(endpoint)
-            override fun observeCostSetting() = cost
-            override fun freeImagesOnly(endpoint: ImageGen.Endpoint?) = restricted || requiresFreeEditor()
-            override suspend fun observeCliImageScope(sessionId: String?): () -> CliImageScope.State = {
-                scope().let { if (studio21 && it == CliImageScope.State.FREE_ONLY) CliImageScope.State.UNRESTRICTED else it }
-            }
+            override suspend fun observeCliImageScope(sessionId: String?): () -> CliImageScope.State = scope
             override suspend fun generate(
                 endpoint: ImageGen.Endpoint, prompt: String, size: String, allowFormatRetry: Boolean, beforeRequest: (() -> Unit)?,
             ): MediaPicture = throw ImageDispatch.AuthorizationChanged()
@@ -254,7 +237,7 @@ internal class ReferenceImageEditor(
         val result = try {
             stage(ImageStage.BEFORE_SEND)
             current()
-            MediaOffloadHandler(context, pinned, witnessedGate).editChatReference(prompt, reference, sessionId, restricted)
+            MediaOffloadHandler(context, pinned, witnessedGate).editChatReference(prompt, reference, sessionId, sessionRestricted)
         } catch (e: CancellationException) {
             throw e
         } catch (_: ImageDispatch.AuthorizationChanged) {

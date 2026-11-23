@@ -70,7 +70,7 @@ class MediaOffloadHandler internal constructor(
     }
 
     private class ImageReferenceUnavailable(val path: String) : Exception()
-    private enum class ImageOrigin { CLI, NATIVE, CHAT_REFERENCE }
+    private enum class ImageOrigin { CLI, NATIVE, USER_SHORTCUT, CHAT_REFERENCE }
 
     private suspend fun image(
         args: Args, sessionId: String?, peer: ai.tama.sandbox.OffloadPeerLease?,
@@ -79,12 +79,14 @@ class MediaOffloadHandler internal constructor(
         requestedName = args.get("name"), sessionId = sessionId, origin = ImageOrigin.CLI, peer = peer,
     )
 
-    /** [freeOnly] requires verified free use. [chatFreeOnly] is just the chat account filter. */
+    /** [personShortcut] is set by the standalone composer route, never by an agent tool argument. */
     internal suspend fun generateImage(
         prompt: String, size: String?, sessionId: String?, freeOnly: Boolean = false, chatFreeOnly: Boolean = false,
+        personShortcut: Boolean = false,
     ): NativeOffloadResult = image(
         promptValue = prompt, referencePaths = emptyList(), requestedSize = size,
-        requestedName = null, sessionId = sessionId, origin = ImageOrigin.NATIVE, peer = null,
+        requestedName = null, sessionId = sessionId,
+        origin = if (personShortcut) ImageOrigin.USER_SHORTCUT else ImageOrigin.NATIVE, peer = null,
         freeOnly = freeOnly, chatFreeOnly = chatFreeOnly,
     )
 
@@ -138,8 +140,10 @@ class MediaOffloadHandler internal constructor(
         val choiceRevision = if (parallel) images.imageChoiceRevision() else null
         val accountRevision = if (parallel) images.accountRevision() else null
         val scopedLane = parallel && origin == ImageOrigin.CHAT_REFERENCE
-        val scopedNative = parallel && origin == ImageOrigin.NATIVE && images.mayChooseAgnes()
-        val costSettingCurrent = if (scopedLane || scopedNative) images.observeCostSetting() else { { true } }
+        val personImage = scopedLane || parallel && origin == ImageOrigin.USER_SHORTCUT
+        val native = origin == ImageOrigin.NATIVE || origin == ImageOrigin.USER_SHORTCUT
+        val scopedNative = parallel && native && images.mayChooseAgnes()
+        val costSettingCurrent = if (scopedNative && !personImage) images.observeCostSetting() else { { true } }
         val costObservation = if (parallel) images.observeModelCost() else null
         fun costStillCurrent(): Boolean = if (!parallel) images.modelCostAllowed() else try {
             images.modelCostAllowed() && costObservation?.invoke() == true
@@ -152,20 +156,20 @@ class MediaOffloadHandler internal constructor(
         // nanoMuse: the host socket has already bound a CLI request to its managed chat.
         val verifiedFreeAtStart = parallel && (freeOnly || CliImageScope.freeDuringTurn(sessionId))
         fun requiresVerifiedFree() = verifiedFreeAtStart || CliImageScope.freeDuringTurn(sessionId)
-        val sessionScope = if (parallel && !verifiedFreeAtStart && !chatFreeOnly && origin != ImageOrigin.NATIVE) try {
+        val sessionScope = if (parallel && !verifiedFreeAtStart && !chatFreeOnly && !native) try {
             images.observeCliImageScope(sessionId)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             { CliImageScope.State.CHANGED }
         } else null
-        fun requiresFreeImage(endpoint: ImageGen.Endpoint? = null, studio21: Boolean = false): Boolean {
+        fun requiresFreeImage(endpoint: ImageGen.Endpoint? = null, independentConsent: Boolean = false): Boolean {
             if (!parallel) return false
             val scope = sessionScope?.invoke()
-            // Chat/import filters do not grant or deny the consented Studio
-            // operation. Keep the explicit managed-turn restriction intact.
-            val free = requiresVerifiedFree() ||
-                !studio21 && (chatFreeOnly || images.freeImagesOnly(endpoint) || scope == CliImageScope.State.FREE_ONLY)
+            // nanoMuse: a separate human operation can use its own consent. A tool
+            // inside a managed free-only turn must still prove that it is free.
+            val free = (requiresVerifiedFree() && !(personImage && independentConsent)) ||
+                (!independentConsent && (chatFreeOnly || images.freeImagesOnly(endpoint) || scope == CliImageScope.State.FREE_ONLY))
             if (scope == CliImageScope.State.CHANGED && !free) throw ImageDispatch.AuthorizationChanged()
             return free
         }
@@ -195,11 +199,17 @@ class MediaOffloadHandler internal constructor(
             fun usesConsent(endpoint: ImageGen.Endpoint) = !fallback && (scopedLane || scopedNative) &&
                 AgnesImages.route(endpoint.instance) && AgnesImages.model(endpoint.model) != null
             fun studio21(endpoint: ImageGen.Endpoint) = usesConsent(endpoint) && AgnesImages.studio21(endpoint.instance, endpoint.model)
+            fun sizeFor(endpoint: ImageGen.Endpoint) = when {
+                studio21(endpoint) -> AgnesImages.studioSize(requestedSize, prompt)
+                parallel && AgnesImages.route(endpoint.instance) && requestedSize == null -> AgnesImages.sizeFromPrompt(prompt) ?: size
+                else -> size
+            }
             fun costStillAllowed(endpoint: ImageGen.Endpoint) = usesConsent(endpoint) || images.declaredFree(endpoint) || costStillCurrent()
             fun automaticCostStillAllowed(endpoint: ImageGen.Endpoint) =
                 usesConsent(endpoint) || images.declaredFree(endpoint) || images.automaticCostAllowed()
             fun requireImageScope(endpoint: ImageGen.Endpoint) {
-                if (!OwnKeyImagePolicy.mayRequest(fallback || requiresFreeImage(endpoint, studio21(endpoint)), images.declaredFree(endpoint)))
+                val independentConsent = usesConsent(endpoint) && (personImage || studio21(endpoint))
+                if (!OwnKeyImagePolicy.mayRequest(fallback || requiresFreeImage(endpoint, independentConsent), images.declaredFree(endpoint)))
                     throw OwnKeyImagePolicy.NoVerifiedFreeGenerator()
                 if (sessionScope?.invoke() == CliImageScope.State.CHANGED) throw ImageDispatch.AuthorizationChanged()
             }
@@ -210,8 +220,8 @@ class MediaOffloadHandler internal constructor(
                 attempt?.requireActive()
                 val restricted = requiresFreeImage() || fallback
                 val hasDeclaredFree = parallel && images.hasDeclaredFreeImage()
-                val chooseScoped = scopedNative && !requiresVerifiedFree() && !fallback
-                if (restricted && !hasDeclaredFree && !chooseScoped) {
+                val chooseScoped = scopedNative && (personImage || !requiresVerifiedFree()) && !fallback
+                if (restricted && !hasDeclaredFree && !chooseScoped && !scopedLane) {
                     if (fallback) return imageRouteError(CustomImageRoute.Problem.AGNES_PAYMENT)
                     val problem = images.selectionProblem()
                     return when (problem) {
@@ -235,9 +245,8 @@ class MediaOffloadHandler internal constructor(
                             scopedLane -> images.choose() // pinned by the reference editor
                             chooseScoped -> {
                                 val chosen = images.chooseScopedGeneration(freeOnly = restricted)
-                                // Another declared-free generator must not preempt an eligible
-                                // Studio selection just because the chat filter is on.
-                                if (restricted && hasDeclaredFree && chosen?.modelId != AgnesImages.DEFAULT)
+                                // An explicitly requested Agnes route is never replaced by a cheaper one.
+                                if (!personImage && restricted && hasDeclaredFree && chosen?.modelId != AgnesImages.DEFAULT)
                                     images.chooseDeclaredFree(paymentRefused) else chosen
                             }
                             restricted || !costStillCurrent() -> images.chooseDeclaredFree(paymentRefused)
@@ -270,15 +279,14 @@ class MediaOffloadHandler internal constructor(
                         }
                         if (automatic && !automaticCostStillAllowed(endpoint)) throw ImageDispatch.AuthorizationChanged()
                         if (usesConsent(endpoint)) {
-                            val approvedSize = if (studio21(endpoint)) AgnesImages.studioSize(requestedSize, prompt) else size
-                            consent = AgnesImageConsent.request(imageGate, endpoint, prompt, approvedSize, sessionId,
+                            consent = AgnesImageConsent.request(imageGate, endpoint, prompt, sizeFor(endpoint), sessionId,
                                 if (scopedLane) AgnesImageConsent.Operation.EDIT else AgnesImageConsent.Operation.GENERATE) {
                                 attempt?.requireActive()
                                 requireImageScope(endpoint)
                                 if (!costSettingCurrent() || !permissionStillCurrent()) throw ImageDispatch.AuthorizationChanged()
                             }
                             consent != null
-                        } else imageGate.allow(endpoint, prompt, size, sessionId, freshApproval = origin != ImageOrigin.NATIVE || fallback)
+                        } else imageGate.allow(endpoint, prompt, size, sessionId, freshApproval = !native || fallback)
                     },
                     send = { endpoint ->
                         // nanoMuse: do not even read the reference after a session or
@@ -290,11 +298,7 @@ class MediaOffloadHandler internal constructor(
                         // The local composer hands over exactly the stored bytes. CLI paths
                         // still require Manual; DashScope can substitute an edit model.
                         val agnes = parallel && AgnesImages.route(endpoint.instance)
-                        val sendSize = when {
-                            studio21(endpoint) -> AgnesImages.studioSize(requestedSize, prompt)
-                            agnes && requestedSize == null -> AgnesImages.sizeFromPrompt(prompt) ?: size
-                            else -> size
-                        }
+                        val sendSize = sizeFor(endpoint)
                         val references = when {
                             chatReference != null -> listOf(chatReference)
                             agnes -> referencePaths.map { path -> loadAgnesReference(path, sessionId) }

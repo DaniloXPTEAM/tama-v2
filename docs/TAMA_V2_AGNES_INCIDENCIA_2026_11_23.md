@@ -41,3 +41,9 @@ A fixture abre **Anexar → Escolher fotos e vídeos** no compositor, entrega um
 | Isolamento dos outros fluxos | Nenhum arquivo de provedor, transporte, custo ou visão foi alterado. Passaram controles da leitura e do Normal no Android, e as suítes de mídia e transporte com fixtures no host. |
 
 Pip/Habitat é uma frente separada. Nada foi enviado à Agnes real, instalado no POCO ou distribuído para esta incidência. A `.5` continua fisicamente reprovada; um resultado sintético não é nova homologação.
+
+## Política da atualização Test
+
+Os pedidos diretos de geração, edição com referência e teste rápido das rotas oficiais Agnes 2.1 e 2.0 não precisam de comprovação de gratuidade antes do envio. O aplicativo preserva a seleção exata, os limites do contrato e a confirmação individual. Na edição, a confirmação é para enviar a foto original; negar ou perder a autorização não envia os pixels. Aprovar não altera as preferências de custo, de importação ou do chat.
+
+Uma recusa explícita de pagamento da API encerra a tentativa, sem repetição nem troca de modelo. Uma tentativa nova exige nova confirmação e resposta, mesmo após uma recusa anterior. Limite de uso, falta de credencial, falha de rede e ausência de imagem não são cobrança. Não há garantia de preço zero. As restrições de ferramentas em turnos gerenciados, do CLI e de outros provedores continuam separadas.

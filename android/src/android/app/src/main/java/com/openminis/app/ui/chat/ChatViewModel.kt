@@ -7282,7 +7282,7 @@ class ChatViewModel(
             ) { prompt ->
                 ai.tama.tools.ImageGenerationTool.execute(
                     JSONObject().put("prompt", prompt).toString(), sid, context, ownKeyChat = ownKeyChat,
-                    chatFreeOnly = nmFreeImageOnly(),
+                    chatFreeOnly = nmFreeImageOnly(), personShortcut = true, // nanoMuse: classified human shortcut only.
                 )
             }
             kotlin.coroutines.coroutineContext.ensureActive()

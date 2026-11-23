@@ -1,6 +1,5 @@
 package ai.tama.media
 
-import ai.tama.pricing.ModelCostGuard
 import ai.tama.providers.KeyDestinationGuard
 import ai.tama.router.AutoModelStore
 import android.content.Context
@@ -38,17 +37,12 @@ internal object AgnesQuickImageTest {
             AutoModelStore.inspectImageReview(context, identity).second == false)
             return Result.Blocked(R.string.nm_image_capability_missing)
         if (!instance.isEnabled || !AgnesImages.route(instance)) return Result.Blocked(R.string.nm_agnes_image_unavailable)
-        val studio21 = AgnesImages.studio21(instance, modelId)
-        fun freeOnly() = !studio21 && (ImageGen.freeImagesOnly(context, instance.id) || ImageGen.freeImagesOnly(context))
-        if (freeOnly()) return Result.Blocked(R.string.nm_image_free_only_action)
         val key = repo.tamaOwnApiKey(instance) ?: return Result.Blocked(R.string.nm_image_key_missing)
         if (!KeyDestinationGuard.permits(key, ImageGen.baseUrlOf(instance))) return Result.Blocked(R.string.nm_key_destination_blocked)
-        if (repo.tamaPaymentRefused(instance.id, modelId)) return Result.Blocked(R.string.nm_agnes_image_payment)
         val endpoint = ImageGen.Endpoint(instance, key, modelId)
         val owner = currentCoroutineContext()
         val account = repo.nmOAuthKeySnapshot(instance.id)
         val review = AutoModelStore.review(context, identity)
-        val costSetting = ModelCostGuard.observeState()
         val gate = AndroidMediaImageGate(context, actionTitle = R.string.quicktest_title)
         var atPost = false
         return gate.observe(endpoint, sessionId).use { permission ->
@@ -56,8 +50,7 @@ internal object AgnesQuickImageTest {
             try {
                 val consent = AgnesImageConsent.request(gate, endpoint, PROMPT, SIZE, sessionId, AgnesImageConsent.Operation.QUICK_TEST) {
                     owner.ensureActive()
-                    if (freeOnly()) throw OwnKeyImagePolicy.NoVerifiedFreeGenerator()
-                    if (!permission.isCurrent() || !costSetting.isCurrent() || registered() != saved ||
+                    if (!permission.isCurrent() || registered() != saved ||
                         !repo.nmOAuthKeyStillCurrent(account) || !ImageGen.agnesEndpointCurrent(context, endpoint, false) ||
                         AutoModelStore.review(context, identity) != review) throw ImageDispatch.AuthorizationChanged()
                 } ?: return@use Result.Blocked(R.string.nm_image_permission_needed)
@@ -73,8 +66,6 @@ internal object AgnesQuickImageTest {
                 throw e
             } catch (e: AgnesImageApi.Failure) {
                 Result.Blocked(CustomImageRoute.problem(e).message, e.retryAfterSeconds)
-            } catch (_: OwnKeyImagePolicy.NoVerifiedFreeGenerator) {
-                Result.Blocked(if (atPost) R.string.nm_image_request_failed else R.string.nm_image_free_only_action)
             } catch (_: ImageDispatch.AuthorizationChanged) {
                 Result.Blocked(if (atPost) R.string.nm_image_request_failed else R.string.nm_auto_image_changed)
             } catch (_: Exception) {

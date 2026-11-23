@@ -522,6 +522,9 @@ class ReferenceEditScreenInstrumentedTest {
                         request.requestId
                     }
                     val settingRequest = evidence.step("COMPOSER_SETTING_EDIT") {
+                        // A previous response is not a price decision for this new user-approved edit.
+                        providers.tamaRecordPaymentRefusal(editor.id, AgnesImages.DEFAULT, AutoModelRuntime.accountVersion(editor.id))
+                        assertTrue(providers.tamaPaymentRefused(editor.id, AgnesImages.DEFAULT))
                         val requestId = settingApproval(postsBefore = 1)
                         allowOnce()
                         compose.waitUntil(20_000) {

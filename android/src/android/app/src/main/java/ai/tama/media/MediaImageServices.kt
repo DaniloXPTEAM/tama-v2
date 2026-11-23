@@ -47,7 +47,6 @@ internal interface MediaImageServices {
     fun hasConfiguredImage(): Boolean = manualEndpoint() != null
     fun selectionProblem(): CustomImageRoute.Problem? = null
     fun referenceProblem(endpoint: ImageGen.Endpoint): CustomImageRoute.Problem? = null
-    fun referenceAccountFreeOnly(endpoint: ImageGen.Endpoint) = freeImagesOnly(endpoint)
     fun automaticSelectionProblem(): CustomImageRoute.Problem? = null
     /** Called at the transport boundary and, for URL results, before download. */
     suspend fun generate(
@@ -135,7 +134,6 @@ internal class AndroidMediaImageServices(private val context: Context) : MediaIm
     override fun agentEndpoint() = MediaModels.agentImageEndpoint(context)
     override fun hasConfiguredImage() = manualEndpoint() != null || AutoImageSelection.hasRegisteredImage(context)
     override fun selectionProblem() = ImageGen.selectionProblem(context)
-    override fun referenceAccountFreeOnly(endpoint: ImageGen.Endpoint) = ImageGen.freeImagesOnly(context, endpoint.instanceId)
     override fun referenceProblem(endpoint: ImageGen.Endpoint): CustomImageRoute.Problem? {
         val repo = (context.applicationContext as? MinisApp)?.providerRepositoryOrNull ?: return CustomImageRoute.Problem.AGNES_UNAVAILABLE
         val entries = repo.entriesFor(endpoint.instanceId).filter { it.baseModel.id == endpoint.model }
