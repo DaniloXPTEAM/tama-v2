@@ -47,3 +47,11 @@ Pip/Habitat é uma frente separada. Nada foi enviado à Agnes real, instalado no
 Os pedidos diretos de geração, edição com referência e teste rápido das rotas oficiais Agnes 2.1 e 2.0 não precisam de comprovação de gratuidade antes do envio. O aplicativo preserva a seleção exata, os limites do contrato e a confirmação individual. Na edição, a confirmação é para enviar a foto original; negar ou perder a autorização não envia os pixels. Aprovar não altera as preferências de custo, de importação ou do chat.
 
 Uma recusa explícita de pagamento da API encerra a tentativa, sem repetição nem troca de modelo. Uma tentativa nova exige nova confirmação e resposta, mesmo após uma recusa anterior. Limite de uso, falta de credencial, falha de rede e ausência de imagem não são cobrança. Não há garantia de preço zero. As restrições de ferramentas em turnos gerenciados, do CLI e de outros provedores continuam separadas.
+
+### Verificação e entrega da `.6`
+
+- Fonte [`daedf8e`](https://github.com/DaniloXPTEAM/tama-v2/commit/daedf8e4e28079570a59bb9932a63b0019010c35). No [Android isolado](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45281261347), 7/7 passaram. A edição com a legenda exata e o Teste rápido usaram respostas sintéticas. Houve zero POST ao negar, um por autorização e retorno de imagem com preço desconhecido. O Teste rápido separou a resposta HTTP 402 de uma falha de imagem e permitiu uma nova tentativa após nova autorização, sem repetir a tentativa recusada.
+- A primeira verificação Android geral terminou durante a resolução de dependências/compilação, sem erro localizado no código. O [build de entrega](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45281974376) compilou a mesma fonte, passou 94 testes JVM focados (1 ignorado) e conferiu o pacote `ai.tama.assistant.tamav2test`, arm64-v8a, versão `1.0.9-tama.1-teste.6` (530) e o mesmo certificado da `.5`.
+- O APK de 72.055.861 bytes foi entregue em pasta de acesso exclusivo do proprietário. O SHA-256 armazenado no Drive bateu com o do APK verificado: `e74abf7746f4aa162e49d9402ce87f8f825390d12f8f17f456e3facfa27e4b7b`. Sem artefato de APK no GitHub e sem link público.
+
+Nenhuma requisição à Agnes real ou instalação no POCO foi feita aqui. A `.6` está disponível para teste físico, não homologada.
