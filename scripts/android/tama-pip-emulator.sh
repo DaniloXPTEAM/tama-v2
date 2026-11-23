@@ -48,7 +48,7 @@ guest shell wm density 280
 guest shell settings put global animator_duration_scale 1
 printf 'source=%s\napi=35\nabi=x86_64\nnetwork=loopback_only_ipv4_ipv6\n' "$GITHUB_SHA" > "$out/test-summary.txt"
 run_test() {
-    local label="$1" tests="$2" count="$3" opts=() status=0 facts
+    local label="$1" tests="$2" count="$3" opts=() status=0 facts state available oom
     if [[ "$label" == demo ]]; then opts=(-e tama_pip_demo true); fi
     fence || exit 1
     timeout 205 adb -s emulator-5554 shell am instrument -w -r -e tama_isolated true "${opts[@]}" \
@@ -58,6 +58,13 @@ run_test() {
         printf '%s FAIL (instrumentation status %s)\n' "$label" "$status" >> "$out/test-summary.txt"
         # Only identifiers and source frames, never exception messages, prefs or logcat.
         facts=$(grep -Eo '(^INSTRUMENTATION_STATUS: (stack|test)=)[a-zA-Z0-9_.$-]{1,100}|(io\.github\.nanomuse\.(isolated|pet)|ai\.tama\.pet|androidx\.activity\.compose)\.[a-zA-Z0-9_.$]{1,115}\([a-zA-Z0-9_]+\.kt:[0-9]{1,5}\)|^OK \([0-9]+ tests?\)|^INSTRUMENTATION_STATUS_CODE: -[1-4]\b' "$raw/$label.log" | awk '!seen[$0]++ && ++n <= 24' || true)
+        if (( status != 0 )); then
+            state=$(timeout 3 adb -s emulator-5554 get-state 2>/dev/null || true)
+            [[ "$state" =~ ^(device|offline|unauthorized)$ ]] || state=unreachable
+            available=$(awk '$1 == "MemAvailable:" { print $2; exit }' /proc/meminfo)
+            oom=$(awk '$1 == "oom_kill" { print $2; exit }' /sys/fs/cgroup/memory.events 2>/dev/null || true)
+            printf '::notice title=Pip guest health::state=%s host_available_kib=%s host_oom_kills=%s\n'                 "$state" "${available:-unknown}" "${oom:-unknown}"
+        fi
         printf '::error title=Pip %s::Instrumentation did not pass (command status %s).%%0A%s\n' \
             "$label" "$status" "${facts//$'\n'/%0A}"
         return 1
@@ -66,6 +73,19 @@ run_test() {
 }
 cls=io.github.nanomuse.isolated.PipPresenceInstrumentedTest
 fail=0
+# Record on the fresh guest first. It remains diagnostic evidence if a later assertion fails.
+if run_test demo io.github.nanomuse.isolated.PipDemoInstrumentedTest 1; then
+    guest pull /data/local/tmp/tama-p1-screen.mp4 "$raw/recording.mp4" >/dev/null
+    guest shell -T run-as "$app" cat cache/tama-pip-cues.txt > "$raw/cues.txt"
+    guest shell -T run-as "$app" cat cache/tama-pip-metrics.txt > "$raw/metrics.txt"
+    python3 scripts/android/pack-pip-evidence.py "$raw" "$out"
+    fence
+    printf 'network_after_capture=loopback_only_ipv4_ipv6\n' >> "$out/test-summary.txt"
+    touch "$out/capture-verified"
+else
+    fail=1
+fi
+fence
 run_test presence "$cls#foregroundMotionTouchAndReentryDoNotChangeProgressOrCare,$cls#workAndConfirmedResultsInterruptDozingButStopNeverCelebrates,$cls#allSixApprovedStageBitmapsCanBlinkWithoutBeingReplaced" 3 || fail=1
 fence
 run_test persistence io.github.nanomuse.pet.PetPersistenceInstrumentedTest 8 || fail=1
@@ -74,18 +94,6 @@ run_test habitat io.github.nanomuse.pet.PetScreenInstrumentedTest 3 || fail=1
 fence
 guest shell settings put global animator_duration_scale 0
 run_test reduced "$cls#reducedMotionKeepsThePetTouchableWithoutAFrameClock" 1 || fail=1
-fence
-guest shell settings put global animator_duration_scale 1
-if run_test demo io.github.nanomuse.isolated.PipDemoInstrumentedTest 1; then
-    guest pull /data/local/tmp/tama-p1-screen.mp4 "$raw/recording.mp4" >/dev/null
-    guest shell -T run-as "$app" cat cache/tama-pip-cues.txt > "$raw/cues.txt"
-    guest shell -T run-as "$app" cat cache/tama-pip-metrics.txt > "$raw/metrics.txt"
-    python3 scripts/android/pack-pip-evidence.py "$raw" "$out"
-    fence
-    touch "$out/capture-verified"
-else
-    fail=1
-fi
 fence
 printf 'network_after_tests=loopback_only_ipv4_ipv6\n' | tee -a "$out/test-summary.txt"
 exit "$fail"
