@@ -79,12 +79,13 @@ class MediaOffloadHandler internal constructor(
         requestedName = args.get("name"), sessionId = sessionId, origin = ImageOrigin.CLI, peer = peer,
     )
 
-    /** Shared by the native tool and direct shortcut; neither enters a shell or blocks the UI. */
+    /** [freeOnly] requires verified free use. [chatFreeOnly] is just the chat account filter. */
     internal suspend fun generateImage(
-        prompt: String, size: String?, sessionId: String?, freeOnly: Boolean = false,
+        prompt: String, size: String?, sessionId: String?, freeOnly: Boolean = false, chatFreeOnly: Boolean = false,
     ): NativeOffloadResult = image(
         promptValue = prompt, referencePaths = emptyList(), requestedSize = size,
-        requestedName = null, sessionId = sessionId, origin = ImageOrigin.NATIVE, peer = null, freeOnly = freeOnly,
+        requestedName = null, sessionId = sessionId, origin = ImageOrigin.NATIVE, peer = null,
+        freeOnly = freeOnly, chatFreeOnly = chatFreeOnly,
     )
 
     /** Only the local Test composer uses this entry. It cannot be selected by argv or tool JSON. */
@@ -98,7 +99,7 @@ class MediaOffloadHandler internal constructor(
     private suspend fun image(
         promptValue: String?, referencePaths: List<String>, requestedSize: String?, requestedName: String?,
         sessionId: String?, origin: ImageOrigin, peer: ai.tama.sandbox.OffloadPeerLease?, freeOnly: Boolean = false,
-        chatReference: ByteArray? = null,
+        chatReference: ByteArray? = null, chatFreeOnly: Boolean = false,
     ): NativeOffloadResult {
         // nanoMuse: a CLI worker can outlive its shell; a native tool can start
         // after its own coroutine was cancelled. Check both lifetimes, even when
@@ -109,7 +110,7 @@ class MediaOffloadHandler internal constructor(
         } else null
         try {
             attempt?.requireActive()
-            return imageAttempt(promptValue, referencePaths, requestedSize, requestedName, sessionId, origin, attempt, freeOnly, chatReference)
+            return imageAttempt(promptValue, referencePaths, requestedSize, requestedName, sessionId, origin, attempt, freeOnly, chatReference, chatFreeOnly)
         } catch (_: ImageAttemptTracker.Stopped) {
             return if (attempt?.mayHaveSubmitted() == true) failed(
                 "image", context.getString(com.openminis.app.R.string.nm_image_request_failed), noRetry = true,
@@ -122,7 +123,7 @@ class MediaOffloadHandler internal constructor(
     private suspend fun imageAttempt(
         promptValue: String?, referencePaths: List<String>, requestedSize: String?, requestedName: String?,
         sessionId: String?, origin: ImageOrigin, attempt: ImageAttemptTracker.Attempt?, freeOnly: Boolean,
-        chatReference: ByteArray?,
+        chatReference: ByteArray?, chatFreeOnly: Boolean,
     ): NativeOffloadResult {
         val prompt = promptValue?.trim().orEmpty()
         if (prompt.isEmpty() || prompt.length > 4_000) {
@@ -149,9 +150,9 @@ class MediaOffloadHandler internal constructor(
         }
         val automatic = images.automatic()
         // nanoMuse: the host socket has already bound a CLI request to its managed chat.
-        val managedFreeAtStart = parallel && CliImageScope.freeDuringTurn(sessionId)
-        val freeAtStart = freeOnly || managedFreeAtStart
-        val sessionScope = if (parallel && !freeAtStart && origin != ImageOrigin.NATIVE) try {
+        val verifiedFreeAtStart = parallel && (freeOnly || CliImageScope.freeDuringTurn(sessionId))
+        fun requiresVerifiedFree() = verifiedFreeAtStart || CliImageScope.freeDuringTurn(sessionId)
+        val sessionScope = if (parallel && !verifiedFreeAtStart && !chatFreeOnly && origin != ImageOrigin.NATIVE) try {
             images.observeCliImageScope(sessionId)
         } catch (e: CancellationException) {
             throw e
@@ -163,8 +164,8 @@ class MediaOffloadHandler internal constructor(
             val scope = sessionScope?.invoke()
             // Chat/import filters do not grant or deny the consented Studio
             // operation. Keep the explicit managed-turn restriction intact.
-            val free = managedFreeAtStart || CliImageScope.freeDuringTurn(sessionId) ||
-                !studio21 && (freeAtStart || images.freeImagesOnly(endpoint) || scope == CliImageScope.State.FREE_ONLY)
+            val free = requiresVerifiedFree() ||
+                !studio21 && (chatFreeOnly || images.freeImagesOnly(endpoint) || scope == CliImageScope.State.FREE_ONLY)
             if (scope == CliImageScope.State.CHANGED && !free) throw ImageDispatch.AuthorizationChanged()
             return free
         }
@@ -209,7 +210,8 @@ class MediaOffloadHandler internal constructor(
                 attempt?.requireActive()
                 val restricted = requiresFreeImage() || fallback
                 val hasDeclaredFree = parallel && images.hasDeclaredFreeImage()
-                if (restricted && !hasDeclaredFree && (!scopedNative || fallback)) {
+                val chooseScoped = scopedNative && !requiresVerifiedFree() && !fallback
+                if (restricted && !hasDeclaredFree && !chooseScoped) {
                     if (fallback) return imageRouteError(CustomImageRoute.Problem.AGNES_PAYMENT)
                     val problem = images.selectionProblem()
                     return when (problem) {
@@ -229,9 +231,15 @@ class MediaOffloadHandler internal constructor(
                     automaticNow = images::automatic,
                     select = {
                         when {
-                            fallback || restricted && hasDeclaredFree -> images.chooseDeclaredFree(paymentRefused)
+                            fallback -> images.chooseDeclaredFree(paymentRefused)
                             scopedLane -> images.choose() // pinned by the reference editor
-                            scopedNative -> images.chooseScopedGeneration(freeOnly = restricted)
+                            chooseScoped -> {
+                                val chosen = images.chooseScopedGeneration(freeOnly = restricted)
+                                // Another declared-free generator must not preempt an eligible
+                                // Studio selection just because the chat filter is on.
+                                if (restricted && hasDeclaredFree && chosen?.modelId != AgnesImages.DEFAULT)
+                                    images.chooseDeclaredFree(paymentRefused) else chosen
+                            }
                             restricted || !costStillCurrent() -> images.chooseDeclaredFree(paymentRefused)
                             else -> images.choose()
                         }.also { selection = it }

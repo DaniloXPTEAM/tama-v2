@@ -1448,6 +1448,12 @@
     <string name="nm_image_request_failed">Не удалось завершить создание изображения. Запрос мог быть оплачен; я не повторю его без новой просьбы.</string>
     <string name="nm_auto_image_missing">No registered image model currently meets all requirements: enabled and visible, a unique provider and model identity, usable credentials, a supported image route, confirmed generation capability, and separate automatic image permission. Open Settings → Models → Review model permissions and choose the provider and model.</string>
     <string name="nm_auto_image_changed">Image permission, account or configuration changed. No image request was sent; review the model permissions and try again.</string>
+    <string name="nm_agnes_image_model_operation">Agnes не принял эту модель, адрес или операцию с изображением. Проверьте точный ID модели и настройки изображений. Запрос не повторялся.</string>
+    <string name="nm_agnes_image_network">Не удалось подключиться к Agnes. Результат не подтверждён. Запрос не повторялся.</string>
+    <string name="nm_agnes_image_server">Сервер Agnes сообщил об ошибке. Результат не подтверждён. Запрос не повторялся.</string>
+    <string name="nm_agnes_image_non_json">Не получен ответ API изображений Agnes. Результат не подтверждён. Запрос не повторялся.</string>
+    <string name="nm_agnes_image_retry_after">Agnes указал время ожидания в секундах: %1$d.</string>
+    <string name="nm_agnes_reference_send_once">Отправить исходное фото в Agnes один раз. Запрошенный размер: %1$s.</string>
     <string name="nm_reference_edit_title">Изменить по образцу</string>
     <string name="nm_reference_edit_attachment">Прикрепите к сообщению один читаемый оригинал в PNG, JPEG или WebP. Запрос на редактирование не отправлен.</string>
     <string name="nm_reference_edit_route">Для выбранной модели не подтверждён маршрут редактирования по образцу. Проверьте модель изображения в настройках.</string>

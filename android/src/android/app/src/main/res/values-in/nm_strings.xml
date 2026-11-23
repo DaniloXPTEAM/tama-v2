@@ -1436,6 +1436,12 @@
     <string name="nm_image_request_failed">Gambar tidak dapat diselesaikan. Permintaan mungkin dikenai biaya; saya tidak akan mengulanginya tanpa permintaan baru.</string>
     <string name="nm_auto_image_missing">No registered image model currently meets all requirements: enabled and visible, a unique provider and model identity, usable credentials, a supported image route, confirmed generation capability, and separate automatic image permission. Open Settings → Models → Review model permissions and choose the provider and model.</string>
     <string name="nm_auto_image_changed">Image permission, account or configuration changed. No image request was sent; review the model permissions and try again.</string>
+    <string name="nm_agnes_image_model_operation">Agnes tidak menerima model gambar, alamat, atau operasi ini. Periksa ID model yang tepat dan setelan gambar. Permintaan tidak diulangi.</string>
+    <string name="nm_agnes_image_network">Koneksi ke Agnes gagal. Hasil belum terkonfirmasi dan permintaan tidak diulangi.</string>
+    <string name="nm_agnes_image_server">Server Agnes melaporkan kesalahan. Hasil belum terkonfirmasi dan permintaan tidak diulangi.</string>
+    <string name="nm_agnes_image_non_json">Agnes tidak mengembalikan respons API gambar. Hasil belum terkonfirmasi dan permintaan tidak diulangi.</string>
+    <string name="nm_agnes_image_retry_after">Agnes menyarankan untuk menunggu %1$d detik.</string>
+    <string name="nm_agnes_reference_send_once">Kirim foto asli ke Agnes satu kali. Ukuran yang diminta: %1$s.</string>
     <string name="nm_reference_edit_title">Edit dengan referensi</string>
     <string name="nm_reference_edit_attachment">Lampirkan satu gambar asli PNG, JPEG, atau WebP yang dapat dibaca pada pesan ini. Permintaan edit tidak dikirim.</string>
     <string name="nm_reference_edit_route">Model gambar yang dipilih tidak memiliki rute terkonfirmasi untuk pengeditan ini. Periksa model gambar di Pengaturan.</string>

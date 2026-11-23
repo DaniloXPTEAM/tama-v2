@@ -43,6 +43,7 @@ import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -184,7 +185,7 @@ class AutoImageSelectionTest {
         val cli = NativeOffloadRequest(pid = 1, argv = listOf("nanomuse-media", "image", "--prompt", prompt),
             env = emptyMap(), cwd = "/", sessionId = sid)
         suspend fun tool(text: String) = ImageGenerationTool.execute(JSONObject().put("prompt", text).toString(), "Image") { p, size ->
-            handler.generateImage(p, size, sid, freeOnly = freeOnlyForChat)
+            handler.generateImage(p, size, sid, chatFreeOnly = freeOnlyForChat)
         }
         ModelCostGuard.setAllowedForCurrentProcess(true)
         try {
@@ -202,6 +203,20 @@ class AutoImageSelectionTest {
             AutoModelStore.setAllowUnverifiedAutomaticCost(f.reopened(), false)
             ModelCostGuard.setAllowedForCurrentProcess(false)
             freeOnlyForChat = true
+            suspend fun verifyNoImage() {
+                val result = handler.generateImage(prompt, null, sid, freeOnly = true, chatFreeOnly = true)
+                assertEquals("no_verified_free_image_generator", JSONObject(result.output).getString("error"))
+            }
+            verifyNoImage()
+            val managedTurn = Job()
+            CliImageScope.markFreeTurn(sid, managedTurn)
+            try {
+                val blocked = tool(prompt)
+                assertFalse(blocked.success)
+                assertEquals("no_verified_free_image_generator", JSONObject(blocked.output).getString("error"))
+                assertTrue(permits.isEmpty())
+                assertTrue(sent.isEmpty())
+            } finally { managedTurn.cancel() }
             val manual = tool(prompt)
             assertTrue(manual.success)
             assertEquals(AgnesImages.DEFAULT, JSONObject(manual.output).getString("model"))
@@ -209,6 +224,7 @@ class AutoImageSelectionTest {
             AutoModelStore.setEnabled(f.reopened(), true)
             val review = AutoModelStore.review(f.reopened(), AutoModelStore.identity(entries.first(), agnes))
             assertTrue(AutoModelStore.saveReview(f.reopened(), review, chat = false, image = true, edits = emptyMap()))
+            verifyNoImage()
             permissionGranted = false
             val denied = ImageShortcutRunner.run(prompt, "could not draw", "Settings",
                 safeFailureMessages = mapOf("permission_denied" to "permission not granted"), execute = ::tool)

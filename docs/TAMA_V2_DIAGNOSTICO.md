@@ -125,17 +125,24 @@ em visão. Isso não demonstra erro HTTP nem problema de chave na Agnes.
   anexando-a novamente: o app não escolhe nem envia automaticamente fotos do
   histórico. Pedidos de descrição, interpretação e leitura continuam em visão.
 - Em Automático, o modelo de edição ainda precisa da aprovação separada para
-  imagem. Se **Só grátis** estiver ligado para o pedido e não houver gratuidade
-  comprovada, o app bloqueia antes de exibir o consentimento. Sem o filtro, o
-  preço desconhecido não apaga a capacidade da entrada. **Permitir uma vez** na
-  rota visível autoriza um POST, sem ligar permissões gerais. Negar não envia.
-- [Agnes 2.0 Flash](https://wiki.agnes-ai.com/en/docs/agnes-image-20-flash) e
-  [Agnes 2.1 Flash](https://wiki.agnes-ai.com/en/docs/agnes-image-21-flash)
-  documentam geração e edição separadamente. Os pedidos aprovados conservam o
-  ID exato e usam `POST /v1/images/generations`; para edição, o array `image`
-  fica em `extra_body`. O preço da conta não é inferido do trial anunciado.
-  A aprovação de um POST não permite sondar outro esquema nem tentar outro
-  modelo. Um GET sem chave para baixar o resultado não é um segundo POST.
+  imagem. Para gerar, editar ou usar o Teste rápido com o Agnes Image 2.1 Flash
+  na rota oficial do TAMA V2 Test, o filtro **Só grátis** do chat e da importação
+  pode ficar ligado. **Permitir uma vez** autoriza um POST do modelo e da operação
+  exibidos, com aviso de possível cobrança. Negar não envia. Um turno que exige
+  gratuidade comprovada continua sujeito a essa exigência. O ajuste não libera
+  o shell, a Agnes 2.0, outros provedores nem o aplicativo Normal.
+- Os pedidos conservam o ID e vão para `POST /v1/images/generations`. Para
+  edição nativa com 2.1 Flash, o app usa o modo alternativo do Studio v4: `image`
+  na raiz e `extra_body.response_format` com valor `url`. A edição consentida da
+  [Agnes 2.0 Flash](https://wiki.agnes-ai.com/en/docs/agnes-image-20-flash)
+  conserva a forma documentada, com `image` em `extra_body`. A aprovação de um
+  POST não permite sondar outro esquema nem tentar outro modelo. Um GET sem chave
+  para baixar o resultado não é um segundo POST. O trial anunciado não prova o
+  preço da conta nem o resultado da operação.
+- O diálogo de referência informa o tamanho enviado. O Studio oferece cinco
+  presets; por exemplo, 9:16 usa 576 × 1024. O app salva o resultado sem forçar
+  essas dimensões. `429` indica limite, não pagamento. Se a API informar uma
+  espera válida, o app a exibe sem repetir a solicitação.
 - O chat mostra a operação, a rota quando escolhida, o motivo e o próximo
   ajuste. Abra `/diagnostico` para ver a decisão por candidato. Não repita uma
   operação que pode ter sido enviada sem primeiro verificar o resultado e o

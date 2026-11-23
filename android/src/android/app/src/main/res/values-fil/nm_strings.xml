@@ -1440,6 +1440,12 @@
     <string name="nm_image_request_failed">Hindi nakumpleto ang larawan. Maaaring nasingil ang kahilingan; hindi ko ito uulitin nang walang bagong hiling.</string>
     <string name="nm_auto_image_missing">No registered image model currently meets all requirements: enabled and visible, a unique provider and model identity, usable credentials, a supported image route, confirmed generation capability, and separate automatic image permission. Open Settings → Models → Review model permissions and choose the provider and model.</string>
     <string name="nm_auto_image_changed">Image permission, account or configuration changed. No image request was sent; review the model permissions and try again.</string>
+    <string name="nm_agnes_image_model_operation">Hindi tinanggap ng Agnes ang model, address o operasyong ito para sa larawan. Suriin ang eksaktong model ID at mga setting ng larawan. Hindi inulit ang kahilingan.</string>
+    <string name="nm_agnes_image_network">Nabigo ang koneksyon sa Agnes. Hindi nakumpirma ang resulta at hindi inulit ang kahilingan.</string>
+    <string name="nm_agnes_image_server">Nag-ulat ng problema ang server ng Agnes. Hindi nakumpirma ang resulta at hindi inulit ang kahilingan.</string>
+    <string name="nm_agnes_image_non_json">Walang tugon mula sa image API ng Agnes. Hindi nakumpirma ang resulta at hindi inulit ang kahilingan.</string>
+    <string name="nm_agnes_image_retry_after">Ayon sa Agnes, maghintay ng %1$d segundo.</string>
+    <string name="nm_agnes_reference_send_once">Ipadala ang orihinal na larawan sa Agnes nang isang beses. Hinihinging sukat: %1$s.</string>
     <string name="nm_reference_edit_title">I-edit gamit ang sanggunian</string>
     <string name="nm_reference_edit_attachment">Maglakip ng isang nababasang orihinal na PNG, JPEG o WebP sa mensaheng ito. Walang ipinadalang kahilingan sa pag-edit.</string>
     <string name="nm_reference_edit_route">Walang kumpirmadong ruta ang napiling modelo para sa pag-edit na ito. Suriin ang modelo ng larawan sa Mga Setting.</string>

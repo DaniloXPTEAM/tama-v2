@@ -1436,6 +1436,12 @@
     <string name="nm_image_request_failed">ไม่สามารถสร้างภาพให้เสร็จ คำขออาจถูกเรียกเก็บเงิน ฉันจะไม่ลองอีกหากไม่มีคำขอใหม่</string>
     <string name="nm_auto_image_missing">No registered image model currently meets all requirements: enabled and visible, a unique provider and model identity, usable credentials, a supported image route, confirmed generation capability, and separate automatic image permission. Open Settings → Models → Review model permissions and choose the provider and model.</string>
     <string name="nm_auto_image_changed">Image permission, account or configuration changed. No image request was sent; review the model permissions and try again.</string>
+    <string name="nm_agnes_image_model_operation">Agnes ไม่ยอมรับโมเดล ที่อยู่ หรือการดำเนินการเกี่ยวกับภาพนี้ ตรวจสอบรหัสโมเดลและการตั้งค่าภาพ แอปไม่ได้ส่งคำขอซ้ำ</string>
+    <string name="nm_agnes_image_network">เชื่อมต่อกับ Agnes ไม่สำเร็จ ยังยืนยันผลไม่ได้และแอปไม่ได้ส่งคำขอซ้ำ</string>
+    <string name="nm_agnes_image_server">เซิร์ฟเวอร์ Agnes แจ้งข้อผิดพลาด ยังยืนยันผลไม่ได้และแอปไม่ได้ส่งคำขอซ้ำ</string>
+    <string name="nm_agnes_image_non_json">Agnes ไม่ได้ส่งการตอบกลับจาก API รูปภาพ ยังยืนยันผลไม่ได้และแอปไม่ได้ส่งคำขอซ้ำ</string>
+    <string name="nm_agnes_image_retry_after">Agnes แจ้งให้รอ %1$d วินาที</string>
+    <string name="nm_agnes_reference_send_once">ส่งรูปต้นฉบับให้ Agnes หนึ่งครั้ง ขนาดที่ขอ: %1$s</string>
     <string name="nm_reference_edit_title">แก้ไขโดยใช้ภาพอ้างอิง</string>
     <string name="nm_reference_edit_attachment">แนบภาพต้นฉบับ PNG, JPEG หรือ WebP ที่เปิดได้หนึ่งภาพในข้อความนี้ ยังไม่ได้ส่งคำขอแก้ไข</string>
     <string name="nm_reference_edit_route">โมเดลภาพที่ตั้งค่าไว้ยังไม่มีเส้นทางที่ยืนยันสำหรับการแก้ไขนี้ ตรวจสอบโมเดลภาพในการตั้งค่า</string>

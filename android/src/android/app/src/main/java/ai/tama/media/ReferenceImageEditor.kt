@@ -44,12 +44,13 @@ internal class ReferenceImageEditor(
     }
 
     suspend fun run(
-        sessionId: String, prompt: String, attachedImageCount: Int, source: ReferenceEditAttachment.Saved?, freeOnly: Boolean,
+        sessionId: String, prompt: String, attachedImageCount: Int, source: ReferenceEditAttachment.Saved?, chatFreeOnly: Boolean,
         profile: DiagnosticReport.SelectedProfile = DiagnosticReport.SelectedProfile.UNAVAILABLE,
         onSelection: (LocalEligibility) -> Unit = {},
         onEvidence: (ImageAttempt) -> Unit = {},
     ): Result = withContext(Dispatchers.IO) {
         if (BuildConfig.APPLICATION_ID != "ai.tama.assistant.tamav2test") return@withContext failed()
+        val managedFreeAtStart = CliImageScope.freeDuringTurn(sessionId)
         val revision = images.automaticPolicyRevision()
         val automatic = images.automatic()
         val cost = images.observeCostSetting()
@@ -125,7 +126,8 @@ internal class ReferenceImageEditor(
         }
         val binding = scope()
         if (binding == CliImageScope.State.CHANGED) return@withContext changed()
-        val sessionRestricted = freeOnly || binding == CliImageScope.State.FREE_ONLY || CliImageScope.freeDuringTurn(sessionId)
+        val sessionRestricted = chatFreeOnly || binding == CliImageScope.State.FREE_ONLY ||
+            managedFreeAtStart || CliImageScope.freeDuringTurn(sessionId)
         val selection = if (automatic) {
             // The selector checks the exact editor and its image approval. It
             // treats an inherited chat restriction separately from Studio consent.
@@ -165,8 +167,8 @@ internal class ReferenceImageEditor(
             "${endpoint.model} (${endpoint.label})", listOf(endpoint.apiKey), 128,
         ).replace(Regex("[\\[\\]()*_!`<>]"), "")
         stage(ImageStage.COST_PREFLIGHT)
-        fun requiresFreeEditor() = CliImageScope.freeDuringTurn(sessionId) ||
-            !studio21 && (freeOnly || scope() == CliImageScope.State.FREE_ONLY || images.referenceAccountFreeOnly(endpoint))
+        fun requiresFreeEditor() = managedFreeAtStart || CliImageScope.freeDuringTurn(sessionId) ||
+            !studio21 && (chatFreeOnly || scope() == CliImageScope.State.FREE_ONLY || images.referenceAccountFreeOnly(endpoint))
         val restricted = (sessionRestricted && !studio21) || requiresFreeEditor()
         val declared = images.declaredFree(endpoint)
         if (!OwnKeyImagePolicy.mayRequest(restricted, declared)) return@withContext freeOnly()

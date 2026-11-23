@@ -32,6 +32,7 @@ import java.util.concurrent.Executors
 import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.filterNotNull
@@ -899,6 +900,20 @@ class MediaOffloadImageTest {
         assertEquals(0, historical.editorPostCount)
     }
 
+    @Test fun `Studio reference must still respect a managed free-only turn`() = runBlocking {
+        val fixture = referenceFixture()
+        val turn = Job()
+        CliImageScope.markFreeTurn(fixture.sid, turn)
+        try {
+            assertEquals(R.string.nm_image_free_only_action, (fixture.run(freeOnly = true) as ReferenceImageEditor.Result.Blocked).message)
+            assertEquals(ImageOutcome.FREE_ONLY_BLOCKED, fixture.evidence?.outcome)
+            assertEquals(0, fixture.approvalCount)
+            assertEquals(0, fixture.editorPostCount)
+        } finally {
+            turn.cancel()
+        }
+    }
+
     @Test fun `T13 an uncertain send remains one attempt without a retry or fake image`() = runBlocking {
         val fixture = referenceFixture()
         fixture.failure = AgnesImageApi.Failure(AgnesImageApi.Problem.TIMEOUT)
@@ -1179,6 +1194,48 @@ class MediaOffloadImageTest {
         val paragraph = MediaPrompt.build("${agnes.model} via ${agnes.label}", null, "minis://settings/media")
         assertTrue(paragraph.contains(AgnesImages.DEFAULT))
         assertFalse(paragraph.contains("No image model is set"))
+    }
+
+    @Test fun `native Studio generation uses the selected route rather than an unrelated free generator`() = runBlocking {
+        assumeTrue(BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test")
+        val base = FakeImages().apply { modelCostAllowed = false; costAllowed = false }
+        val studio = endpoint.copy(instance = endpoint.instance.copy(customBaseURL = ProviderEndpoints.AGNES_BASE),
+            model = AgnesImages.DEFAULT)
+        val studioSelection = selection.copy(modelId = studio.model)
+        val sid = UUID.randomUUID().toString()
+        var studioPosts = 0
+        val permissions = mutableListOf<Pair<String, Boolean>>()
+        val images = object : MediaImageServices by base {
+            override fun mayChooseAgnes() = true
+            override fun hasDeclaredFreeImage() = true
+            override fun chooseDeclaredFree(excluded: Set<Pair<String, String>>) = selection
+            override fun declaredFree(endpoint: ImageGen.Endpoint) = endpoint.model == selection.modelId
+            override fun chooseScopedGeneration(freeOnly: Boolean) = studioSelection
+            override fun revalidate(selection: AutoImageSelection.Selection) = if (selection == studioSelection) studio else endpoint
+            override suspend fun scopedAgnes(
+                endpoint: ImageGen.Endpoint, references: List<ByteArray>, prompt: String, size: String,
+                consent: AgnesImageConsent, beforeRequest: (() -> Unit)?,
+            ): MediaPicture {
+                assertEquals(studio, endpoint)
+                assertTrue(references.isEmpty())
+                assertEquals("576x1024", size)
+                checkNotNull(beforeRequest).invoke()
+                consent.beforePost(endpoint, hasReference = false)
+                studioPosts++
+                return picture { it.write(byteArrayOf(1, 2, 3)); true }
+            }
+        }
+        val gate = testGate { ep, _, _, _, fresh -> permissions += ep.model to fresh; true }
+        val handler = MediaOffloadHandler(context(), images, gate)
+        val prompt = "Uma pessoa perto da janela em 9:16."
+        assertEquals(0, handler.generateImage(prompt, null, sid, chatFreeOnly = true).exitCode)
+        assertEquals(1, studioPosts)
+        assertEquals(0, base.submissions)
+        assertEquals(listOf(studio.model to true), permissions)
+        assertEquals(0, handler.generateImage(prompt, null, sid, freeOnly = true, chatFreeOnly = true).exitCode)
+        assertEquals(1, studioPosts)
+        assertEquals(1, base.submissions)
+        assertEquals(listOf(studio.model to true, selection.modelId to false), permissions)
     }
 
     @Test fun `an unavailable image pick blocks before permission even with a free and paid alternate`() = runBlocking {

@@ -208,7 +208,7 @@ class ReferenceRegressionInstrumentedTest {
             val reply = runBlocking {
                 val work = async(Dispatchers.IO) {
                     ImageShortcutRunner.run(shortcut.prompt, "Fixture refused", "Settings") { text ->
-                        ImageGenerationTool.execute(JSONObject().put("prompt", text).toString(), sid, context, freeOnly = true)
+                        ImageGenerationTool.execute(JSONObject().put("prompt", text).toString(), sid, context, chatFreeOnly = true)
                     }
                 }
                 try {

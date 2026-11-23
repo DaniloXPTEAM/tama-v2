@@ -1440,6 +1440,12 @@
     <string name="nm_image_request_failed">No se pudo completar la imagen. La solicitud puede haberse cobrado; no la repetiré sin un nuevo pedido.</string>
     <string name="nm_auto_image_missing">No registered image model currently meets all requirements: enabled and visible, a unique provider and model identity, usable credentials, a supported image route, confirmed generation capability, and separate automatic image permission. Open Settings → Models → Review model permissions and choose the provider and model.</string>
     <string name="nm_auto_image_changed">Image permission, account or configuration changed. No image request was sent; review the model permissions and try again.</string>
+    <string name="nm_agnes_image_model_operation">Agnes no aceptó este modelo, dirección u operación de imagen. Comprueba el ID exacto del modelo y los ajustes de imagen. No se repitió la solicitud.</string>
+    <string name="nm_agnes_image_network">Falló la conexión con Agnes. El resultado no se ha confirmado y no se repitió la solicitud.</string>
+    <string name="nm_agnes_image_server">El servidor de Agnes informó de un error. El resultado no se ha confirmado y no se repitió la solicitud.</string>
+    <string name="nm_agnes_image_non_json">Agnes no devolvió una respuesta de la API de imágenes. El resultado no se ha confirmado y no se repitió la solicitud.</string>
+    <string name="nm_agnes_image_retry_after">Agnes indica una espera de %1$d segundos.</string>
+    <string name="nm_agnes_reference_send_once">Enviar la foto original a Agnes una vez. Tamaño solicitado: %1$s.</string>
     <string name="nm_reference_edit_title">Editar con referencia</string>
     <string name="nm_reference_edit_attachment">Adjunta una sola imagen original legible en PNG, JPEG o WebP a este mensaje. No se envió ninguna solicitud de edición.</string>
     <string name="nm_reference_edit_route">El modelo de imagen configurado no tiene una ruta confirmada para esta edición con referencia. Revisa el modelo de imagen en Ajustes.</string>

@@ -254,6 +254,8 @@ class AgnesImageApiTest {
         val cases = listOf(
             Triple(503, """{"message":"busy"}""", AgnesImageApi.Problem.QUEUE),
             Triple(403, """{"error":{"message":"usage limit reached"}}""", AgnesImageApi.Problem.LIMIT),
+            // Historical CLI also must not record an exhausted interval as payment.
+            Triple(429, """{"error":{"message":"Insufficient credits","code":"insufficient_quota"}}""", AgnesImageApi.Problem.LIMIT),
             Triple(400, """{"message":"Insufficient credits"}""", AgnesImageApi.Problem.PAYMENT),
             Triple(402, "{}", AgnesImageApi.Problem.PAYMENT),
             Triple(200, """{"message":"Saldo insuficiente"}""", AgnesImageApi.Problem.PAYMENT),

@@ -1444,6 +1444,12 @@
     <string name="nm_image_request_failed">Imaginea nu a putut fi finalizată. Cererea poate fi taxată; nu o voi repeta fără o cerere nouă.</string>
     <string name="nm_auto_image_missing">No registered image model currently meets all requirements: enabled and visible, a unique provider and model identity, usable credentials, a supported image route, confirmed generation capability, and separate automatic image permission. Open Settings → Models → Review model permissions and choose the provider and model.</string>
     <string name="nm_auto_image_changed">Image permission, account or configuration changed. No image request was sent; review the model permissions and try again.</string>
+    <string name="nm_agnes_image_model_operation">Agnes nu a acceptat acest model, această adresă sau această operațiune pentru imagini. Verifică ID-ul exact al modelului și setările pentru imagini. Cererea nu a fost repetată.</string>
+    <string name="nm_agnes_image_network">Conexiunea la Agnes a eșuat. Rezultatul nu este confirmat, iar cererea nu a fost repetată.</string>
+    <string name="nm_agnes_image_server">Serverul Agnes a semnalat o eroare. Rezultatul nu este confirmat, iar cererea nu a fost repetată.</string>
+    <string name="nm_agnes_image_non_json">Agnes nu a returnat un răspuns de la API-ul pentru imagini. Rezultatul nu este confirmat, iar cererea nu a fost repetată.</string>
+    <string name="nm_agnes_image_retry_after">Agnes indică un timp de așteptare de %1$d secunde.</string>
+    <string name="nm_agnes_reference_send_once">Trimite fotografia originală o singură dată la Agnes. Dimensiunea solicitată: %1$s.</string>
     <string name="nm_reference_edit_title">Editează cu o referință</string>
     <string name="nm_reference_edit_attachment">Atașează un singur original PNG, JPEG sau WebP care poate fi citit. Nu s-a trimis nicio cerere de editare.</string>
     <string name="nm_reference_edit_route">Modelul de imagine configurat nu are o rută confirmată pentru această editare. Verifică modelul de imagine în Setări.</string>

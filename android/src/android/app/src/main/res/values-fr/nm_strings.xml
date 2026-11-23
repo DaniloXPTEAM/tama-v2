@@ -1441,6 +1441,12 @@
     <string name="nm_image_request_failed">L’image n’a pas pu être terminée. La demande peut avoir été facturée ; je ne la répéterai pas sans nouvelle demande.</string>
     <string name="nm_auto_image_missing">No registered image model currently meets all requirements: enabled and visible, a unique provider and model identity, usable credentials, a supported image route, confirmed generation capability, and separate automatic image permission. Open Settings → Models → Review model permissions and choose the provider and model.</string>
     <string name="nm_auto_image_changed">Image permission, account or configuration changed. No image request was sent; review the model permissions and try again.</string>
+    <string name="nm_agnes_image_model_operation">Agnes n’a pas accepté ce modèle, cette adresse ou cette opération d’image. Vérifiez l’identifiant exact du modèle et les paramètres d’image. La requête n’a pas été répétée.</string>
+    <string name="nm_agnes_image_network">La connexion à Agnes a échoué. Le résultat n’est pas confirmé et la requête n’a pas été répétée.</string>
+    <string name="nm_agnes_image_server">Le serveur d’Agnes a signalé une erreur. Le résultat n’est pas confirmé et la requête n’a pas été répétée.</string>
+    <string name="nm_agnes_image_non_json">Agnes n’a pas renvoyé de réponse de l’API d’images. Le résultat n’est pas confirmé et la requête n’a pas été répétée.</string>
+    <string name="nm_agnes_image_retry_after">Agnes indique un délai d’attente de %1$d secondes.</string>
+    <string name="nm_agnes_reference_send_once">Envoyer la photo originale une fois à Agnes. Dimensions demandées : %1$s.</string>
     <string name="nm_reference_edit_title">Modifier avec une référence</string>
     <string name="nm_reference_edit_attachment">Joignez une seule image originale lisible en PNG, JPEG ou WebP à ce message. Aucune demande de modification n’a été envoyée.</string>
     <string name="nm_reference_edit_route">Le modèle d’image configuré n’a pas de route confirmée pour cette modification. Vérifiez le modèle dans les paramètres.</string>

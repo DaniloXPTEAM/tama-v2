@@ -1448,6 +1448,12 @@
     <string name="nm_image_request_failed">Nie udało się ukończyć obrazu. Żądanie mogło zostać naliczone; nie powtórzę go bez nowej prośby.</string>
     <string name="nm_auto_image_missing">No registered image model currently meets all requirements: enabled and visible, a unique provider and model identity, usable credentials, a supported image route, confirmed generation capability, and separate automatic image permission. Open Settings → Models → Review model permissions and choose the provider and model.</string>
     <string name="nm_auto_image_changed">Image permission, account or configuration changed. No image request was sent; review the model permissions and try again.</string>
+    <string name="nm_agnes_image_model_operation">Agnes nie zaakceptował tego modelu obrazu, adresu lub działania. Sprawdź dokładny identyfikator modelu i ustawienia obrazu. Żądanie nie zostało ponowione.</string>
+    <string name="nm_agnes_image_network">Nie udało się połączyć z Agnes. Wynik nie został potwierdzony. Żądanie nie zostało ponowione.</string>
+    <string name="nm_agnes_image_server">Serwer Agnes zgłosił błąd. Wynik nie został potwierdzony. Żądanie nie zostało ponowione.</string>
+    <string name="nm_agnes_image_non_json">Agnes nie zwrócił odpowiedzi interfejsu API obrazów. Wynik nie został potwierdzony. Żądanie nie zostało ponowione.</string>
+    <string name="nm_agnes_image_retry_after">Agnes podaje czas oczekiwania w sekundach: %1$d.</string>
+    <string name="nm_agnes_reference_send_once">Wyślij oryginalne zdjęcie do Agnes tylko raz. Żądany rozmiar: %1$s.</string>
     <string name="nm_reference_edit_title">Edytuj z obrazem referencyjnym</string>
     <string name="nm_reference_edit_attachment">Dołącz do tej wiadomości jeden czytelny oryginał PNG, JPEG lub WebP. Nie wysłano żądania edycji.</string>
     <string name="nm_reference_edit_route">Wybrany model obrazu nie ma potwierdzonej ścieżki dla tej edycji. Sprawdź model obrazu w ustawieniach.</string>

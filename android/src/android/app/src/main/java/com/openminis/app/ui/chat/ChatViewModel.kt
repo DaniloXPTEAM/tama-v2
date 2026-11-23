@@ -7282,7 +7282,7 @@ class ChatViewModel(
             ) { prompt ->
                 ai.tama.tools.ImageGenerationTool.execute(
                     JSONObject().put("prompt", prompt).toString(), sid, context, ownKeyChat = ownKeyChat,
-                    freeOnly = nmFreeImageOnly(),
+                    chatFreeOnly = nmFreeImageOnly(),
                 )
             }
             kotlin.coroutines.coroutineContext.ensureActive()
@@ -12887,7 +12887,7 @@ class ChatViewModel(
             ReadImageTool.NAME -> executeReadImageTool(argsJson, nativeVision, auxiliaryRead, visionFreeOnly, owningSession) // nanoMuse
             ai.tama.tools.ImageGenerationTool.NAME ->
                 ai.tama.tools.ImageGenerationTool.execute(argsJson, activeSessionId, context, ownKeyChat = nmOwnKeyImageRequest(),
-                    freeOnly = freeImageOnly || nmFreeImageOnly())
+                    freeOnly = freeImageOnly, chatFreeOnly = nmFreeImageOnly())
             "shell_execute" -> executeShellCommand(argsJson, toolId, toolBlocks, assistantId, currentText)
             "browser_use" -> executeBrowserUseTool(argsJson, owningSession) // nanoMuse
             "memory_write" -> executeMemoryWriteTool(argsJson)

@@ -1440,6 +1440,12 @@
     <string name="nm_image_request_failed">Das Bild konnte nicht fertiggestellt werden. Die Anfrage kann berechnet worden sein; ohne neue Anfrage wird sie nicht wiederholt.</string>
     <string name="nm_auto_image_missing">No registered image model currently meets all requirements: enabled and visible, a unique provider and model identity, usable credentials, a supported image route, confirmed generation capability, and separate automatic image permission. Open Settings → Models → Review model permissions and choose the provider and model.</string>
     <string name="nm_auto_image_changed">Image permission, account or configuration changed. No image request was sent; review the model permissions and try again.</string>
+    <string name="nm_agnes_image_model_operation">Agnes hat dieses Bildmodell, diese Adresse oder diesen Vorgang nicht akzeptiert. Prüfe die genaue Modell-ID und die Bildeinstellungen. Die Anfrage wurde nicht wiederholt.</string>
+    <string name="nm_agnes_image_network">Die Verbindung mit Agnes ist fehlgeschlagen. Das Ergebnis ist nicht bestätigt. Die Anfrage wurde nicht wiederholt.</string>
+    <string name="nm_agnes_image_server">Der Agnes-Server hat einen Fehler gemeldet. Das Ergebnis ist nicht bestätigt. Die Anfrage wurde nicht wiederholt.</string>
+    <string name="nm_agnes_image_non_json">Agnes hat keine Antwort der Bild-API zurückgegeben. Das Ergebnis ist nicht bestätigt. Die Anfrage wurde nicht wiederholt.</string>
+    <string name="nm_agnes_image_retry_after">Agnes gibt eine Wartezeit von %1$d Sekunden an.</string>
+    <string name="nm_agnes_reference_send_once">Das Originalfoto einmal an Agnes senden. Angeforderte Größe: %1$s.</string>
     <string name="nm_reference_edit_title">Mit Referenz bearbeiten</string>
     <string name="nm_reference_edit_attachment">Hänge ein lesbares Originalbild als PNG, JPEG oder WebP an diese Nachricht an. Es wurde keine Bearbeitung gesendet.</string>
     <string name="nm_reference_edit_route">Für das eingestellte Bildmodell ist keine Route für diese Referenzbearbeitung bestätigt. Prüfe das Bildmodell in den Einstellungen.</string>

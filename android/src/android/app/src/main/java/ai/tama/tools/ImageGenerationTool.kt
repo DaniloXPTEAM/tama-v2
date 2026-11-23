@@ -36,14 +36,15 @@ object ImageGenerationTool {
     )
 
     suspend fun execute(
-        argsJson: String, sessionId: String, context: Context, ownKeyChat: Boolean = false, freeOnly: Boolean = false,
+        argsJson: String, sessionId: String, context: Context, ownKeyChat: Boolean = false,
+        freeOnly: Boolean = false, chatFreeOnly: Boolean = false,
     ): ToolExecutionResult {
         val title = context.getString(R.string.nm_models_image_title)
         val result = try {
             withContext(Dispatchers.IO) {
                 val attachments = if (parallel) File(context.filesDir, "minis-sessions/$sessionId/attachments") else null
                 execute(argsJson, title, attachments) { prompt, size ->
-                    MediaOffloadHandler(context).generateImage(prompt, size, sessionId, freeOnly)
+                    MediaOffloadHandler(context).generateImage(prompt, size, sessionId, freeOnly, chatFreeOnly)
                 }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {

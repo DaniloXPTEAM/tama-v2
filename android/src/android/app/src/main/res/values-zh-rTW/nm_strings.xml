@@ -1406,6 +1406,12 @@
     <string name="nm_image_request_failed">無法完成圖片。請求可能已收費；沒有新請求時不會重試。</string>
     <string name="nm_auto_image_missing">No registered image model currently meets all requirements: enabled and visible, a unique provider and model identity, usable credentials, a supported image route, confirmed generation capability, and separate automatic image permission. Open Settings → Models → Review model permissions and choose the provider and model.</string>
     <string name="nm_auto_image_changed">Image permission, account or configuration changed. No image request was sent; review the model permissions and try again.</string>
+    <string name="nm_agnes_image_model_operation">Agnes 不支援此圖片模型、網址或操作。請確認模型 ID 與圖片設定。應用程式未重送請求。</string>
+    <string name="nm_agnes_image_network">無法連線到 Agnes。結果尚未確認，應用程式未重送請求。</string>
+    <string name="nm_agnes_image_server">Agnes 伺服器回報錯誤。結果尚未確認，應用程式未重送請求。</string>
+    <string name="nm_agnes_image_non_json">Agnes 未傳回圖片 API 回應。結果尚未確認，應用程式未重送請求。</string>
+    <string name="nm_agnes_image_retry_after">Agnes 提示等待 %1$d 秒。</string>
+    <string name="nm_agnes_reference_send_once">將原始照片傳送給 Agnes 一次。請求尺寸：%1$s。</string>
     <string name="nm_reference_edit_title">依參考圖編輯</string>
     <string name="nm_reference_edit_attachment">請在此訊息附上一張可讀取的 PNG、JPEG 或 WebP 原圖。未送出編輯請求。</string>
     <string name="nm_reference_edit_route">目前的圖片模型沒有已確認的參考圖編輯路徑。請在設定中檢查圖片模型。</string>

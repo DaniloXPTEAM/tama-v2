@@ -4,6 +4,8 @@ All notable changes to nanoMuse. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- Matched the Agnes Image 2.1 Flash Studio requests in Android Test. Kept the chat import filter separate from one-call image approval and showed provider wait times without retrying.
+
 - Recognized recreation, wardrobe, pose, scene and composition requests as reference edits in Android Test. Ran Agnes image Quick Test and chat edits on the exact compatible model with one-call permission, without treating a trial as verified free use. Kept individual rejection details in the local diagnostic.
 
 - Kept explicit photo edits on the reference editor in Android Test when submitted with line breaks or from a shared draft. Rejected mismatched edit drafts locally and prevented standalone reference edits saved by older builds from replaying as vision chat.

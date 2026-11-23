@@ -1440,6 +1440,12 @@
     <string name="nm_image_request_failed">Görüntü tamamlanamadı. İstek ücretlendirilmiş olabilir; yeni bir istek olmadan tekrar denemeyeceğim.</string>
     <string name="nm_auto_image_missing">No registered image model currently meets all requirements: enabled and visible, a unique provider and model identity, usable credentials, a supported image route, confirmed generation capability, and separate automatic image permission. Open Settings → Models → Review model permissions and choose the provider and model.</string>
     <string name="nm_auto_image_changed">Image permission, account or configuration changed. No image request was sent; review the model permissions and try again.</string>
+    <string name="nm_agnes_image_model_operation">Agnes bu görsel modelini, adresi veya işlemi kabul etmedi. Model kimliğini ve görsel ayarlarını kontrol edin. İstek yinelenmedi.</string>
+    <string name="nm_agnes_image_network">Agnes bağlantısı başarısız oldu. Sonuç doğrulanmadı ve istek yinelenmedi.</string>
+    <string name="nm_agnes_image_server">Agnes sunucusu bir hata bildirdi. Sonuç doğrulanmadı ve istek yinelenmedi.</string>
+    <string name="nm_agnes_image_non_json">Agnes, görsel API yanıtı döndürmedi. Sonuç doğrulanmadı ve istek yinelenmedi.</string>
+    <string name="nm_agnes_image_retry_after">Agnes, %1$d saniye bekleme süresi bildirdi.</string>
+    <string name="nm_agnes_reference_send_once">Orijinal fotoğrafı Agnes’e bir kez gönder. İstenen boyut: %1$s.</string>
     <string name="nm_reference_edit_title">Referansla düzenle</string>
     <string name="nm_reference_edit_attachment">Bu mesaja okunabilen tek bir özgün PNG, JPEG veya WebP ekleyin. Düzenleme isteği gönderilmedi.</string>
     <string name="nm_reference_edit_route">Ayarlanan görsel modelinde bu düzenleme için doğrulanmış bir yol yok. Ayarlarda görsel modelini kontrol edin.</string>
