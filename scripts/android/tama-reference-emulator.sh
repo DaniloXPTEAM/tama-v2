@@ -2,32 +2,47 @@
 # Disposable CI guest only. Local APKs and raw instrumentation output never leave the runner.
 set -euo pipefail
 umask 077
-[[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REPOSITORY:-} == DaniloXPTEAM/tama-v2 ]]
-[[ ${GITHUB_REF:-} == refs/heads/arena/a4704b56-tama-v2 ]]
+refuse_guest() {
+    # Only fixed stages, not adb output, identifiers or guest state.
+    printf '::error title=Isolated emulator preflight::%s. No APK installed.\n' "$1"
+    exit 1
+}
+[[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REPOSITORY:-} == DaniloXPTEAM/tama-v2 ]] || refuse_guest 'Unexpected runner'
+[[ ${GITHUB_REF:-} == refs/heads/arena/a4704b56-tama-v2 ]] || refuse_guest 'Unexpected branch'
 serial=emulator-5554
 export ANDROID_SERIAL="$serial"
 mapfile -t devices < <(adb devices | awk 'NR > 1 && NF {print $1, $2}')
-[[ ${#devices[@]} == 1 && ${devices[0]} == "$serial device" ]]
+[[ ${#devices[@]} == 1 && ${devices[0]} == "$serial device" ]] || refuse_guest 'Expected one connected emulator'
 adb_guest() { adb -s "$serial" "$@"; }
 property() { adb_guest shell getprop "$1" | tr -d '\r'; }
-[[ $(property ro.kernel.qemu) == 1 && $(property ro.build.version.sdk) == 35 ]]
-[[ $(property ro.product.cpu.abi) == x86_64 ]]
-[[ $(property ro.build.type) == userdebug || $(property ro.build.type) == eng ]]
+[[ $(property ro.kernel.qemu) == 1 && $(property ro.build.version.sdk) == 35 ]] || refuse_guest 'Unexpected emulator or API level'
+[[ $(property ro.product.cpu.abi) == x86_64 ]] || refuse_guest 'Unexpected emulator architecture'
+[[ $(property ro.build.type) == userdebug || $(property ro.build.type) == eng ]] || refuse_guest 'Emulator is not a debug guest'
 
-# Fail before installing either APK if the guest cannot be made loopback-only.
-adb_guest root
-adb_guest wait-for-device
-[[ $(adb_guest shell id -u | tr -d '\r') == 0 ]]
-adb_guest shell 'svc wifi disable; svc data disable'
-adb_guest shell 'iptables -w -I OUTPUT 1 ! -o lo -j DROP && ip6tables -w -I OUTPUT 1 ! -o lo -j DROP'
+# root acknowledges the request before adbd has necessarily restarted.
+# Wait for the new daemon, not just any device, and never install without the fence.
+adb_guest root >/dev/null 2>&1 || refuse_guest 'Could not request root on the disposable guest'
+root_ready=false
+for ((attempt=0; attempt<20; attempt++)); do
+    if uid=$(timeout 3 adb -s "$serial" shell id -u 2>/dev/null | tr -d '\r') && [[ "$uid" == 0 ]]; then
+        root_ready=true
+        break
+    fi
+    sleep 1
+done
+[[ "$root_ready" == true ]] || refuse_guest 'Root daemon did not become ready'
+adb_guest shell 'svc wifi disable; svc data disable' >/dev/null 2>&1 || refuse_guest 'Could not disable guest radios'
+adb_guest shell 'iptables -w -I OUTPUT 1 ! -o lo -j DROP && ip6tables -w -I OUTPUT 1 ! -o lo -j DROP' >/dev/null 2>&1 ||
+    refuse_guest 'Could not set both loopback fences'
 check_fence() {
     adb_guest shell 'iptables -w -C OUTPUT ! -o lo -j DROP && ip6tables -w -C OUTPUT ! -o lo -j DROP'
 }
-check_fence
-[[ -z $(adb_guest reverse --list) ]]
-packages=$(adb_guest shell pm list packages | tr -d '\r')
-! grep -Eq '^package:ai\.tama\.assistant(\.|$)' <<< "$packages" || exit 1
-adb_guest shell wm dismiss-keyguard
+check_fence >/dev/null 2>&1 || refuse_guest 'Loopback fence verification failed'
+reverse=$(adb_guest reverse --list 2>/dev/null) || refuse_guest 'Could not check reverse ports'
+[[ -z "$reverse" ]] || refuse_guest 'Unexpected reverse port'
+packages=$(adb_guest shell pm list packages 2>/dev/null | tr -d '\r') || refuse_guest 'Package service not ready'
+! grep -Eq '^package:ai\.tama\.assistant(\.|$)' <<< "$packages" || refuse_guest 'Not a clean emulator installation'
+adb_guest shell wm dismiss-keyguard >/dev/null 2>&1 || refuse_guest 'Could not unlock the test guest'
 
 out="$RUNNER_TEMP/tama-reference-evidence"
 mkdir -- "$out"
