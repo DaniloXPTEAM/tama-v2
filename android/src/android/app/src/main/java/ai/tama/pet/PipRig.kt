@@ -30,6 +30,18 @@ internal class PipRig(private val bitmap: Bitmap, stage: PetStage) {
     private val tail = FloatArray(VERTICES)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val mouth = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF674524.toInt() }
+    // Keep the mesh on a bounded software raster. The window sees only a regular bitmap blit,
+    // rather than a hardware mesh recorded and submitted again for each change of expression.
+    private val raster = Bitmap.createBitmap(bitmap.width + 2 * PAD, bitmap.height + 2 * PAD, Bitmap.Config.ARGB_8888)
+        .apply { density = Bitmap.DENSITY_NONE }
+    private val rasterCanvas = Canvas(raster).apply { translate(PAD.toFloat(), PAD.toFloat()) }
+    private var lastHeadX = Float.POSITIVE_INFINITY
+    private var lastHeadY = 0f
+    private var lastGazeX = 0f
+    private var lastGazeY = 0f
+    private var lastWing = 0f
+    private var lastTail = 0f
+    private var lastClose = 0f
 
     init {
         for (i in 0 until VERTICES) {
@@ -54,32 +66,51 @@ internal class PipRig(private val bitmap: Bitmap, stage: PetStage) {
         (1f - PipMotion.smooth((abs(x - eye.x) - eye.rx) / (eye.rx + 5f))) *
             (1f - PipMotion.smooth((abs(y - eye.y) - eye.ry) / (eye.ry + 9f)))
 
-    /** Fixed arrays and one bitmap draw. No frame bitmaps, shader compilation or decoding here. */
-    fun draw(canvas: Canvas, viewWidth: Float, viewHeight: Float, frame: PipFrame, lid: Float) {
-        val fit = minOf(viewWidth / width, viewHeight / height)
+    private fun updateRaster(frame: PipFrame, lid: Float) {
         val headX = frame.headX * width
         val headY = frame.headY * height
         val gazeX = frame.gazeX * width * .012f * (1f - lid)
         val gazeY = frame.gazeY * height * .005f * (1f - lid)
+        val close = lid.coerceIn(0f, 1f) * .94f
+        // The whole body still breathes every tick. Only deform the texture again when a
+        // local change reaches a fraction of a source pixel; otherwise reuse the last raster.
+        if (abs(headX - lastHeadX) < .25f && abs(headY - lastHeadY) < .25f &&
+            abs(gazeX - lastGazeX) < .25f && abs(gazeY - lastGazeY) < .25f &&
+            abs(frame.wing - lastWing) < .024f && abs(frame.tail - lastTail) < .027f &&
+            abs(close - lastClose) < .018f) return
+        lastHeadX = headX
+        lastHeadY = headY
+        lastGazeX = gazeX
+        lastGazeY = gazeY
+        lastWing = frame.wing
+        lastTail = frame.tail
+        lastClose = close
         val wingDy = frame.wing * height * .032f
         val tailDy = frame.tail * height * .027f
         val wingDx = frame.wing * width * .026f * art.side
         val tailDx = frame.tail * width * .022f * art.side
-        val close = lid.coerceIn(0f, 1f) * .94f
         for (i in 0 until VERTICES) {
             vertices[i * 2] = base[i * 2] + head[i] * headX + eye[i] * gazeX + wing[i] * wingDx + tail[i] * tailDx
             vertices[i * 2 + 1] = base[i * 2 + 1] + head[i] * headY + eye[i] * gazeY +
                 lidDy[i] * close - wing[i] * wingDy + tail[i] * tailDy
         }
+        raster.eraseColor(0)
+        rasterCanvas.drawBitmapMesh(bitmap, COLS, ROWS, vertices, 0, null, 0, paint)
+    }
+
+    /** Fixed vectors and one reusable raster: no decoding or buffer allocation per frame. */
+    fun draw(canvas: Canvas, viewWidth: Float, viewHeight: Float, frame: PipFrame, lid: Float) {
+        updateRaster(frame, lid)
+        val fit = minOf(viewWidth / width, viewHeight / height)
         val saved = canvas.save()
         canvas.translate(viewWidth * .5f + frame.shift * viewHeight, viewHeight * (1f - frame.lift))
         canvas.rotate(frame.tilt)
         canvas.scale(fit * (1f + .44f * frame.stretch), fit * (1f + frame.stretch))
         canvas.translate(-width * .5f, -height)
-        canvas.drawBitmapMesh(bitmap, COLS, ROWS, vertices, 0, null, 0, paint)
+        canvas.drawBitmap(raster, -PAD.toFloat(), -PAD.toFloat(), paint)
         if (frame.yawn > .02f) {
-            val x = art.mouthX + headX
-            val y = art.mouthY + headY + frame.yawn * 2f
+            val x = art.mouthX + lastHeadX
+            val y = art.mouthY + lastHeadY + frame.yawn * 2f
             val rx = width * (.014f + .014f * frame.yawn)
             val ry = height * (.003f + .012f * frame.yawn)
             mouth.alpha = (200 * frame.yawn).toInt()
@@ -89,6 +120,7 @@ internal class PipRig(private val bitmap: Bitmap, stage: PetStage) {
     }
 
     companion object {
+        private const val PAD = 24
         private const val COLS = 42
         private const val ROWS = 56
         const val VERTICES = (COLS + 1) * (ROWS + 1)

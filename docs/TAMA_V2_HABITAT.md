@@ -14,7 +14,7 @@ O Pip usa a mesma arte das seis fases. Ele respira, pisca em intervalos variados
 | Tarefa em curso | Atenção voltada ao trabalho, sem alterar a execução do agente. |
 | Resultado registrado | Sucesso tem uma comemoração curta. Erro dá um recuo suave. Cancelamento ou resultado desconhecido volta ao repouso sem comemorar. |
 
-A presença lê as necessidades e os resultados já existentes. Não muda a regra de morte, decadência, renascimento, cuidados ou recompensas; a pose é recalculada quando a tela volta. Não chama modelos nem gera vídeos. A animação local fica limitada a 30 atualizações por segundo, para ao sair de vista ou pausar a tela e respeita a opção de desligar animações do Android. Não foram adicionados controles, atividades ou recompensas da P2 em diante.
+A presença lê as necessidades e os resultados já existentes. Não muda a regra de morte, decadência, renascimento, cuidados ou recompensas; a pose é recalculada quando a tela volta. Não chama modelos nem gera vídeos. A deformação usa um buffer reaproveitado por figura, e a janela recebe uma imagem comum, sem malha acelerada. A animação local fica limitada a 30 atualizações por segundo, para ao sair de vista ou pausar a tela e respeita a opção de desligar animações do Android. Não foram adicionados controles, atividades ou recompensas da P2 em diante.
 
 ## Cuidado e progresso
 

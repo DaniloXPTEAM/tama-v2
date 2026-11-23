@@ -17,6 +17,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Rect
+import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.MotionEvent
@@ -290,6 +291,9 @@ class PipDemoInstrumentedTest {
     private val fixture = PipFixture()
     private val instrumentation get() = fixture.instrumentation
     private val automation get() = instrumentation.uiAutomation
+    private fun recordPhase(phase: String) {
+        instrumentation.sendStatus(2, Bundle().apply { putString("tama_pip_stage", phase) })
+    }
 
     @Before fun prepare() = fixture.prepare()
     @After fun cleanFixture() = fixture.clean()
@@ -332,6 +336,7 @@ class PipDemoInstrumentedTest {
         val target = fixture.target
         val intent = Intent(target, ComponentActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val activity = instrumentation.startActivitySync(intent) as ComponentActivity
+        recordPhase("ACTIVITY_STARTED")
         try {
             instrumentation.runOnMainSync {
                 PetStore.load(fixture.context)
@@ -345,9 +350,11 @@ class PipDemoInstrumentedTest {
                 }
             }
             val expand = Rect().also(find(R.string.nm_habitat_expand)::getBoundsInScreen)
+            recordPhase("HABITAT_LAID_OUT")
             tap(expand, .5f, .5f)
             find(R.string.nm_habitat_shrink)
             val pet = Rect().also(find(R.string.tama_pet_face_description)::getBoundsInScreen)
+            recordPhase("EXPANDED_PIP_VISIBLE")
             assertTrue("Visible Pip touch target", pet.width() > 20 && pet.height() > 20)
             record(pet)
         } finally {
@@ -373,6 +380,7 @@ class PipDemoInstrumentedTest {
             SystemClock.sleep(ms)
         }
         ParcelFileDescriptor.AutoCloseInputStream(recording).use { videoStatus ->
+            recordPhase("RECORDER_STARTED")
             cue("IDLE", 3_100L)
             val memory = android.os.Debug.MemoryInfo().also(android.os.Debug::getMemoryInfo)
             File(target.cacheDir, "tama-pip-metrics.txt").writeText(
@@ -404,6 +412,7 @@ class PipDemoInstrumentedTest {
             }
             cue("TIRED", 3_800L)
             videoStatus.readBytes()
+            recordPhase("RECORDER_ENDED")
             ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(
                 "dumpsys gfxinfo ai.tama.assistant.tamav2test",
             )).bufferedReader().useLines { lines ->
