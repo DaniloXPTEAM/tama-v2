@@ -43,8 +43,7 @@ for pair in "tamaTest:$app" "androidTest/tamaTest:$app.test"; do
     grep -qx Success "$raw/install.log"
 done
 guest shell wm dismiss-keyguard >/dev/null
-guest shell wm size 720x1280
-guest shell wm density 280
+# Keep the AVD display at its native profile. Only screenrecord downsizes the capture.
 guest shell settings put global animator_duration_scale 1
 printf 'source=%s\napi=35\nabi=x86_64\nnetwork=loopback_only_ipv4_ipv6\n' "$GITHUB_SHA" > "$out/test-summary.txt"
 run_test() {

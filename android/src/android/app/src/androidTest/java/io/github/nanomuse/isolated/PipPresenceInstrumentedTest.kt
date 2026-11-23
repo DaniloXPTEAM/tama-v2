@@ -349,6 +349,7 @@ class PipDemoInstrumentedTest {
                     }
                 }
             }
+            recordPhase("COMPOSITION_INSTALLED")
             val expand = Rect().also(find(R.string.nm_habitat_expand)::getBoundsInScreen)
             recordPhase("HABITAT_LAID_OUT")
             tap(expand, .5f, .5f)

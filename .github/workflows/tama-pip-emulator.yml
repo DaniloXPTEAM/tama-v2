@@ -119,7 +119,7 @@ jobs:
           disk-size: 6G
           disable-spellchecker: true
           disable-animations: false
-          emulator-options: -no-window -gpu swiftshader_indirect -feature -Vulkan -cores 2 -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
+          emulator-options: -no-window -gpu swiftshader -feature -Vulkan -cores 2 -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
           script: bash scripts/android/tama-pip-emulator.sh
       - name: Report sanitized timing and test facts
         if: ${{ !cancelled() }}
