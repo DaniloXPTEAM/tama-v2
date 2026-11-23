@@ -38,6 +38,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.openminis.app.BuildConfig
 import com.openminis.app.MinisApp
 import com.openminis.app.R
+import com.openminis.app.data.db.compositeEntryKey
 import com.openminis.app.data.model.LLMModel
 import com.openminis.app.data.model.ModelEntry
 import com.openminis.app.data.model.ProviderCredential
@@ -117,12 +118,32 @@ class ReferenceEditScreenInstrumentedTest {
                 try {
                     assertTrue(providers.addApiKeyInstanceChecked(text, "fixture-text-key"))
                     assertTrue(providers.addApiKeyInstanceChecked(editor, "fixture-editor-key"))
-                    val laguna = ModelEntry(text.id, LLMModel("poolside/laguna-xs-2.1", "Laguna XS 2.1", "fixture",
+                    fun registerTextModel(model: LLMModel): ModelEntry {
+                        val draft = ModelEntry(text.id, model)
+                        providers.addEntry(draft)
+                        // Room publishes a composite entry ID, not the draft's random UUID.
+                        // Prove that the same review API used by Settings rejects the draft.
+                        val live = checkNotNull(providers.instance(text.id))
+                        assertNull(providers.nmBeginAutoReview(AutoModelStore.identity(draft, live)))
+                        return providers.entriesFor(text.id).single { it.model.id == model.id }.also {
+                            assertEquals(compositeEntryKey(live.id, model.id), it.id)
+                            assertNotEquals(draft.id, it.id)
+                        }
+                    }
+                    fun saveReview(entry: ModelEntry, chat: Boolean, image: Boolean) {
+                        val instance = checkNotNull(providers.instance(entry.providerInstanceId))
+                        val identity = AutoModelStore.identity(entry, instance)
+                        val review = checkNotNull(providers.nmBeginAutoReview(identity))
+                        assertTrue(providers.nmSaveAutoReview(review, chat, image, emptyMap()))
+                        val saved = checkNotNull(providers.nmBeginAutoReview(identity))
+                        assertEquals(chat, saved.chatApproved)
+                        assertEquals(image, saved.imageApproved)
+                    }
+                    val laguna = registerTextModel(LLMModel("poolside/laguna-xs-2.1", "Laguna XS 2.1", "fixture",
                         inputModalities = listOf("text"), outputModalities = listOf("text")))
-                    providers.addEntry(laguna)
-                    AutoModelStore.setApproved(context, AutoModelStore.identity(laguna, text), true)
+                    saveReview(laguna, chat = true, image = false)
                     val compatible = providers.entriesFor(editor.id).single { it.model.id == AgnesImages.DEFAULT }
-                    AutoModelStore.setImageApproved(context, AutoModelStore.identity(compatible, editor), true)
+                    saveReview(compatible, chat = false, image = true)
                     AutoModelStore.setEnabled(context, true)
                     permission.setLevel("image_generation", OffloadPermissionManager.PermissionLevel.ASK_ONCE)
                     val sid = runBlocking {
@@ -360,17 +381,13 @@ class ReferenceEditScreenInstrumentedTest {
                     }
                     evidence.step("DESCRIPTION_STAYS_IN_VISION") {
                         // Two proven native-vision entries, but different gates for this same attempt.
-                        val needsReview = ModelEntry(text.id, LLMModel("fixture-vision-no-consent", "Needs review", "fixture",
+                        val needsReview = registerTextModel(LLMModel("fixture-vision-no-consent", "Needs review", "fixture",
                             inputModalities = listOf("text", "image"), outputModalities = listOf("text")))
-                        val paymentRefused = ModelEntry(text.id, LLMModel("fixture-vision-payment-refused", "Payment refused", "fixture",
+                        val paymentRefused = registerTextModel(LLMModel("fixture-vision-payment-refused", "Payment refused", "fixture",
                             inputModalities = listOf("text", "image"), outputModalities = listOf("text")))
-                        providers.addEntry(needsReview)
-                        providers.addEntry(paymentRefused)
+                        saveReview(needsReview, chat = false, image = true)
+                        saveReview(paymentRefused, chat = true, image = false)
                         val live = checkNotNull(providers.instance(text.id))
-                        AutoModelStore.setImageApproved(context, AutoModelStore.identity(needsReview, live), true)
-                        val approved = AutoModelStore.identity(paymentRefused, live)
-                        AutoModelStore.setApproved(context, approved, true)
-                        assertTrue(AutoModelStore.approved(context, approved))
                         // Set only the local fact a simulated payment refusal would record. No request is sent.
                         providers.tamaRecordPaymentRefusal(live.id, paymentRefused.model.id, AutoModelRuntime.accountVersion(live.id))
                         assertTrue(providers.tamaPaymentRefused(live.id, paymentRefused.model.id))
@@ -398,6 +415,15 @@ class ReferenceEditScreenInstrumentedTest {
                             assertTrue(noConsent.missing.isEmpty() && payment.missing.isEmpty())
                         }
                         assertEquals(setOf(DiagnosticReport.Requirement.VISION), row(laguna).missing)
+                        assertTrue(row(laguna).approved)
+                        // The chat message must attribute each refusal just like the diagnostic.
+                        val message = reopened.messages.value.last { it.role == "assistant" }.content
+                        assertTrue(message.startsWith(context.getString(R.string.nm_auto_cap_vision) + ": "))
+                        val lines = message.lineSequence().toList()
+                        assertTrue("• C${noConsent.slot}: ${context.getString(R.string.nm_auto_reason_consent)}" in lines)
+                        assertTrue("• C${payment.slot}: ${context.getString(R.string.nm_free_paid_action)}" in lines)
+                        assertEquals(1, lines.count { it.startsWith("• C${noConsent.slot}:") })
+                        assertEquals(1, lines.count { it.startsWith("• C${payment.slot}:") })
                         assertNull(permission.pendingRequest.value)
                         assertEquals(1, submissions.get())
                         assertEquals(0, server.posts.size)

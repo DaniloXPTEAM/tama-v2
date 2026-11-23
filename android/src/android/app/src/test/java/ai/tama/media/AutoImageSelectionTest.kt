@@ -317,8 +317,20 @@ class AutoImageSelectionTest {
                 assertEquals(0, server.requestCount)
                 Mockito.`when`(f.repo.tamaPaymentRefused(agnes.id, AgnesImages.DEFAULT)).thenReturn(false)
 
+                val deniedEdit = async { send() }
+                val denialDialog = withTimeout(5_000) { manager.pendingRequest.filterNotNull().first() }
+                assertTrue(denialDialog.oneTimeOnly)
+                manager.respondToRequest(denialDialog.requestId, OffloadPermissionManager.Response.DENY_SESSION)
+                assertTrue(withTimeout(8_000) { deniedEdit.await() } is ReferenceImageEditor.Result.Blocked)
+                assertEquals(DiagnosticReport.ImageApproval.NOT_GRANTED, evidence?.approval)
+                assertEquals(DiagnosticReport.ImageDispatch.NOT_SENT, evidence?.dispatch)
+                assertEquals(row().slot, selection().selectedSlot)
+                assertEquals(0, server.requestCount)
+                manager.clearSessionGrants(sid) // The next independent case starts without the test's session denial.
+
                 val work = async { send() }
                 val dialog = withTimeout(5_000) { manager.pendingRequest.filterNotNull().first() }
+                assertNotEquals(denialDialog.requestId, dialog.requestId)
                 assertEquals(sid, dialog.sessionId)
                 assertTrue(dialog.oneTimeOnly)
                 assertTrue(dialog.toolTitle.contains("Edit with a reference"))
