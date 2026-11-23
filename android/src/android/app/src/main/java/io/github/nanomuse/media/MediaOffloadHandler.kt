@@ -470,15 +470,18 @@ class MediaOffloadHandler internal constructor(
 
     private fun imageRouteError(problem: CustomImageRoute.Problem, retryAfterSeconds: Int? = null): NativeOffloadResult {
         val retry = CustomImageRoute.retryAfter(problem, retryAfterSeconds)
-        val message = context.getString(problem.message)
+        val receipt = JSONObject().put("ok", false).put("error", problem.code)
+        if (retry == null) {
+            receipt.put("message", context.getString(problem.message))
+        } else {
+            receipt.put("message", CustomImageRoute.withRetryHint(context, context.getString(problem.message), retry))
+            receipt.put("retry_after_seconds", retry)
+        }
         return NativeOffloadResult(
             if (problem == CustomImageRoute.Problem.ENDPOINT_REJECTED ||
                 (problem.code.startsWith("agnes_image_") && problem != CustomImageRoute.Problem.AGNES_UNAVAILABLE)) 1 else 3,
-            JSONObject().put("ok", false).put("error", problem.code)
-                .put("message", if (retry == null) message else CustomImageRoute.withRetryHint(context, message, retry))
-                .put("settings", MediaModels.DEEP_LINK)
-                .put("tell_user", ImageFailureInstruction.forCode(problem.code))
-                .put("retry_after_seconds", retry).toString(2) + "\n",
+            receipt.put("settings", MediaModels.DEEP_LINK)
+                .put("tell_user", ImageFailureInstruction.forCode(problem.code)).toString(2) + "\n",
         )
     }
 
