@@ -16,6 +16,10 @@ O Pip usa a mesma arte das seis fases. Ele respira, pisca em intervalos variados
 
 A presença lê as necessidades e os resultados já existentes. Não muda a regra de morte, decadência, renascimento, cuidados ou recompensas; a pose é recalculada quando a tela volta. Não chama modelos nem gera vídeos. A deformação usa um buffer reaproveitado por figura, e a janela recebe uma imagem comum, sem malha acelerada. A animação local fica limitada a 30 atualizações por segundo, para ao sair de vista ou pausar a tela e respeita a opção de desligar animações do Android. Não foram adicionados controles, atividades ou recompensas da P2 em diante.
 
+### Estado da verificação P1
+
+A [execução isolada `45270850702`](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45270850702) no Android 15 `x86_64` (`9648a99`) gravou a demo real com a rede do guest restrita a loopback. Controle, demo, 8 testes de persistência e movimento reduzido passaram. As suítes de presença (retorno da satisfação ao sono) e Habitat (atividade e restauração de cenário) ainda têm falhas. Na gravação, CPU do processo de 774 ms em 3.220 ms de repouso, PSS de 265.445 KiB e 143 de 148 quadros com jank em `gfxinfo`. A renderização por software e a gravação concorrente não isolam o desempenho do Pip no aparelho. A P1 não foi aprovada; a P2 não começou.
+
 ## Cuidado e progresso
 
 - O cartão principal mostra o nome, o nível, o XP real e o avatar do pet. O botão no canto amplia o cenário. Uma foto, emoji ou vídeo já configurado como avatar continua sendo usado.

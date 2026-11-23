@@ -28,4 +28,16 @@ No host, a frase exata passou de `CHAT_WITH_IMAGE` na `.5` para `REFERENCE_EDIT`
 
 A fixture abre **Anexar → Escolher fotos e vídeos** no compositor, entrega um `content://` com PNG sintético ao callback real e envia a legenda pelo botão da conversa. Só a resposta do seletor de sistema é simulada; não se injeta o anexo diretamente na VM nem se chama a ferramenta fora do chat. O relato físico não identifica origem ou formato do arquivo, então a fixture não tenta adivinhar esses detalhes. O mesmo caminho de anexo é usado no controle de leitura. Os marcos `COMPOSER_SETTING_EDIT` e `COMPOSER_SETTING_DENIAL` verificam diálogo de envio do original, um POST ao permitir, zero POST novo ao negar e pixels do resultado no chat. A execução no emulador é evidência distinta da prova JVM.
 
+[Candidato `6ff4883`, CI Android isolado `45272109691`](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45272109691), job `138034312263`: **7/7 testes passaram**, incluindo leitura pelo compositor, edição da frase exata, negação e chat Normal. Os dois APKs de depuração e suas instrumentações foram conferidos no guest descartável Android 15 `x86_64`. A cerca IPv4/IPv6 foi confirmada antes e depois. Foram verificados oito PNGs sintéticos, incluindo `reference-setting-result.png`; zero artefatos retidos no CI.
+
+| Critério da regressão | Evidência no candidato |
+|---|---|
+| Intenção de edição com referência | A legenda exata gerou um turno de referência pelo botão Enviar; a operação ficou em `REFERENCE_EDIT`. O controle de leitura continuou em `AUTOMATIC_VISION`. |
+| Editor exato | A seleção Auto escolheu `agnes-image-2.1-flash`, sem usar visão ou o modelo de chat. |
+| Autorização | O diálogo mostrou o envio do original uma vez e o ID exato. Zero POST antes do consentimento e na nova tentativa negada. |
+| Original e contrato | Um POST ao permitir, somente em loopback, com PNG byte a byte, `image` na raiz, `extra_body.response_format="url"` e `n:1`. |
+| Custo | Preço continuou não confirmado, filtro de chat ligado na conta Agnes e permissões genéricas de custo desligadas. A autorização individual foi exigida. Isso não prova preço zero. |
+| Exibição | O teste viu os pixels da nova cena no chat, e a captura foi validada no runner. |
+| Isolamento dos outros fluxos | Nenhum arquivo de provedor, transporte, custo ou visão foi alterado. Passaram controles da leitura e do Normal no Android, e as suítes de mídia e transporte com fixtures no host. |
+
 Pip/Habitat é uma frente separada. Nada foi enviado à Agnes real, instalado no POCO ou distribuído para esta incidência. A `.5` continua fisicamente reprovada; um resultado sintético não é nova homologação.
