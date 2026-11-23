@@ -73,8 +73,8 @@ jobs:
               fi
               # A dependency fetch can fail before compilation. Retry only this
               # build phase once, without logging URLs or raw Gradle output.
-              if [[ "$attempt" == 1 ]] && ! grep -Eq '^e: (file:|/)' "$log" &&
-                grep -Eqi 'Could not (download|GET|HEAD)|Connection timed out|UnknownHostException' "$log"; then
+              if [[ "$attempt" == 1 ]] && ! grep -Eq '^e: .*app/src/.*[.]kt:' "$log" &&
+                grep -Eqi 'Could not (download|GET|HEAD|resolve all (files|artifacts|dependencies) for configuration)|Connection timed out|UnknownHostException' "$log"; then
                 printf '::warning::Dependency fetch failed while assembling %s. Retrying once.\n' "$variant"
                 continue
               fi

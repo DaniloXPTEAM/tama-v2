@@ -2,15 +2,9 @@ package io.github.nanomuse.isolated
 
 import ai.tama.diagnostics.DiagnosticReport
 import ai.tama.media.AgnesImages
-import ai.tama.media.AndroidMediaImageServices
-import ai.tama.media.MediaImageServices
-import ai.tama.media.MediaPicture
-import ai.tama.media.ReferenceImageEditor
 import ai.tama.pricing.ModelCostGuard
 import ai.tama.providers.ProviderEndpoints
 import ai.tama.router.AutoModelStore
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
@@ -51,10 +45,8 @@ import com.openminis.app.ui.chat.addAttachment
 import com.openminis.app.ui.theme.MinisTheme
 import io.github.nanomuse.avatar.ImageGen
 import java.io.File
-import java.io.OutputStream
 import java.util.Base64
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -63,7 +55,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Actual composer entry, Room, one-time dialog and Coil rendering. Only the image service reply is synthetic. */
+/** Chat ViewModel, Room, one-time dialog and Coil using the production client on loopback. */
 @RunWith(AndroidJUnit4::class)
 class ReferenceEditJourneyInstrumentedTest {
     companion object {
@@ -85,7 +77,6 @@ class ReferenceEditJourneyInstrumentedTest {
         val blue = Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAD0lEQVR4nGNgYPgPQzAWADXeBfvilmCeAAAAAElFTkSuQmCC")
         val localPhoto = File.createTempFile("ref-fixture-", ".png", context.cacheDir).apply { writeBytes(photo) }
         val caption = "enviando de novo a imagens e referência. mantenha a mesma modelo só mude a roupa dela"
-        val submissions = AtomicInteger()
         val agnes = ProviderInstance(UUID.randomUUID().toString(), "Agnes fixture", ProviderType.openAI,
             ProviderCredential.apiKey, customBaseURL = ProviderEndpoints.AGNES_BASE)
         val approvals = OffloadPermissionManager
@@ -97,6 +88,8 @@ class ReferenceEditJourneyInstrumentedTest {
         var sid: String? = null
         try {
             LocalOpenAiFixture().use { chatServer ->
+                chatServer.replyImage(blue)
+                ImageGen.nmAgnesWireFixture = chatServer.agnesClient()
                 val chat = ProviderInstance(UUID.randomUUID().toString(), "Text fixture", ProviderType.openAI,
                     ProviderCredential.apiKey, customBaseURL = chatServer.baseUrl + "/v1")
                 try {
@@ -118,23 +111,7 @@ class ReferenceEditJourneyInstrumentedTest {
                         }
                     }.id
                     sid = session
-                    val services = object : MediaImageServices by AndroidMediaImageServices(context) {
-                        override suspend fun editAgnes(endpoint: ImageGen.Endpoint, references: List<ByteArray>, prompt: String,
-                            size: String, beforeRequest: (() -> Unit)?): MediaPicture {
-                            assertEquals(agnes.id, endpoint.instanceId)
-                            assertEquals(AgnesImages.DEFAULT, endpoint.model)
-                            assertEquals(caption, prompt)
-                            assertArrayEquals(photo, references.single())
-                            checkNotNull(beforeRequest).invoke()
-                            submissions.incrementAndGet()
-                            val result = checkNotNull(BitmapFactory.decodeByteArray(blue, 0, blue.size))
-                            return object : MediaPicture {
-                                override fun writeTo(output: OutputStream) = result.compress(Bitmap.CompressFormat.PNG, 100, output)
-                            }
-                        }
-                    }
                     fun createVm() = ChatViewModel(session, chats, providers, context).also {
-                        it.nmReferenceEditorFixture = ReferenceImageEditor(context, images = services)
                         it.nmSetProfileOverride(null)
                     }
                     fun send(text: String = caption) {
@@ -158,7 +135,7 @@ class ReferenceEditJourneyInstrumentedTest {
                         }
                     }
                     compose.waitUntil(15_000) { approvals.pendingRequest.value?.sessionId == session }
-                    assertEquals(0, submissions.get())
+                    assertEquals(0, chatServer.imagePosts.size)
                     assertTrue(checkNotNull(approvals.pendingRequest.value).oneTimeOnly)
                     compose.onNodeWithText(context.getString(R.string.offload_perm_allow_once)).performClick()
                     compose.waitUntil(15_000) { vm?.nmImageDiagnostic?.value?.dispatch == DiagnosticReport.ImageDispatch.IMAGE_SAVED && vm?.isStreaming?.value == false }
@@ -173,7 +150,12 @@ class ReferenceEditJourneyInstrumentedTest {
                         }
                     }
                     checkBlueDisplayed()
-                    assertEquals(1, submissions.get())
+                    val posted = chatServer.imagePosts.single()
+                    assertEquals("Bearer fixture-agnes-key", posted.authorization)
+                    assertEquals(AgnesImages.DEFAULT, posted.body.getString("model"))
+                    assertEquals(caption, posted.body.getString("prompt"))
+                    val reference = posted.body.getJSONObject("extra_body").getJSONArray("image").getString(0)
+                    assertArrayEquals(photo, Base64.getDecoder().decode(reference.substringAfter(',')))
                     val user = checkNotNull(vm?.messages?.value?.firstOrNull { it.isLocalReferenceEdit })
                     assertArrayEquals(photo, File(checkNotNull(user.imageUris.single().path)).readBytes())
                     assertEquals(DiagnosticReport.ImageRoute.AUTOMATIC_AGNES_EDIT, vm?.nmImageDiagnostic?.value?.route)
@@ -199,7 +181,7 @@ class ReferenceEditJourneyInstrumentedTest {
                     compose.runOnIdle {
                         val model = checkNotNull(vm)
                         assertTrue(checkNotNull(approvals.pendingRequest.value).oneTimeOnly)
-                        assertEquals(1, submissions.get())
+                        assertEquals(1, chatServer.imagePosts.size)
                         assertTrue(model.promptQueue.value.isEmpty())
                         assertEquals(queuedCaption, model.messages.value.last { it.isLocalReferenceEdit }.content)
                         assertEquals(draftText, model.inputText.value)
@@ -223,7 +205,7 @@ class ReferenceEditJourneyInstrumentedTest {
                         restored.retryFromMessage(saved.last().id)
                         assertFalse(restored.isStreaming.value)
                     }
-                    assertEquals(1, submissions.get())
+                    assertEquals(1, chatServer.imagePosts.size)
                     assertEquals(0, chatServer.posts.size)
                     assertTrue(AutoModelStore.enabled(context))
                     assertFalse(ModelCostGuard.permits())
@@ -231,6 +213,7 @@ class ReferenceEditJourneyInstrumentedTest {
                 } finally { providers.removeInstance(chat.id) }
             }
         } finally {
+            ImageGen.nmAgnesWireFixture = null
             compose.runOnUiThread { vm?.viewModelScope?.cancel(); vm = null }
             sid?.let { id ->
                 approvals.clearSessionGrants(id)

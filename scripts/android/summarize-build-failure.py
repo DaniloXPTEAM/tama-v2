@@ -33,8 +33,11 @@ def categories(text: str, exit_code: int) -> list[str]:
 def compiler_locations(text: str, root: Path) -> list[tuple[str, int]]:
     """Only existing checkout source paths and integer line numbers, never diagnostics."""
     root = root.resolve()
-    prefix = root / "android/src/android/app/src"
-    pattern = re.compile(r"^e: (?:file://)?(/[a-zA-Z0-9_./-]+[.]kt):(\d{1,6}):\d{1,6}(?:\s|$)", re.MULTILINE)
+    prefix = root / "android/src/android"
+    pattern = re.compile(
+        r"^e: (?:file://)?(/[a-zA-Z0-9_./-]+[.]kts?):(\d{1,6}):\d{1,6}(?::?\s|$)",
+        re.MULTILINE,
+    )
     locations: list[tuple[str, int]] = []
     for match in pattern.finditer(text):
         file = Path(match.group(1)).resolve()
@@ -47,6 +50,22 @@ def compiler_locations(text: str, root: Path) -> list[tuple[str, int]]:
         if len(locations) == 12:
             break
     return locations
+
+
+def failed_task_categories(text: str) -> list[str]:
+    """Translate known Android task failures to fixed labels, never echo a task or dependency name."""
+    task = re.findall(r"^Execution failed for task ':app:([A-Za-z0-9]+)'[.]?$", text, re.MULTILINE)
+    checks = (
+        (r"compile(?:Debug|TamaTest)(?:AndroidTest)?Kotlin", "Android Kotlin compilation task"),
+        (r"check(?:Debug|TamaTest)(?:AndroidTest)?AarMetadata", "Android dependency metadata task"),
+        (r"process(?:Debug|TamaTest)(?:AndroidTest)?Resources", "Android resource processing task"),
+    )
+    phases = [category for pattern, category in checks if any(re.fullmatch(pattern, t) for t in task)]
+    if re.search(r"Could not resolve all (?:files|artifacts|dependencies) for configuration", text, flags=re.IGNORECASE):
+        phases.append("Gradle classpath or configuration resolution")
+    if re.search(r"Could not (?:GET|HEAD|download)|Connection timed out|UnknownHostException", text, flags=re.IGNORECASE):
+        phases.append("Dependency fetch or connection failure")
+    return phases
 
 
 def unit_test_locations(reports: Path, root: Path) -> list[tuple[str, int]]:
@@ -101,6 +120,8 @@ def main() -> int:
             text = source.read(8_000_000).decode("utf-8", errors="replace")
         for category in categories(text, code):
             print(f"::error title=Android build diagnostic::{category}. Build output was not copied here.")
+        for phase in failed_task_categories(text):
+            print(f"::error title=Android build phase::{phase} failed. Build output was not copied here.")
         root = Path(__file__).resolve().parents[2]
         for file, line in compiler_locations(text, root):
             print(f"::error file={file},line={line},title=Android Kotlin compile::Compiler error at this source location.")

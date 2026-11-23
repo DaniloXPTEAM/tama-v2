@@ -57,6 +57,14 @@ class FailureSummary(unittest.TestCase):
                     f'e: file://{file}:18:9 duplicate\n')
             self.assertEqual([(relative, 18)], module.compiler_locations(text, root))
 
+    def test_dependency_and_compiler_phases_do_not_echo_task_or_repository_values(self):
+        text = ("Execution failed for task ':app:compileTamaTestAndroidTestKotlin'.\n"
+                "Execution failed for task ':app:privateTaskTokenABC'.\n"
+                "Could not resolve all files for configuration 'sensitive-config'.\n"
+                "Could not GET 'https://unit.invalid/fixture-token'.\n")
+        self.assertEqual(["Android Kotlin compilation task", "Gradle classpath or configuration resolution",
+                          "Dependency fetch or connection failure"], module.failed_task_categories(text))
+
     def test_junit_locations_are_limited_to_checkout_test_sources(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
