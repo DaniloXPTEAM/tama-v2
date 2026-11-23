@@ -219,4 +219,3 @@ internal fun PipFigure(
         }
     }
 }
-EOF
