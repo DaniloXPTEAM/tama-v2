@@ -106,10 +106,14 @@ run_test ai.tama.assistant "$base.ReferenceRegressionInstrumentedTest#normalChat
 
 copy_evidence() {
     local package="$1" name="$2" temp="$raw/$2"
-    if ! adb_guest exec-out run-as "$package" cat "cache/tama-reference-evidence/$name" > "$temp" 2>/dev/null; then
+    # Shell v2 without a PTY preserves binary stdout, separates stderr and
+    # reports cat's exit status. exec-out does not reliably report it.
+    if ! adb_guest shell -T run-as "$package" cat "cache/tama-reference-evidence/$name" > "$temp" 2>/dev/null; then
+        printf '::error title=Emulator evidence::Could not read %s.\n' "$name"
+        fail=1
         return 0
     fi
-    python3 - "$temp" "$out/$name" <<'PY' || fail=1
+    if python3 - "$temp" "$out/$name" <<'PY'
 import re
 import struct
 import sys
@@ -120,9 +124,11 @@ if not 0 < path.stat().st_size <= 4_000_000:
     raise SystemExit(1)
 data = path.read_bytes()
 if output.suffix == ".png":
-    if not data.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"):
+    if len(data) < 45 or not data.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"):
         raise SystemExit(1)
     if not all(1 <= n <= 4096 for n in struct.unpack(">II", data[16:24])):
+        raise SystemExit(1)
+    if not data.endswith(b"\x00\x00\x00\x00IEND\xaeB`\x82"):
         raise SystemExit(1)
 elif output.suffix == ".log":
     if len(data) > 2048 or not all(re.fullmatch(rb"[A-Z0-9_]{2,40} (?:START|PASS|FAIL)", line) for line in data.splitlines()):
@@ -131,9 +137,17 @@ else:
     raise SystemExit(1)
 output.write_bytes(data)
 PY
+    then
+        printf 'validated=%s\n' "$name" >> "$out/device.log"
+    else
+        printf '::error title=Emulator evidence::Invalid or incomplete %s.\n' "$name"
+        fail=1
+    fi
 }
+# The reopen probe is written only on the scroll-recovery path. The final
+# reopened capture is mandatory; the debugging probe stays in the guest.
 for name in screen-steps.log quick-image-steps.log reference-auto.png reference-approval.png reference-result.png \
-    reference-reopened.png reference-reopen-probe.png generation-result.png quick-image-result.png; do
+    reference-reopened.png generation-result.png quick-image-result.png; do
     copy_evidence ai.tama.assistant.tamav2test "$name"
 done
 copy_evidence ai.tama.assistant normal-chat.png
