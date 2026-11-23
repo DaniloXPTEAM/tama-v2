@@ -121,13 +121,20 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
           script: bash scripts/android/tama-pip-emulator.sh
       - name: Report sanitized timing and test facts
+        if: ${{ !cancelled() }}
+        id: pip_report
         run: |
           d="$RUNNER_TEMP/tama-pip-evidence"
           for f in test-summary metrics cues; do
+            if [[ ! -s "$d/$f.txt" ]]; then continue; fi
             value=$(<"$d/$f.txt")
             printf '::notice title=tama-pip-%s::%s\n' "$f" "${value//$'\n'/%0A}"
           done
+          if [[ -f "$d/capture-verified" ]]; then
+            echo 'media=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Retain the synthetic emulator video, never APKs
+        if: ${{ !cancelled() && steps.pip_report.outputs.media == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pip-p1-emulator-video
@@ -139,10 +146,14 @@ jobs:
             ${{ runner.temp }}/tama-pip-evidence/metrics.txt
             ${{ runner.temp }}/tama-pip-evidence/cues.txt
       - name: Expose compact verified video, part 1 of up to 4
+        if: ${{ !cancelled() && steps.pip_report.outputs.media == 'true' }}
         run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/pip-preview.mp4" 0
       - name: Expose compact verified video, part 2 of up to 4
+        if: ${{ !cancelled() && steps.pip_report.outputs.media == 'true' }}
         run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/pip-preview.mp4" 1
       - name: Expose compact verified video, part 3 of up to 4
+        if: ${{ !cancelled() && steps.pip_report.outputs.media == 'true' }}
         run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/pip-preview.mp4" 2
       - name: Expose compact verified video, part 4 of up to 4
+        if: ${{ !cancelled() && steps.pip_report.outputs.media == 'true' }}
         run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/pip-preview.mp4" 3

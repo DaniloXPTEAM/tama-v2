@@ -7,6 +7,7 @@ import ai.tama.pet.PipPose
 import ai.tama.pet.PipPoseKey
 import ai.tama.pet.PipRig
 import ai.tama.pet.habitatDrawable
+import android.animation.ValueAnimator
 import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
@@ -15,8 +16,13 @@ import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Rect
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -58,15 +64,13 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Uses the production Habitat, with synthetic preferences and the real local tracker. No provider. */
-@RunWith(AndroidJUnit4::class)
-class PipPresenceInstrumentedTest {
-    @get:Rule val compose = createComposeRule()
-    private val instrumentation = InstrumentationRegistry.getInstrumentation()
-    private val target = instrumentation.targetContext
+/** Private preferences and the real local tracker, with no services or provider calls. */
+private class PipFixture {
+    val instrumentation = InstrumentationRegistry.getInstrumentation()
+    val target = instrumentation.targetContext
     private val fixture = "pip_presence_${UUID.randomUUID().toString().replace('-', '_')}"
     private val session = "pip-presence-fixture"
-    private val context = object : ContextWrapper(target) {
+    val context = object : ContextWrapper(target) {
         override fun getApplicationContext(): Context = this
         override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
             super.getSharedPreferences(when (name) {
@@ -78,14 +82,11 @@ class PipPresenceInstrumentedTest {
         override fun startService(service: Intent): ComponentName? = null
         override fun stopService(service: Intent): Boolean = true
     }
-    private val prefs get() = context.getSharedPreferences("minis_settings", Context.MODE_PRIVATE)
-    private val moving = SemanticsMatcher.expectValue(PipMotionRunningKey, true)
-    private lateinit var registry: LifecycleRegistry
+    val prefs get() = context.getSharedPreferences("minis_settings", Context.MODE_PRIVATE)
     private var initialized = false
-    private var shown = false
     private var activeRun: String? = null
 
-    @Before fun prepare() {
+    fun prepare() {
         requireIsolatedEmulator()
         assertEquals("ai.tama.assistant.tamav2test", target.packageName)
         PetStore.forgetForTests()
@@ -94,22 +95,45 @@ class PipPresenceInstrumentedTest {
         initialized = true
     }
 
-    @After fun cleanFixture() {
+    fun start() { activeRun = SessionActivityTracker.setActive(session) }
+
+    fun finish(error: Boolean = false, cancel: Boolean = false) {
+        val run = checkNotNull(activeRun)
+        if (error) SessionActivityTracker.markStreamError(session, run)
+        if (cancel) SessionActivityTracker.markReplyIncomplete(session, run)
+        SessionActivityTracker.setInactive(session, run)
+        activeRun = null
+    }
+
+    fun clean() {
         if (!initialized) return
-        activeRun?.let {
-            SessionActivityTracker.markReplyIncomplete(session, it)
-            SessionActivityTracker.setInactive(session, it)
-        }
+        if (activeRun != null) finish(cancel = true)
         SessionBadgeStore.replies.opened(session)
-        if (shown) compose.runOnIdle { registry.currentState = Lifecycle.State.CREATED }
         SessionActivityTracker.init(target)
         PetStore.forgetForTests()
         target.deleteSharedPreferences(fixture)
         target.deleteSharedPreferences("${fixture}_room")
     }
+}
 
-    private fun open(energy: Int = 80) {
-        assertTrue(prefs.edit().putInt("tama.pet.energy", energy).commit())
+@RunWith(AndroidJUnit4::class)
+class PipPresenceInstrumentedTest {
+    @get:Rule val compose = createComposeRule()
+    private val fixture = PipFixture()
+    private val context get() = fixture.context
+    private val moving = SemanticsMatcher.expectValue(PipMotionRunningKey, true)
+    private lateinit var registry: LifecycleRegistry
+    private var shown = false
+
+    @Before fun prepare() = fixture.prepare()
+
+    @After fun cleanFixture() {
+        if (shown) compose.runOnIdle { registry.currentState = Lifecycle.State.CREATED }
+        fixture.clean()
+    }
+
+    private fun open(energy: Int = 80, expectMotion: Boolean = true) {
+        assertTrue(fixture.prefs.edit().putInt("tama.pet.energy", energy).commit())
         val owner = object : LifecycleOwner { override val lifecycle get() = registry }
         compose.runOnUiThread {
             registry = LifecycleRegistry(owner)
@@ -123,7 +147,7 @@ class PipPresenceInstrumentedTest {
             }
         }
         compose.onNodeWithTag(PIP_FIGURE_TAG).assertIsDisplayed()
-        waitForMoving(true)
+        waitForMoving(expectMotion)
     }
 
     private fun waitForMoving(expected: Boolean) {
@@ -137,17 +161,21 @@ class PipPresenceInstrumentedTest {
     }
 
     private fun working() {
-        compose.runOnIdle { activeRun = SessionActivityTracker.setActive(session) }
+        compose.runOnIdle { fixture.start() }
         check(PipPose.WORKING)
     }
 
     private fun finish(error: Boolean = false, cancel: Boolean = false) {
-        compose.runOnIdle {
-            val run = checkNotNull(activeRun)
-            if (error) SessionActivityTracker.markStreamError(session, run)
-            if (cancel) SessionActivityTracker.markReplyIncomplete(session, run)
-            SessionActivityTracker.setInactive(session, run)
-            activeRun = null
+        compose.runOnIdle { fixture.finish(error, cancel) }
+    }
+
+    private fun renderMoreFrames() {
+        // The test recomposer has its own delay scheduler. A wall-clock sleep alone
+        // does not advance LaunchedEffect, and only advancing the main clock would not
+        // advance the motion's monotonic time source.
+        repeat(5) {
+            SystemClock.sleep(60L)
+            compose.mainClock.advanceTimeBy(48L)
         }
     }
 
@@ -157,7 +185,7 @@ class PipPresenceInstrumentedTest {
         val before = PetStore.state.value
         val pet = compose.onNodeWithTag(PIP_FIGURE_TAG)
         val first = pet.captureToImage().asAndroidBitmap()
-        SystemClock.sleep(310L)
+        renderMoreFrames()
         val next = pet.captureToImage().asAndroidBitmap()
         assertFalse("Pip must have rendered different frames at rest", first.sameAs(next))
         first.recycle()
@@ -165,15 +193,16 @@ class PipPresenceInstrumentedTest {
         pet.performTouchInput { click(percentOffset(.20f, .36f)) }
         pet.performClick() // TalkBack and keyboard users get the same cosmetic response.
         compose.onNodeWithContentDescription(context.getString(R.string.nm_habitat_expand)).performClick()
-        val expanded = compose.onNode(hasTestTag(PIP_FIGURE_TAG) and hasAnyAncestor(hasTestTag("habitat_scene_expanded")))
-        expanded.assertIsDisplayed().assert(moving)
+        val expandedPet = hasTestTag(PIP_FIGURE_TAG) and hasAnyAncestor(hasTestTag("habitat_scene_expanded"))
+        compose.waitUntil(6_000L) { compose.onAllNodes(expandedPet and moving).fetchSemanticsNodes().size == 1 }
+        compose.onNode(expandedPet).assertIsDisplayed().assert(moving)
         compose.onAllNodes(hasTestTag(PIP_FIGURE_TAG) and moving).assertCountEquals(1)
         compose.onNodeWithContentDescription(context.getString(R.string.nm_habitat_shrink)).performClick()
         waitForMoving(true)
         compose.runOnIdle { registry.currentState = Lifecycle.State.STARTED }
         waitForMoving(false)
         val parked = pet.captureToImage().asAndroidBitmap()
-        SystemClock.sleep(380L)
+        renderMoreFrames()
         val still = pet.captureToImage().asAndroidBitmap()
         assertTrue("No animated pixel changes while the lifecycle is paused", parked.sameAs(still))
         parked.recycle()
@@ -214,7 +243,7 @@ class PipPresenceInstrumentedTest {
 
     @Test fun allSixApprovedStageBitmapsCanBlinkWithoutBeingReplaced() {
         for (stage in PetStage.entries) {
-            val source = checkNotNull(BitmapFactory.decodeResource(target.resources, stage.habitatDrawable()))
+            val source = checkNotNull(BitmapFactory.decodeResource(fixture.target.resources, stage.habitatDrawable()))
             val rig = PipRig(source, stage)
             val open = Bitmap.createBitmap(220, 220, Bitmap.Config.ARGB_8888)
             val shut = Bitmap.createBitmap(220, 220, Bitmap.Config.ARGB_8888)
@@ -228,22 +257,106 @@ class PipPresenceInstrumentedTest {
         }
     }
 
+    @Test fun reducedMotionKeepsThePetTouchableWithoutAFrameClock() {
+        assertFalse("The isolated runner must turn Android animations off", ValueAnimator.areAnimatorsEnabled())
+        open(expectMotion = false)
+        val pet = compose.onNodeWithTag(PIP_FIGURE_TAG)
+        val still = pet.captureToImage().asAndroidBitmap()
+        renderMoreFrames()
+        val stillLater = pet.captureToImage().asAndroidBitmap()
+        assertTrue("Reduced motion should not animate idle pixels", still.sameAs(stillLater))
+        pet.performClick()
+        compose.mainClock.advanceTimeBy(64L)
+        val touched = pet.captureToImage().asAndroidBitmap()
+        assertFalse("A touch still gives restrained visual feedback", still.sameAs(touched))
+        compose.mainClock.advanceTimeBy(520L)
+        val released = pet.captureToImage().asAndroidBitmap()
+        assertTrue("The static response ends", still.sameAs(released))
+        listOf(still, stillLater, touched, released).forEach(Bitmap::recycle)
+        waitForMoving(false)
+    }
+}
+
+/** The demonstration uses the production Android frame clock, not Compose's test clock. */
+@RunWith(AndroidJUnit4::class)
+class PipDemoInstrumentedTest {
+    private val fixture = PipFixture()
+    private val instrumentation get() = fixture.instrumentation
+    private val automation get() = instrumentation.uiAutomation
+
+    @Before fun prepare() = fixture.prepare()
+    @After fun cleanFixture() = fixture.clean()
+
+    private fun findDescription(node: AccessibilityNodeInfo, label: String): AccessibilityNodeInfo? {
+        if (node.isVisibleToUser && node.contentDescription?.toString() == label) return node
+        for (i in 0 until node.childCount) {
+            val match = node.getChild(i)?.let { findDescription(it, label) }
+            if (match != null) return match
+        }
+        return null
+    }
+
+    private fun find(label: Int): AccessibilityNodeInfo {
+        val text = fixture.context.getString(label)
+        val until = SystemClock.uptimeMillis() + 9_000L
+        do {
+            val root = automation.rootInActiveWindow
+            if (root?.packageName?.toString() == fixture.target.packageName) {
+                findDescription(root, text)?.let { return it }
+            }
+            SystemClock.sleep(70L)
+        } while (SystemClock.uptimeMillis() < until)
+        error("The expected Habitat control was not visible")
+    }
+
+    private fun tap(bounds: Rect, x: Float, y: Float) {
+        val at = SystemClock.uptimeMillis()
+        for (action in intArrayOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(at, SystemClock.uptimeMillis(), action,
+                bounds.left + bounds.width() * x, bounds.top + bounds.height() * y, 0)
+            try { instrumentation.sendPointerSync(event) } finally { event.recycle() }
+        }
+    }
+
     @Test fun recordSyntheticEmulatorDemo() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("tama_pip_demo") == "true")
-        open()
-        compose.onNodeWithContentDescription(context.getString(R.string.nm_habitat_expand)).performClick()
-        check(PipPose.CONTENT)
-        val pet = compose.onNode(hasTestTag(PIP_FIGURE_TAG) and moving)
+        assertTrue("The demo requires Android animations enabled", ValueAnimator.areAnimatorsEnabled())
+        assertTrue(fixture.prefs.edit().putInt("tama.pet.energy", 80).commit())
+        val target = fixture.target
+        val intent = Intent(target, ComponentActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val activity = instrumentation.startActivitySync(intent) as ComponentActivity
+        try {
+            instrumentation.runOnMainSync {
+                PetStore.load(fixture.context)
+                activity.setContent {
+                    CompositionLocalProvider(LocalContext provides fixture.context) {
+                        MinisTheme { PetScreen(onBack = {}) }
+                    }
+                }
+            }
+            val expand = Rect().also(find(R.string.nm_habitat_expand)::getBoundsInScreen)
+            tap(expand, .5f, .5f)
+            find(R.string.nm_habitat_shrink)
+            val pet = Rect().also(find(R.string.tama_pet_face_description)::getBoundsInScreen)
+            assertTrue("Visible Pip touch target", pet.width() > 20 && pet.height() > 20)
+            record(pet)
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+            instrumentation.waitForIdleSync()
+        }
+    }
+
+    private fun record(pet: Rect) {
+        val target = fixture.target
         val cueFile = File(target.cacheDir, "tama-pip-cues.txt")
         cueFile.writeText("")
-        val automation = instrumentation.uiAutomation
         ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(
             "dumpsys gfxinfo ai.tama.assistant.tamav2test reset",
         )).use { it.readBytes() }
         val start = SystemClock.elapsedRealtime()
         val cpuStart = android.os.Process.getElapsedCpuTime()
         val recording = automation.executeShellCommand(
-            "screenrecord --time-limit 23 --bit-rate 2000000 /data/local/tmp/tama-p1-screen.mp4",
+            "screenrecord --size 720x1280 --time-limit 23 --bit-rate 2000000 /data/local/tmp/tama-p1-screen.mp4",
         )
         fun cue(name: String, ms: Long) {
             cueFile.appendText("${SystemClock.elapsedRealtime() - start} $name\n")
@@ -258,31 +371,27 @@ class PipPresenceInstrumentedTest {
                     "app_pss_kib=${memory.totalPss}\n" +
                     "mesh_vertices=${PipRig.VERTICES}\nmesh_arrays_bytes=${PipRig.GRID_BYTES}\n",
             )
-            pet.performTouchInput { click(percentOffset(.18f, .32f)) }
+            tap(pet, .18f, .32f)
             cue("TOUCH_LEFT", 1_300L)
-            pet.performTouchInput { click(percentOffset(.80f, .36f)) }
+            tap(pet, .80f, .36f)
             cue("TOUCH_RIGHT", 1_300L)
-            working()
+            instrumentation.runOnMainSync { fixture.start() }
             cue("WORKING", 1_450L)
-            finish()
-            check(PipPose.PLEASED)
+            instrumentation.runOnMainSync { fixture.finish() }
             cue("SUCCESS", 2_450L)
-            working()
+            instrumentation.runOnMainSync { fixture.start() }
             cue("WORKING", 950L)
-            finish(error = true)
-            check(PipPose.WINCED)
+            instrumentation.runOnMainSync { fixture.finish(error = true) }
             cue("ERROR", 1_450L)
-            working()
+            instrumentation.runOnMainSync { fixture.start() }
             cue("WORKING", 900L)
-            finish(error = true, cancel = true)
-            check(PipPose.CONTENT)
+            instrumentation.runOnMainSync { fixture.finish(error = true, cancel = true) }
             cue("STOP", 1_050L)
-            compose.runOnIdle {
-                assertTrue(prefs.edit().putInt("tama.pet.energy", 22).commit())
+            instrumentation.runOnMainSync {
+                assertTrue(fixture.prefs.edit().putInt("tama.pet.energy", 22).commit())
                 PetStore.forgetForTests()
-                PetStore.setVisible(context, true)
+                PetStore.setVisible(fixture.context, true)
             }
-            check(PipPose.DOZING)
             cue("TIRED", 3_800L)
             videoStatus.readBytes()
             ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(

@@ -48,29 +48,44 @@ guest shell wm density 280
 guest shell settings put global animator_duration_scale 1
 printf 'source=%s\napi=35\nabi=x86_64\nnetwork=loopback_only_ipv4_ipv6\n' "$GITHUB_SHA" > "$out/test-summary.txt"
 run_test() {
-    local label="$1" tests="$2" count="$3" opts=() status=0
+    local label="$1" tests="$2" count="$3" opts=() status=0 facts
     if [[ "$label" == demo ]]; then opts=(-e tama_pip_demo true); fi
-    fence
+    fence || exit 1
     timeout 205 adb -s emulator-5554 shell am instrument -w -r -e tama_isolated true "${opts[@]}" \
         -e class "$tests" "$app.test/androidx.test.runner.AndroidJUnitRunner" > "$raw/$label.log" 2>&1 || status=$?
     if [[ "$status" != 0 ]] || ! grep -Eq "^OK \\($count tests?\\)\s*$" "$raw/$label.log" ||
         grep -Eq '^INSTRUMENTATION_FAILED|^INSTRUMENTATION_RESULT: shortMsg=|^INSTRUMENTATION_STATUS_CODE: -[1-4]\b' "$raw/$label.log"; then
-        printf '::error title=Pip %s::Instrumentation did not pass (command status %s).\n' "$label" "$status"
-        # Only fixed exception classes/source frames, never raw messages or preference values.
-        grep -Eo '(^INSTRUMENTATION_STATUS: stack=)[a-zA-Z0-9_.$]{1,90}|io\.github\.nanomuse\.(isolated|pet)\.[a-zA-Z0-9_.$]{1,95}\([a-zA-Z0-9_]+\.kt:[0-9]{1,5}\)' "$raw/$label.log" | head -18 || true
-        exit 1
+        printf '%s FAIL (instrumentation status %s)\n' "$label" "$status" >> "$out/test-summary.txt"
+        # Only identifiers and source frames, never exception messages, prefs or logcat.
+        facts=$(grep -Eo '(^INSTRUMENTATION_STATUS: (stack|test)=)[a-zA-Z0-9_.$-]{1,100}|io\.github\.nanomuse\.(isolated|pet)\.[a-zA-Z0-9_.$]{1,115}\([a-zA-Z0-9_]+\.kt:[0-9]{1,5}\)|^OK \([0-9]+ tests?\)|^INSTRUMENTATION_STATUS_CODE: -[1-4]\b' "$raw/$label.log" | awk '!seen[$0]++ && ++n <= 24' || true)
+        printf '::error title=Pip %s::Instrumentation did not pass (command status %s).%%0A%s\n' \
+            "$label" "$status" "${facts//$'\n'/%0A}"
+        return 1
     fi
     printf '%s PASS (%s tests)\n' "$label" "$count" | tee -a "$out/test-summary.txt"
-    fence
 }
 cls=io.github.nanomuse.isolated.PipPresenceInstrumentedTest
-run_test presence "$cls#foregroundMotionTouchAndReentryDoNotChangeProgressOrCare,$cls#workAndConfirmedResultsInterruptDozingButStopNeverCelebrates,$cls#allSixApprovedStageBitmapsCanBlinkWithoutBeingReplaced" 3
-run_test persistence io.github.nanomuse.pet.PetPersistenceInstrumentedTest 8
-run_test habitat io.github.nanomuse.pet.PetScreenInstrumentedTest 3
-run_test demo "$cls#recordSyntheticEmulatorDemo" 1
-guest pull /data/local/tmp/tama-p1-screen.mp4 "$raw/recording.mp4" >/dev/null
-guest shell -T run-as "$app" cat cache/tama-pip-cues.txt > "$raw/cues.txt"
-guest shell -T run-as "$app" cat cache/tama-pip-metrics.txt > "$raw/metrics.txt"
+fail=0
+run_test presence "$cls#foregroundMotionTouchAndReentryDoNotChangeProgressOrCare,$cls#workAndConfirmedResultsInterruptDozingButStopNeverCelebrates,$cls#allSixApprovedStageBitmapsCanBlinkWithoutBeingReplaced" 3 || fail=1
 fence
-python3 scripts/android/pack-pip-evidence.py "$raw" "$out"
+run_test persistence io.github.nanomuse.pet.PetPersistenceInstrumentedTest 8 || fail=1
+fence
+run_test habitat io.github.nanomuse.pet.PetScreenInstrumentedTest 3 || fail=1
+fence
+guest shell settings put global animator_duration_scale 0
+run_test reduced "$cls#reducedMotionKeepsThePetTouchableWithoutAFrameClock" 1 || fail=1
+fence
+guest shell settings put global animator_duration_scale 1
+if run_test demo io.github.nanomuse.isolated.PipDemoInstrumentedTest 1; then
+    guest pull /data/local/tmp/tama-p1-screen.mp4 "$raw/recording.mp4" >/dev/null
+    guest shell -T run-as "$app" cat cache/tama-pip-cues.txt > "$raw/cues.txt"
+    guest shell -T run-as "$app" cat cache/tama-pip-metrics.txt > "$raw/metrics.txt"
+    python3 scripts/android/pack-pip-evidence.py "$raw" "$out"
+    fence
+    touch "$out/capture-verified"
+else
+    fail=1
+fi
+fence
 printf 'network_after_tests=loopback_only_ipv4_ipv6\n' | tee -a "$out/test-summary.txt"
+exit "$fail"

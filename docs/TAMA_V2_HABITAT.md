@@ -4,7 +4,7 @@ A tela do pet no pacote `ai.tama.assistant.tamav2test` usa o layout Habitat. Abr
 
 ## Presença do Pip (P1)
 
-O Pip usa a mesma arte das seis fases. Ele respira, pisca em intervalos variados e olha na direção de um toque. Toque no personagem para um carinho visual: isso não conta como Brincar e não muda humor, vínculo, XP ou necessidades registrados. A ampliação mantém a mesma reação em vez de recomeçá-la. Foto, emoji e vídeo escolhidos não recebem um novo rosto.
+O Pip usa a mesma arte das seis fases. Ele respira, pisca em intervalos variados e olha na direção de um toque. Toque no personagem para um carinho visual: isso não conta como Brincar e não muda humor, vínculo, XP ou necessidades registrados. A ampliação mantém o ritmo do Pip e não repete um resultado de tarefa. Foto, emoji e vídeo escolhidos não recebem um novo rosto.
 
 | Contexto | Resposta do Pip |
 |---|---|
