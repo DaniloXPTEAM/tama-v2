@@ -84,13 +84,19 @@ demo_cls=io.github.nanomuse.isolated.PipDemoInstrumentedTest
 run_test control "$demo_cls#controlFrameIsVisibleBeforeTestingHabitat" 1 || exit 1
 # Keep any validated recording as evidence even if a later independent assertion fails.
 if run_test demo "$demo_cls#recordSyntheticEmulatorDemo" 1; then
-    guest pull /data/local/tmp/tama-p1-screen.mp4 "$raw/recording.mp4" >/dev/null
-    guest shell -T run-as "$app" cat cache/tama-pip-cues.txt > "$raw/cues.txt"
-    guest shell -T run-as "$app" cat cache/tama-pip-metrics.txt > "$raw/metrics.txt"
-    python3 scripts/android/pack-pip-evidence.py "$raw" "$out"
     fence
-    printf 'network_after_capture=loopback_only_ipv4_ipv6\n' >> "$out/test-summary.txt"
-    touch "$out/capture-verified"
+    printf 'network_after_demo=loopback_only_ipv4_ipv6\n' >> "$out/test-summary.txt"
+    if guest pull /data/local/tmp/tama-p1-screen.mp4 "$raw/recording.mp4" >/dev/null 2>&1 &&
+        guest shell -T run-as "$app" cat cache/tama-pip-cues.txt > "$raw/cues.txt" 2>/dev/null &&
+        guest shell -T run-as "$app" cat cache/tama-pip-metrics.txt > "$raw/metrics.txt" 2>/dev/null &&
+        python3 scripts/android/pack-pip-evidence.py "$raw" "$out"; then
+        printf 'network_after_capture=loopback_only_ipv4_ipv6\n' >> "$out/test-summary.txt"
+        touch "$out/capture-verified"
+    else
+        # Evidence packaging is independent of the remaining Android suites.
+        printf 'capture_packaging=failed\n' >> "$out/test-summary.txt"
+        fail=1
+    fi
 else
     fail=1
 fi

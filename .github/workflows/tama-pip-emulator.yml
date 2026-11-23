@@ -123,6 +123,7 @@ jobs:
           done
           if [[ -f "$d/capture-verified" ]]; then
             echo 'media=true' >> "$GITHUB_OUTPUT"
+            if [[ -s "$d/pip-preview.mp4" ]]; then echo 'compact=true' >> "$GITHUB_OUTPUT"; fi
           fi
       - name: Retain the synthetic emulator video, never APKs
         if: ${{ !cancelled() && steps.pip_report.outputs.media == 'true' }}
@@ -137,14 +138,14 @@ jobs:
             ${{ runner.temp }}/tama-pip-evidence/metrics.txt
             ${{ runner.temp }}/tama-pip-evidence/cues.txt
       - name: Expose compact verified video, part 1 of up to 4
-        if: ${{ !cancelled() && steps.pip_report.outputs.media == 'true' }}
+        if: ${{ !cancelled() && steps.pip_report.outputs.compact == 'true' }}
         run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/pip-preview.mp4" 0
       - name: Expose compact verified video, part 2 of up to 4
-        if: ${{ !cancelled() && steps.pip_report.outputs.media == 'true' }}
+        if: ${{ !cancelled() && steps.pip_report.outputs.compact == 'true' }}
         run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/pip-preview.mp4" 1
       - name: Expose compact verified video, part 3 of up to 4
-        if: ${{ !cancelled() && steps.pip_report.outputs.media == 'true' }}
+        if: ${{ !cancelled() && steps.pip_report.outputs.compact == 'true' }}
         run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/pip-preview.mp4" 2
       - name: Expose compact verified video, part 4 of up to 4
-        if: ${{ !cancelled() && steps.pip_report.outputs.media == 'true' }}
+        if: ${{ !cancelled() && steps.pip_report.outputs.compact == 'true' }}
         run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/pip-preview.mp4" 3
