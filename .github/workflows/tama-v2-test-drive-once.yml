@@ -8,14 +8,14 @@ on:
 
 permissions:
   contents: read
-  actions: read # Verify the two exact-source prerequisite jobs before any upload.
+  actions: read # Verify the exact-source emulator job before any upload.
   checks: write # Publish only the ephemeral public key for this transfer.
 
 env:
   TAMA_TEST_SOURCE_SHA: 'daedf8e4e28079570a59bb9932a63b0019010c35'
   TAMA_TEST_APK_NAME: Tama-V2-Test-teste.6-daedf8e.apk
   # One-time public verification key. No recipient address or private key is committed.
-  TAMA_INTAKE_AUTH_PUBLIC_DER: 'MCowBQYDK2VwAyEALEC3ZC6T0XFigC9HJJk25wqICdyXRIPfd5M/vcrYIws='
+  TAMA_INTAKE_AUTH_PUBLIC_DER: 'MCowBQYDK2VwAyEATuKG2C32ut9DYA74xzomnpuRWYiwyzxZFyQLDvp1HiU='
   EXPECTED_CERT_SHA256: 'E5:9C:BA:96:EF:A4:EB:21:9E:D5:A1:90:3F:D6:8F:87:AA:BB:6C:D2:75:07:CD:6F:88:D1:04:E2:5E:0F:93:4F'
   NDK_VERSION: 27.2.12479018
 
@@ -64,7 +64,7 @@ jobs:
           export GOROOT="$(go env GOROOT)" GOPATH="$(go env GOPATH)"
           export PATH="$GOPATH/bin:$PATH"
           bash scripts/android/build-natives.sh
-      - name: Assemble only the stably signed Test APK
+      - name: Assemble the stably signed Test APK and run focused JVM tests
         shell: bash
         working-directory: android/src/android
         env:
@@ -117,16 +117,41 @@ jobs:
           # Never attach raw build output or signing material to public distribution.
           log=$(mktemp "$RUNNER_TEMP/tama-private-build.XXXXXX")
           trap 'rm -f -- "$TAMA_TEST_KEYSTORE_FILE" "$log"' EXIT
-          if ./gradlew :app:assembleTamaTest --max-workers=1 --console=plain --no-daemon \
-              --no-build-cache --no-configuration-cache \
-              '-Dorg.gradle.jvmargs=-Xmx4608m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8' \
-              -Pkotlin.compiler.execution.strategy=in-process -Pkotlin.incremental=false > "$log" 2>&1; then
-            echo 'Signed Test APK assembled.'
-          else
-            status=$?
-            python3 ../../../scripts/android/summarize-build-failure.py "$log" "$status" || true
+          for attempt in 1 2; do
+            if ./gradlew :app:assembleTamaTest :app:testTamaTestUnitTest \
+                --tests 'ai.tama.media.AutoImageSelectionTest' \
+                --tests 'ai.tama.media.MediaOffloadImageTest' \
+                --tests 'ai.tama.media.AgnesImageApiTest' \
+                --tests 'ai.tama.media.CliImageScopeTest' \
+                --tests 'ai.tama.media.ImageShortcutRunnerTest' \
+                --tests 'ai.tama.tools.ImageGenerationToolTest' \
+                --max-workers=1 --console=plain --no-daemon --no-build-cache --no-configuration-cache \
+                '-Dorg.gradle.jvmargs=-Xmx4608m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8' \
+                -Pkotlin.compiler.execution.strategy=in-process -Pkotlin.incremental=false > "$log" 2>&1; then
+              python3 - <<'PYTHON'
+          import glob
+          import xml.etree.ElementTree as ET
+          suites = [ET.parse(path).getroot() for path in glob.glob('app/build/test-results/testTamaTestUnitTest/TEST-*.xml')]
+          expected = {'AutoImageSelectionTest', 'MediaOffloadImageTest', 'AgnesImageApiTest', 'CliImageScopeTest', 'ImageShortcutRunnerTest', 'ImageGenerationToolTest'}
+          assert expected <= {suite.get('name', '').split('.')[-1] for suite in suites}
+          counts = {k: sum(int(suite.attrib.get(k, 0)) for suite in suites) for k in ('tests', 'skipped', 'failures', 'errors')}
+          assert counts['tests'] > counts['skipped'] and not counts['failures'] and not counts['errors']
+          print(f"::notice title=Tama focused JUnit::{counts['tests'] - counts['skipped']} tests passed, {counts['skipped']} skipped, 0 failures or errors.")
+          PYTHON
+              echo 'Signed Test APK assembled and focused JVM checks passed.'
+              exit 0
+            else
+              status=$?
+            fi
+            if [[ "$attempt" == 1 ]] && ! grep -Eq '^e: .*app/src/.*[.]kt:|There were failing tests' "$log" &&
+                grep -Eqi 'Could not (download|GET|HEAD|resolve[[:space:]])|Connection timed out|UnknownHostException' "$log"; then
+              echo '::warning::Dependency fetch or resolution failed; repeat the build once.'
+              continue
+            fi
+            python3 ../../../scripts/android/summarize-build-failure.py "$log" "$status" \
+              app/build/test-results/testTamaTestUnitTest || true
             exit "$status"
-          fi
+          done
       - name: Verify APK identity, version and stable signature
         id: verified
         shell: bash
@@ -205,14 +230,14 @@ jobs:
           printf 'apk_sha256=%s\nsize=%s\n' "$apk_sha256" "$size" >> "$GITHUB_OUTPUT"
           printf '::notice title=Tama V2 Test verified::source=%s; package=%s; versionCode=%s; versionName=%s; size=%s; APK SHA-256=%s; stable-signature=pass\n' \
             "$TAMA_TEST_SOURCE_SHA" "$package" "$code" "$version" "$size" "$apk_sha256"
-      - name: Require successful Android and emulator jobs on the exact APK source
+      - name: Require the successful isolated emulator job on the exact APK source
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           branch=${GITHUB_REF#refs/heads/}
-          for gate in '45281261325 android.yml android-check' '45281261347 tama-reference-emulator.yml isolated-reference'; do
+          for gate in '45281261347 tama-reference-emulator.yml isolated-reference'; do
             read -r run workflow job <<< "$gate"
             for ((i=0; i<90; i++)); do
               state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" |
