@@ -8,6 +8,7 @@ import ai.tama.media.MediaPicture
 import ai.tama.media.ReferenceImageEditor
 import ai.tama.pricing.ModelCostGuard
 import ai.tama.providers.ProviderEndpoints
+import ai.tama.router.AutoModelRuntime
 import ai.tama.router.AutoModelStore
 import android.net.Uri
 import android.os.SystemClock
@@ -361,12 +362,18 @@ class ReferenceEditScreenInstrumentedTest {
                         // Two proven native-vision entries, but different gates for this same attempt.
                         val needsReview = ModelEntry(text.id, LLMModel("fixture-vision-no-consent", "Needs review", "fixture",
                             inputModalities = listOf("text", "image"), outputModalities = listOf("text")))
-                        val needsCost = ModelEntry(text.id, LLMModel("fixture-vision-no-cost-permission", "Needs cost permission", "fixture",
+                        val paymentRefused = ModelEntry(text.id, LLMModel("fixture-vision-payment-refused", "Payment refused", "fixture",
                             inputModalities = listOf("text", "image"), outputModalities = listOf("text")))
                         providers.addEntry(needsReview)
-                        providers.addEntry(needsCost)
-                        AutoModelStore.setImageApproved(context, AutoModelStore.identity(needsReview, text), true)
-                        AutoModelStore.setApproved(context, AutoModelStore.identity(needsCost, text), true)
+                        providers.addEntry(paymentRefused)
+                        val live = checkNotNull(providers.instance(text.id))
+                        AutoModelStore.setImageApproved(context, AutoModelStore.identity(needsReview, live), true)
+                        val approved = AutoModelStore.identity(paymentRefused, live)
+                        AutoModelStore.setApproved(context, approved, true)
+                        assertTrue(AutoModelStore.approved(context, approved))
+                        // Set only the local fact a simulated payment refusal would record. No request is sent.
+                        providers.tamaRecordPaymentRefusal(live.id, paymentRefused.model.id, AutoModelRuntime.accountVersion(live.id))
+                        assertTrue(providers.tamaPaymentRefused(live.id, paymentRefused.model.id))
                         sharePhoto(reopened)
                         submit(reopened, "Descreva a foto")
                         compose.waitUntil(20_000) {
@@ -382,11 +389,14 @@ class ReferenceEditScreenInstrumentedTest {
                         val noConsent = row(needsReview)
                         assertEquals(DiagnosticReport.EligibilityGate.NOT_APPROVED, noConsent.gate)
                         assertFalse(noConsent.approved)
-                        val noCost = row(needsCost)
-                        assertEquals(DiagnosticReport.EligibilityGate.GENERAL_COST_PERMISSION, noCost.gate)
-                        assertTrue(noCost.approved)
-                        assertEquals(DiagnosticReport.PriceEvidence.UNKNOWN, noCost.price)
-                        assertTrue(noConsent.missing.isEmpty() && noCost.missing.isEmpty())
+                        val payment = row(paymentRefused)
+                        // Only a fixed enum enters the test evidence, not the row's local label.
+                        evidence.step("VISION_GATE_${payment.gate.name}") {
+                            assertEquals(DiagnosticReport.EligibilityGate.PAYMENT_REQUIRED, payment.gate)
+                            assertTrue(payment.approved)
+                            assertEquals(DiagnosticReport.PriceEvidence.PAYMENT_REQUIRED, payment.price)
+                            assertTrue(noConsent.missing.isEmpty() && payment.missing.isEmpty())
+                        }
                         assertEquals(setOf(DiagnosticReport.Requirement.VISION), row(laguna).missing)
                         assertNull(permission.pendingRequest.value)
                         assertEquals(1, submissions.get())
