@@ -1663,4 +1663,5 @@
     <string name="nm_image_permission_needed">Permintaan gambar ini belum diizinkan. Periksa Izin dan izinkan satu percobaan hanya jika Anda menerima kemungkinan biaya.</string>
     <string name="nm_image_capability_missing">Model ini tidak memiliki kemampuan gambar yang diperlukan. Periksa modalitasnya di Model.</string>
     <string name="nm_habitat_pet_touch">Belai Pip</string>
+    <string name="nm_reference_edit_append_hint">Edit foto akan dikirim sebagai pesan baru. Pesan sebelumnya tetap tersimpan.</string>
 </resources>

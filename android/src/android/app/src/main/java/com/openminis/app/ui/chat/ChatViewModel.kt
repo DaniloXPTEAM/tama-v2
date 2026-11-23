@@ -6649,7 +6649,7 @@ class ChatViewModel(
 
         // nanoMuse: same decision as a direct send, before chat trim or batching.
         val referenceEdit = nmReferenceEdit(text, pendingAttachments, petGeneration)
-        if (referenceEdit != null && !nmReferenceEditReady(text, pendingAttachments)) return
+        if (referenceEdit != null && !nmReferenceEditReady(text, pendingAttachments, queued = true)) return
         val prompt = QueuedPrompt(
             id = "queued_${System.currentTimeMillis()}_${(Math.random() * 1_000_000).toInt()}",
             text = trimmed,
@@ -7174,20 +7174,24 @@ class ChatViewModel(
             afterLocalEdit = nmLastUserReferenceEdit()) // never re-send a previous photo implicitly
 
     // nanoMuse: once recognized as an edit, an invalid draft must not fall through to chat.
-    private fun nmReferenceEditReady(text: String, attachments: List<InputAttachment>): Boolean {
+    private fun nmReferenceEditReady(text: String, attachments: List<InputAttachment>, queued: Boolean = false): Boolean {
         val problem = when {
-            _editingMessageId.value != null -> R.string.nm_reference_edit_fresh_message
+            queued && _editingMessageId.value != null -> R.string.nm_prompt_size_busy
             _isCompacting.value -> R.string.nm_reference_edit_compacting
             attachments.singleOrNull()?.isImage != true -> R.string.nm_reference_edit_attachment
             else -> return true
         }
+        nmReferenceEditDraftNotice(problem)
+        if (_inputText.value.isEmpty()) _inputText.value = text
+        return false
+    }
+
+    private fun nmReferenceEditDraftNotice(problem: Int) {
         nmClearImageDiagnostic()
         _nmDiagnosticFailure.value = null
         appendSystemInfo(context.getString(R.string.nm_reference_edit_title) + " · " +
             context.getString(R.string.nm_image_route_line, context.getString(R.string.nm_image_no_route)) +
             " " + context.getString(problem), "info")
-        if (_inputText.value.isEmpty()) _inputText.value = text
-        return false
     }
 
     // nanoMuse: an orphaned local edit must not reload as a paused agent request.
@@ -7297,14 +7301,17 @@ class ChatViewModel(
         text: String, petGeneration: Long, image: Shortcut, attachments: List<InputAttachment> = emptyList(),
         fromQueue: Boolean = false,
     ) {
-        val restoreShareFlag = !fromQueue && image is Shortcut.ReferenceEdit && _hasInjectedShareContent.value
+        val ownReferenceDraft = !fromQueue && image is Shortcut.ReferenceEdit
+        val restoreShareFlag = ownReferenceDraft && _hasInjectedShareContent.value
+        val editingId = _editingMessageId.value.takeIf { ownReferenceDraft }
         // nanoMuse: restore an unsent edit as a pair, never mix the old photo and a new draft.
         fun restoreUnsentDraft() {
             if (fromQueue || _inputText.value.isNotEmpty()) return
             if (image is Shortcut.ReferenceEdit) {
-                if (_attachments.value.isNotEmpty()) return
+                if (_attachments.value.isNotEmpty() || _editingMessageId.value != null) return
                 _attachments.value = attachments
                 if (restoreShareFlag) markShareInjected()
+                _editingMessageId.value = editingId?.takeIf { id -> _messages.value.any { it.id == id } }
             }
             _inputText.value = text
         }
@@ -7312,6 +7319,9 @@ class ChatViewModel(
         if (image is Shortcut.ReferenceEdit) {
             nmClearImageDiagnostic()
             if (!fromQueue) {
+                // nanoMuse: Send while editing a caption appends a separate photo edit.
+                // Keep existing rows intact and copy only the visible attachment in this draft.
+                _editingMessageId.value = null
                 clearAttachments()
                 clearShareInjectedFlag()
             }
@@ -7367,6 +7377,13 @@ class ChatViewModel(
                         null
                     }
                 } else null
+                // nanoMuse: a stale thumbnail is not a readable original. In edit mode keep
+                // the whole draft, rather than saving a new caption without its source photo.
+                if (editingId != null && reference == null) {
+                    coroutineContext.ensureActive()
+                    nmReferenceEditDraftNotice(R.string.nm_reference_edit_attachment)
+                    return@launch
+                }
                 val rowId = if (image !is Shortcut.ReferenceEdit) nmAppendUserLine(sid, text.trim(), petGeneration) else {
                     coroutineContext.ensureActive()
                     val part = JSONObject().put("type", "text").put("value", text.trim())

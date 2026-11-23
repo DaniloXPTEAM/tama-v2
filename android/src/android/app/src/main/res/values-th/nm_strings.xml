@@ -1663,4 +1663,5 @@
     <string name="nm_image_permission_needed">ไม่ได้รับอนุญาตสำหรับคำขอภาพนี้ ตรวจสอบสิทธิ์และอนุญาตให้ลองหนึ่งครั้งเฉพาะเมื่อยอมรับค่าใช้จ่ายที่อาจเกิดขึ้น</string>
     <string name="nm_image_capability_missing">โมเดลนี้ไม่มีความสามารถด้านภาพที่จำเป็น ตรวจสอบรูปแบบอินพุตและเอาต์พุตในโมเดล</string>
     <string name="nm_habitat_pet_touch">ลูบปิป</string>
+    <string name="nm_reference_edit_append_hint">การแก้ไขรูปภาพจะส่งเป็นข้อความใหม่ ข้อความก่อนหน้าจะยังอยู่</string>
 </resources>

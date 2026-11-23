@@ -1667,4 +1667,5 @@
     <string name="nm_image_permission_needed">Walang pahintulot para sa kahilingang ito. Suriin ang Mga Pahintulot at payagan ang isang pagtatangka kung tanggap mo ang posibleng singil.</string>
     <string name="nm_image_capability_missing">Wala sa modelong ito ang kailangang kakayahan para sa larawan. Suriin ang mga modalidad sa Mga Modelo.</string>
     <string name="nm_habitat_pet_touch">Haplusin si Pip</string>
+    <string name="nm_reference_edit_append_hint">Ipapadala ang pag-edit ng larawan bilang bagong mensahe. Mananatili ang mga naunang mensahe.</string>
 </resources>

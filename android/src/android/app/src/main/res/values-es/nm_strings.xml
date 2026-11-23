@@ -1667,4 +1667,5 @@
     <string name="nm_image_permission_needed">No se concedió permiso para esta solicitud de imagen. Revisa Permisos y autoriza un intento solo si aceptas el posible cargo.</string>
     <string name="nm_image_capability_missing">Este modelo no tiene las capacidades de imagen necesarias. Revisa sus modalidades en Modelos.</string>
     <string name="nm_habitat_pet_touch">Acariciar a Pip</string>
+    <string name="nm_reference_edit_append_hint">La edición de la foto se enviará como un mensaje nuevo. Se conservarán los mensajes anteriores.</string>
 </resources>

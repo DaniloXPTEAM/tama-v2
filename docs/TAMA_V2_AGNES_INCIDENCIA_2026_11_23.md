@@ -55,3 +55,16 @@ Uma recusa explícita de pagamento da API encerra a tentativa, sem repetição n
 - O APK de 72.055.861 bytes foi entregue em pasta de acesso exclusivo do proprietário. O SHA-256 armazenado no Drive bateu com o do APK verificado: `e74abf7746f4aa162e49d9402ce87f8f825390d12f8f17f456e3facfa27e4b7b`. Sem artefato de APK no GitHub e sem link público.
 
 Nenhuma requisição à Agnes real ou instalação no POCO foi feita aqui. A `.6` está disponível para teste físico, não homologada.
+
+## Novas evidências do POCO: roupa e edição de mensagem
+
+As duas capturas novas não identificam a versão instalada. Nenhuma mostra resposta da API Agnes ou comprova recusa da chave, cobrança ou falta de saldo:
+
+| Captura | Legenda | Bloqueio local |
+|---|---|---|
+| 26 | `mantenha a mesma modelo use só a roupa  para saia branca e top` | A construção sem pontuação não era reconhecida como troca de roupa. A conversa tentou selecionar visão e exibiu as restrições dessa rota. |
+| 27 | `mantenha a mesma modelo e faca ela em pé de saia branca e top` | A legenda já era reconhecida como edição. O modo de substituir uma mensagem anterior bloqueava o envio antes de verificar a foto do compositor. |
+
+No Test `1.0.9-tama.1-teste.7`, a troca de roupa com foto anexada segue para **Editar com referência**. Ao editar uma mensagem de chat, o compositor avisa quando **Enviar** vai acrescentar uma edição de foto em vez de substituir o histórico. Só usa a foto visível no rascunho; não busca imagem no histórico. Se não puder copiar o original, mantém o rascunho. Não houve mudança no filtro de chat, na seleção de visão para leitura ou no custo. O original continua exigindo confirmação individual antes de sair do aparelho.
+
+O teste com a chave do usuário é uma etapa distinta. O teste anterior usou chave fictícia; a chave compartilhada anteriormente deve ser revogada e a substituta cadastrada apenas no aparelho, não no chat nem no CI. O **Teste rápido** na entrada Agnes verifica geração com a conta salva, não edição com foto. Para validar a edição, use uma imagem de teste e confira o nome do modelo e o aviso de possível cobrança no diálogo. Não reenvie automaticamente após erro.

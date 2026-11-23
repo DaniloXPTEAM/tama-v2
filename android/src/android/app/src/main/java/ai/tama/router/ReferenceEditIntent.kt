@@ -37,6 +37,15 @@ internal object ReferenceEditIntent {
         "(?:use|usa|usar|mantenha)\\s+(?:a mesma|o mesmo)\\s+$SUBJECT\\s+" +
         "(?:com\\s+(?:a mesma|o mesmo)\\s+(?:roupas?|figurino|camisa|vestido|saia|biquini)\\s+)?" +
         "(?:em\\s+(?:uma?\\s+)?|numa?\\s+)(?:(?:outr[ao]|nov[ao])\\s+$SETTING|$SETTING\\s+diferente)\\b")
+    private const val WARDROBE = "(?:roupas?|figurino)"
+    private const val GARMENT = "(?:saias?|tops?|vestidos?|blusas?|camisas?|calcas?|biquinis?|casacos?|shorts?|uniformes?|conjunto)"
+    // In a clipped caption, "mantenha a mesma modelo [e] use só a roupa para saia…"
+    // denotes a new outfit. "Use a roupa" alone or for a reading task does not.
+    private val sameSubjectWithNewOutfit = Regex(CLAUSE + REQUEST +
+        "(?:mantenha|mantem|use|usa)\\s+(?:a mesma|o mesmo)\\s+$SUBJECT\\s+(?:e\\s+)?" +
+        "(?:(?:mude|muda|troque|troca|altere|altera|substitua)\\s+$ARTICLES$WARDROBE\\b|" +
+        "(?:use|usa)\\s+(?:so|apenas|somente)\\s+(?:(?:a|o|as|os)\\s+)?$WARDROBE\\s+" +
+        "(?:para|por)\\s+(?:uma?\\s+)?$GARMENT\\b)")
     private val desired = Regex(CLAUSE + REQUEST + "(?:quero|gostaria de|preciso de|i want|i would like)\\s+" +
         "(?:uma?\\s+|an?\\s+)?(?:outr[ao]|nov[ao]|diferente|another|different|new)\\s+" +
         "$ATTRIBUTE\\b")
@@ -44,7 +53,8 @@ internal object ReferenceEditIntent {
     private val otherGeneration = Regex(CLAUSE + REQUEST + "(?:cri[ae]|criar|ger[ae]|gerar|desenha|desenhe|desenhar|create|generate|draw)\\b")
     private val make = Regex(CLAUSE + REQUEST + "(?:cri[ae]|criar|ger[ae]|gerar|desenha|desenhe|desenhar|" +
         "faz|faca|fazer|create|generate|draw|make)\\s+$ARTICLES(?:(?:nov[ao]|new)\\s+)?(?:$PHOTO|figura|composicao|composition)\\b")
-    private val otherAction = Regex(CLAUSE + "(?:(?:por favor|please|depois|then|tambem|also)\\s+)*" +
+    private val otherAction = Regex("(?:$CLAUSE|\\b(?:depois|then)\\s+)" +
+        "(?:(?:por favor|please|depois|then|tambem|also)\\s+)*(?:me\\s+)?" +
         "(?:descreva|descreve|descrever|analise|analisa|analisar|leia|ler|compare|interprete|identifique|transcreva|" +
         "diga|explique|resuma|pesquise|procure|abra|acesse|salve|grave|apague|envie|manda|publique|poste|baixe|" +
         "execute|rode|instale|escreva|describe|analyze|analyse|read|compare|inspect|identify|transcribe|tell|explain|summarize|" +
@@ -75,7 +85,8 @@ internal object ReferenceEditIntent {
         val transforms = editObject.containsMatchIn(normalized) || restyle.containsMatchIn(normalized) ||
             poseOrScene.containsMatchIn(normalized) || desired.containsMatchIn(normalized) ||
             reframing.containsMatchIn(normalized) || (hasImage &&
-                (sameSubject.containsMatchIn(normalized) || sameSubjectInNewSetting.containsMatchIn(normalized)))
+                (sameSubject.containsMatchIn(normalized) || sameSubjectInNewSetting.containsMatchIn(normalized) ||
+                    sameSubjectWithNewOutfit.containsMatchIn(normalized)))
         val generationClauses = otherGeneration.findAll(normalized).count()
         if (newImage || generationClauses != 0) {
             // A single new composition can use the reference, but not an edit

@@ -1640,4 +1640,5 @@
     <string name="nm_image_permission_needed">本次图像请求未获授权。请检查权限，并仅在接受可能的费用时允许一次。</string>
     <string name="nm_image_capability_missing">此模型缺少所需的图像能力。请在模型设置中检查输入和输出类型。</string>
     <string name="nm_habitat_pet_touch">摸摸皮普</string>
+    <string name="nm_reference_edit_append_hint">修图请求会作为新消息发送，之前的对话会保留。</string>
 </resources>

@@ -1671,4 +1671,5 @@
     <string name="nm_image_permission_needed">Cererea de imagine nu a fost autorizată. Verifică permisiunile și permite o încercare doar dacă accepți costul posibil.</string>
     <string name="nm_image_capability_missing">Acest model nu are capacitățile de imagine necesare. Verifică modalitățile din Modele.</string>
     <string name="nm_habitat_pet_touch">Mângâie-l pe Pip</string>
+    <string name="nm_reference_edit_append_hint">Editarea fotografiei va fi trimisă ca mesaj nou. Mesajele anterioare vor fi păstrate.</string>
 </resources>

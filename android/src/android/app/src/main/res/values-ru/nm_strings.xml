@@ -1675,4 +1675,5 @@
     <string name="nm_image_permission_needed">Запрос изображения не был разрешён. Проверьте разрешения и допустите одну попытку, только если согласны с возможной оплатой.</string>
     <string name="nm_image_capability_missing">У модели нет необходимых функций работы с изображениями. Проверьте модальности в разделе «Модели».</string>
     <string name="nm_habitat_pet_touch">Погладить Пипа</string>
+    <string name="nm_reference_edit_append_hint">Редактирование фото будет отправлено новым сообщением. Предыдущие сообщения сохранятся.</string>
 </resources>

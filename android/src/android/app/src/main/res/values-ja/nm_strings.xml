@@ -1663,4 +1663,5 @@
     <string name="nm_image_permission_needed">この画像リクエストは許可されていません。権限を確認し、料金が発生する可能性を受け入れる場合に限り、1 回の試行を許可してください。</string>
     <string name="nm_image_capability_missing">このモデルには必要な画像機能がありません。モデル設定で入出力の種類を確認してください。</string>
     <string name="nm_habitat_pet_touch">ピップをなでる</string>
+    <string name="nm_reference_edit_append_hint">写真の編集は新しいメッセージとして送信されます。以前のメッセージは残ります。</string>
 </resources>

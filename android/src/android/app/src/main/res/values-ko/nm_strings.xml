@@ -1663,4 +1663,5 @@
     <string name="nm_image_permission_needed">이 이미지 요청은 승인되지 않았습니다. 권한을 확인하고 요금이 발생할 수 있음을 수락하는 경우에만 한 번의 시도를 허용하세요.</string>
     <string name="nm_image_capability_missing">이 모델에는 필요한 이미지 기능이 없습니다. 모델 설정에서 입출력 형식을 확인하세요.</string>
     <string name="nm_habitat_pet_touch">핍 쓰다듬기</string>
+    <string name="nm_reference_edit_append_hint">사진 편집은 새 메시지로 전송됩니다. 이전 메시지는 그대로 유지됩니다.</string>
 </resources>

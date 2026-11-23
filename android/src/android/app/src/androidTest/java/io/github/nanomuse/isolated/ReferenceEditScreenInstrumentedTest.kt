@@ -35,11 +35,13 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
@@ -116,6 +118,9 @@ class ReferenceEditScreenInstrumentedTest {
         val photo = File.createTempFile("synthetic-portrait-", ".png", pickerFiles).apply { writeBytes(original) }
         val photoUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photo)
         val settingCaption = "use a mesma modelo com a mesma roupa em outro ambiente"
+        val wardrobeCaption = "mantenha a mesma modelo use só a roupa  para saia branca e top"
+        val poseCaption = "mantenha a mesma modelo e faca ela em pé de saia branca e top"
+        val readCaption = "Leia o texto desta foto"
         var pickerLaunches = 0
         val pickerOwner = object : ActivityResultRegistryOwner {
             override val activityResultRegistry = object : ActivityResultRegistry() {
@@ -493,7 +498,7 @@ class ReferenceEditScreenInstrumentedTest {
                         assertFalse(Regex("\\bC[0-9]+:").containsMatchIn(message))
                         assertTrue(message.contains("minis://settings/models"))
                         pickPhoto(reopened)
-                        submit(reopened, "Leia o texto desta foto")
+                        submit(reopened, readCaption)
                         compose.waitUntil(20_000) {
                             !reopened.isStreaming.value && reopened.nmImageDiagnostic.value?.lane == DiagnosticReport.ImageLane.AUTOMATIC_VISION
                         }
@@ -556,6 +561,97 @@ class ReferenceEditScreenInstrumentedTest {
                         assertEquals(DiagnosticReport.ImageDispatch.NOT_SENT, attempt.dispatch)
                         assertEquals(2, server.imagePosts.size)
                         assertTrue(server.posts.isEmpty())
+                    }
+                    fun assertPendingEdit(before: Int, prompt: String) = waitPermission().also { request ->
+                        assertTrue(request.oneTimeOnly)
+                        assertTrue(request.toolTitle.contains(context.getString(R.string.nm_reference_edit_title)))
+                        assertTrue(request.toolTitle.contains("agnes-image-2.1-flash"))
+                        compose.onNodeWithText(request.toolTitle).assertIsDisplayed()
+                        assertEquals(prompt, reopened.messages.value.last { it.isLocalReferenceEdit }.content)
+                        assertEquals(before, server.imagePosts.size)
+                        assertEquals(before, server.requests.count { it.startsWith("POST ") })
+                        assertTrue(server.posts.isEmpty())
+                    }
+                    fun completeReportedEdit(before: Int, prompt: String) {
+                        allowOnce()
+                        compose.waitUntil(20_000) {
+                            !reopened.isStreaming.value && reopened.nmImageDiagnostic.value?.dispatch == DiagnosticReport.ImageDispatch.IMAGE_SAVED
+                        }
+                        val attempt = checkNotNull(reopened.nmImageDiagnostic.value)
+                        assertEquals(DiagnosticReport.ImageLane.REFERENCE_EDIT, attempt.lane)
+                        assertEquals(DiagnosticReport.ImageRoute.AUTOMATIC_AGNES_EDIT, attempt.route)
+                        assertEquals(DiagnosticReport.ImageApproval.GRANTED_ONCE, attempt.approval)
+                        assertEquals(before + 1, server.imagePosts.size)
+                        assertEquals(before + 1, server.requests.count { it.startsWith("POST ") })
+                        assertStudioPost(server.imagePosts.last(), prompt)
+                        assertTrue(server.posts.isEmpty())
+                        assertFalse(ModelCostGuard.permits())
+                        assertFalse(AutoModelStore.allowUnverifiedAutomaticCost(context))
+                        assertTrue(providers.tamaFreeChatOnly(checkNotNull(providers.instance(editor.id))))
+                    }
+                    evidence.step("COMPOSER_REPORTED_WARDROBE") {
+                        compose.runOnIdle { permission.clearSessionGrants(sid) }
+                        pickPhoto(reopened)
+                        submit(reopened, wardrobeCaption)
+                        assertPendingEdit(2, wardrobeCaption)
+                        completeReportedEdit(2, wardrobeCaption)
+                    }
+                    val sourceMessage = reopened.messages.value.single { it.role == "user" && it.content == readCaption }
+                    assertFalse(sourceMessage.isLocalReferenceEdit)
+                    val sourceUri = sourceMessage.imageUris.single()
+                    val source = File(checkNotNull(sourceUri.path))
+                    val history = runBlocking { chats.loadMessages(sid) }
+                    val historyIds = history.map { it.id }.toSet()
+                    fun openPoseDraft() {
+                        compose.waitUntil(3_000) { SystemClock.elapsedRealtime() - lastSubmit >= 350 }
+                        val userRow = buildFlatChatItems(reopened.messages.value, showSteps = false)
+                            .filterIsInstance<FlatChatItem.UserBubble>().single { it.message.id == sourceMessage.id }
+                        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.IndexForKey)).performScrollToKey(userRow.key)
+                        compose.onNodeWithText(readCaption).assertIsDisplayed().performTouchInput { longClick() }
+                        compose.onNodeWithText(context.getString(R.string.chat_longpress_edit)).assertIsDisplayed().performClick()
+                        compose.onNodeWithText(context.getString(R.string.chat_edit_exit_button)).assertIsDisplayed()
+                        compose.onNodeWithContentDescription("Remove").assertIsDisplayed()
+                        compose.onNode(hasSetTextAction()).performTextReplacement(poseCaption)
+                        compose.onNodeWithText(context.getString(R.string.nm_reference_edit_append_hint)).assertIsDisplayed()
+                        compose.runOnIdle {
+                            assertEquals(sourceMessage.id, reopened.editingMessageId.value)
+                            assertEquals(sourceUri, reopened.attachments.value.single().uri)
+                            assertEquals(poseCaption, reopened.inputText.value)
+                            assertNull(permission.pendingRequest.value)
+                        }
+                    }
+                    fun sendPose(): Long {
+                        compose.onNodeWithContentDescription("Send").assertIsDisplayed().performClick()
+                        lastSubmit = SystemClock.elapsedRealtime()
+                        val request = assertPendingEdit(3, poseCaption)
+                        assertNull(reopened.editingMessageId.value)
+                        assertEquals(history, runBlocking { chats.loadMessages(sid) }.filter { it.id in historyIds })
+                        assertArrayEquals(original, source.readBytes())
+                        return request.requestId
+                    }
+                    val denied = evidence.step("EDIT_MODE_DENIAL_NO_UPLOAD") {
+                        openPoseDraft()
+                        val requestId = sendPose()
+                        compose.onNodeWithText(context.getString(R.string.offload_perm_deny_session)).performClick()
+                        compose.waitUntil(20_000) { !reopened.isStreaming.value && permission.pendingRequest.value == null }
+                        val attempt = checkNotNull(reopened.nmImageDiagnostic.value)
+                        assertEquals(DiagnosticReport.ImageOutcome.OPERATION_NOT_APPROVED, attempt.outcome)
+                        assertEquals(DiagnosticReport.ImageDispatch.NOT_SENT, attempt.dispatch)
+                        assertEquals(3, server.imagePosts.size)
+                        assertEquals(3, server.requests.count { it.startsWith("POST ") })
+                        requestId
+                    }
+                    evidence.step("EDIT_MODE_APPENDS_WITH_VISIBLE_PHOTO") {
+                        compose.runOnIdle { permission.clearSessionGrants(sid) }
+                        openPoseDraft()
+                        assertNotEquals(denied, sendPose())
+                        completeReportedEdit(3, poseCaption)
+                        assertEquals(history, runBlocking { chats.loadMessages(sid) }.filter { it.id in historyIds })
+                        assertArrayEquals(original, source.readBytes())
+                        val lastEdit = reopened.messages.value.last { it.role == "user" && it.isLocalReferenceEdit }
+                        assertEquals(poseCaption, lastEdit.content)
+                        assertNotEquals(sourceUri, lastEdit.imageUris.single())
+                        assertArrayEquals(original, File(checkNotNull(lastEdit.imageUris.single().path)).readBytes())
                     }
                 } finally { providers.removeInstance(text.id) }
             }

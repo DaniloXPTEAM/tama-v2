@@ -1668,4 +1668,5 @@
     <string name="nm_image_permission_needed">Cette demande d’image n’a pas été autorisée. Vérifiez les autorisations et acceptez un essai seulement si vous acceptez des frais éventuels.</string>
     <string name="nm_image_capability_missing">Ce modèle ne possède pas les capacités d’image requises. Vérifiez ses modalités dans Modèles.</string>
     <string name="nm_habitat_pet_touch">Caresser Pip</string>
+    <string name="nm_reference_edit_append_hint">La retouche photo sera envoyée dans un nouveau message. Les messages précédents seront conservés.</string>
 </resources>

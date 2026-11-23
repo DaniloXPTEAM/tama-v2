@@ -1663,4 +1663,5 @@
     <string name="nm_image_permission_needed">Permintaan imej ini tidak dibenarkan. Semak Kebenaran dan benarkan satu percubaan hanya jika anda menerima kemungkinan caj.</string>
     <string name="nm_image_capability_missing">Model ini tidak mempunyai keupayaan imej yang diperlukan. Semak modalitinya dalam Model.</string>
     <string name="nm_habitat_pet_touch">Belai Pip</string>
+    <string name="nm_reference_edit_append_hint">Suntingan foto akan dihantar sebagai mesej baharu. Mesej terdahulu akan dikekalkan.</string>
 </resources>

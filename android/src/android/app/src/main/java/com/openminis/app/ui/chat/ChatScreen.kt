@@ -6312,6 +6312,19 @@ fun ChatScreen(
                         }
                     } else if (!nmPill) nmTextField(Modifier.fillMaxWidth())
 
+                    // nanoMuse: explain that the photo-edit draft is a new turn, not a history rewrite.
+                    if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test" &&
+                        editingId != null && !isStreaming && attachments.singleOrNull()?.isImage == true &&
+                        remember(inputText) { ai.tama.router.ReferenceEditIntent.select(inputText, hasImage = true,
+                            person = true, parallelTest = true) != null }) {
+                        Text(
+                            text = stringResource(R.string.nm_reference_edit_append_hint),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ChatColors.secondaryText,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        )
+                    }
+
                     // Button row below text field (iOS layout: + / ... mic send)
                     // nanoMuse: in the pill this is THE row — "+", the field, mic/send.
                     Row(

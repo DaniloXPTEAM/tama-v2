@@ -1667,4 +1667,5 @@
     <string name="nm_image_permission_needed">Bu görsel isteği için izin verilmedi. İzinleri kontrol edin ve yalnızca olası ücreti kabul ediyorsanız bir denemeye izin verin.</string>
     <string name="nm_image_capability_missing">Bu model gerekli görsel yeteneklere sahip değil. Modeller bölümünden giriş ve çıkış türlerini kontrol edin.</string>
     <string name="nm_habitat_pet_touch">Pip’i sev</string>
+    <string name="nm_reference_edit_append_hint">Fotoğraf düzenlemesi yeni bir mesaj olarak gönderilecek. Önceki mesajlar korunacak.</string>
 </resources>

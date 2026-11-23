@@ -793,6 +793,25 @@ class MediaOffloadImageTest {
         }
     }
 
+    @Test fun `T02d reported wardrobe and pose edits preserve the caption and require a new explicit reference`() {
+        val wardrobe = "mantenha a mesma modelo use só a roupa  para saia branca e top"
+        val pose = "mantenha a mesma modelo e faca ela em pé de saia branca e top"
+        for (text in listOf(wardrobe, wardrobe.replace("  ", " "), pose,
+                "mantenha a mesma modelo mude só a roupa para saia branca")) {
+            assertEquals(Shortcut.ReferenceEdit(text), ReferenceEditIntent.select(text, true, true, true))
+            assertNull(ReferenceEditIntent.select(text, false, true, true))
+            assertNull(ReferenceEditIntent.select(text, true, false, true))
+            assertNull(ReferenceEditIntent.select(text, true, true, false))
+        }
+        assertNull(ReferenceEditIntent.select(wardrobe, false, true, true, afterLocalEdit = true))
+        for (text in listOf("Descreva a foto", "Leia o texto desta foto", "$wardrobe e leia a foto",
+                "$wardrobe e me diga qual é o tecido", "$wardrobe depois descreva o tecido", "$wardrobe e gere um vídeo",
+                "mantenha a mesma modelo use só a roupa para descrever o tecido", "Não $wardrobe", "$wardrobe?",
+                "mantenha a mesma modelo use só a roupa", "Se puder, $wardrobe", "Explique este pedido: $wardrobe")) {
+            assertNull(text, ReferenceEditIntent.select(text, true, true, true))
+        }
+    }
+
     @Test fun `T03 Manual binds the configured Agnes route without selecting a chat or generation model`() = runBlocking {
         val fixture = referenceFixture()
         assertTrue(fixture.run() is ReferenceImageEditor.Result.Saved)

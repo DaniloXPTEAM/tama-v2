@@ -1633,4 +1633,5 @@
     <string name="nm_image_permission_needed">這次圖片請求未獲授權。請檢查權限，並只在接受可能的費用時允許一次。</string>
     <string name="nm_image_capability_missing">此模型缺少必要的圖片能力。請到模型設定檢查輸入和輸出類型。</string>
     <string name="nm_habitat_pet_touch">摸摸皮普</string>
+    <string name="nm_reference_edit_append_hint">修圖要求會作為新訊息送出，先前的對話會保留。</string>
 </resources>

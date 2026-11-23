@@ -1667,4 +1667,5 @@
     <string name="nm_image_permission_needed">Für diese Bildanfrage fehlt die Erlaubnis. Prüfe die Berechtigungen und erlaube einen Versuch nur, wenn du mögliche Kosten akzeptierst.</string>
     <string name="nm_image_capability_missing">Diesem Modell fehlen erforderliche Bildfunktionen. Prüfe die Modalitäten unter Modelle.</string>
     <string name="nm_habitat_pet_touch">Pip streicheln</string>
+    <string name="nm_reference_edit_append_hint">Die Fotobearbeitung wird als neue Nachricht gesendet. Frühere Nachrichten bleiben erhalten.</string>
 </resources>
