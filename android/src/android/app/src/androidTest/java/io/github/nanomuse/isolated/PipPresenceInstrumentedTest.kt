@@ -25,9 +25,16 @@ import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
@@ -307,8 +314,9 @@ class PipDemoInstrumentedTest {
         return null
     }
 
-    private fun find(label: Int): AccessibilityNodeInfo {
-        val text = fixture.context.getString(label)
+    private fun find(label: Int): AccessibilityNodeInfo = find(fixture.context.getString(label))
+
+    private fun find(text: String): AccessibilityNodeInfo {
         val until = SystemClock.uptimeMillis() + 9_000L
         do {
             val root = automation.rootInActiveWindow
@@ -326,6 +334,43 @@ class PipDemoInstrumentedTest {
             val event = MotionEvent.obtain(at, SystemClock.uptimeMillis(), action,
                 bounds.left + bounds.width() * x, bounds.top + bounds.height() * y, 0)
             try { instrumentation.sendPointerSync(event) } finally { event.recycle() }
+        }
+    }
+
+    @Test fun controlFrameIsVisibleBeforeTestingHabitat() {
+        val label = "TAMA emulator control frame"
+        val intent = Intent(fixture.target, ComponentActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val activity = instrumentation.startActivitySync(intent) as ComponentActivity
+        recordPhase("CONTROL_ACTIVITY_STARTED")
+        try {
+            instrumentation.runOnMainSync {
+                activity.setContent {
+                    Box(Modifier.fillMaxSize().background(Color(0xFF285F64)).semantics { contentDescription = label })
+                }
+            }
+            recordPhase("CONTROL_COMPOSITION_INSTALLED")
+            find(label)
+            recordPhase("CONTROL_NODE_VISIBLE")
+            val end = SystemClock.uptimeMillis() + 2_500L
+            do {
+                var matched = false
+                automation.takeScreenshot()?.let { screenshot ->
+                    val pixel = screenshot.getPixel(screenshot.width / 2, screenshot.height / 2)
+                    screenshot.recycle()
+                    matched = kotlin.math.abs(android.graphics.Color.red(pixel) - 0x28) < 20 &&
+                        kotlin.math.abs(android.graphics.Color.green(pixel) - 0x5F) < 20 &&
+                        kotlin.math.abs(android.graphics.Color.blue(pixel) - 0x64) < 20
+                }
+                if (matched) {
+                    recordPhase("CONTROL_PIXELS_VISIBLE")
+                    return
+                }
+                SystemClock.sleep(100L)
+            } while (SystemClock.uptimeMillis() < end)
+            error("Control Compose pixels were not visible on the guest display")
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+            instrumentation.waitForIdleSync()
         }
     }
 

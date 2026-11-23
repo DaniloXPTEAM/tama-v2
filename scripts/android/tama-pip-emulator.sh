@@ -80,8 +80,10 @@ run_test() {
 }
 cls=io.github.nanomuse.isolated.PipPresenceInstrumentedTest
 fail=0
-# Record on the fresh guest first. It remains diagnostic evidence if a later assertion fails.
-if run_test demo io.github.nanomuse.isolated.PipDemoInstrumentedTest 1; then
+demo_cls=io.github.nanomuse.isolated.PipDemoInstrumentedTest
+run_test control "$demo_cls#controlFrameIsVisibleBeforeTestingHabitat" 1 || exit 1
+# Keep any validated recording as evidence even if a later independent assertion fails.
+if run_test demo "$demo_cls#recordSyntheticEmulatorDemo" 1; then
     guest pull /data/local/tmp/tama-p1-screen.mp4 "$raw/recording.mp4" >/dev/null
     guest shell -T run-as "$app" cat cache/tama-pip-cues.txt > "$raw/cues.txt"
     guest shell -T run-as "$app" cat cache/tama-pip-metrics.txt > "$raw/metrics.txt"
