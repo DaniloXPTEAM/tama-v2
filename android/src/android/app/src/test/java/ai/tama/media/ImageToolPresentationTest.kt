@@ -145,6 +145,23 @@ class ImageToolPresentationTest {
         assertEquals(true, plain.getString("tell_user").contains("may have been charged"))
     }
 
+    @Test fun `Agnes wait is numeric sanitized and kept only for a limit or temporary outage`() {
+        val messages = mapOf("agnes_image_limit" to "Limite informado", "agnes_image_payment" to "Pagamento necessário")
+        fun clean(raw: String) = ImageToolPresentation.sanitizedFailure(raw, messages, "Falhou",
+            retryHint = { message, delay -> "$message. Espere $delay segundos." })
+        val limit = clean("""{"error":"agnes_image_limit","retry_after_seconds":83,"message":"private echo"}""")
+        assertEquals("Limite informado. Espere 83 segundos.", JSONObject(limit).getString("message"))
+        assertEquals(83, JSONObject(limit).getInt("retry_after_seconds"))
+        assertFalse(limit.contains("private echo"))
+        assertEquals(limit, clean(limit)) // The tool and shortcut may sanitize independently.
+        val payment = JSONObject(clean("""{"error":"agnes_image_payment","retry_after_seconds":83}"""))
+        assertEquals("Pagamento necessário", payment.getString("message"))
+        assertFalse(payment.has("retry_after_seconds"))
+        val text = JSONObject(clean("""{"error":"agnes_image_limit","retry_after_seconds":"83 private echo"}"""))
+        assertEquals("Limite informado", text.getString("message"))
+        assertFalse(text.has("retry_after_seconds"))
+    }
+
     @Test fun `known errors map to fixed outcomes and provider text is never returned`() {
         val reasons = mapOf(
             "no_image_model" to ImageToolPresentation.Summary.NO_MODEL,

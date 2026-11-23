@@ -91,6 +91,8 @@ class MediaOffloadImageTest {
         Mockito.`when`(context.getString(R.string.nm_auto_image_edit_blocked)).thenReturn("Automatic edit unavailable")
         Mockito.`when`(context.getString(R.string.nm_image_permission_denied)).thenReturn("Permission denied")
         Mockito.`when`(context.getString(R.string.nm_agnes_image_queue)).thenReturn("A fila da Agnes está cheia")
+        Mockito.`when`(context.getString(R.string.nm_agnes_image_limit)).thenReturn("Usage limit")
+        Mockito.`when`(context.getString(R.string.nm_agnes_image_retry_after, 83)).thenReturn("Wait 83 seconds")
         Mockito.`when`(context.getString(R.string.nm_image_detail_failed)).thenReturn("Image could not be completed")
         Mockito.`when`(context.getString(R.string.nm_image_request_failed)).thenReturn("Image may have been charged; do not retry")
         Mockito.`when`(context.getString(R.string.nm_models_image_title)).thenReturn("Image")
@@ -907,6 +909,17 @@ class MediaOffloadImageTest {
         assertEquals(0, fixture.base.selects)
         assertEquals(0, fixture.base.generateCalls)
         assertFalse(fixture.root.listFiles().orEmpty().any { it.extension == "png" })
+    }
+
+    @Test fun `Studio reference usage limit keeps the sanitized wait without a second POST`() = runBlocking {
+        val fixture = referenceFixture()
+        fixture.failure = AgnesImageApi.Failure(AgnesImageApi.Problem.LIMIT, httpStatus = 429, retryAfterSeconds = 83)
+        val result = fixture.run() as ReferenceImageEditor.Result.Blocked
+        assertEquals(R.string.nm_agnes_image_limit, result.message)
+        assertEquals(83, result.retryAfterSeconds)
+        assertEquals(1, fixture.editorPostCount)
+        assertEquals(1, fixture.approvalCount)
+        assertEquals(ImageOutcome.EDIT_REFUSED, fixture.evidence?.outcome)
     }
 
     @Test fun `reference Stop before the request boundary cannot submit or try a second route`() = runBlocking {

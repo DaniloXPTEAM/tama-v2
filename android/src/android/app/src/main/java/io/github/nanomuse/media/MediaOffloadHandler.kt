@@ -460,15 +460,19 @@ class MediaOffloadHandler internal constructor(
     private fun safeAttribution(value: String, apiKey: String): String =
         io.github.nanomuse.net.ProviderReach.redactedText(value, listOf(apiKey), 128)
 
-    private fun imageRouteError(problem: CustomImageRoute.Problem, retryAfterSeconds: Int? = null): NativeOffloadResult = NativeOffloadResult(
-        if (problem == CustomImageRoute.Problem.ENDPOINT_REJECTED ||
-            (problem.code.startsWith("agnes_image_") && problem != CustomImageRoute.Problem.AGNES_UNAVAILABLE)) 1 else 3,
-        JSONObject().put("ok", false).put("error", problem.code)
-            .put("message", CustomImageRoute.withRetryHint(context, context.getString(problem.message), retryAfterSeconds))
-            .put("settings", MediaModels.DEEP_LINK)
-            .put("tell_user", ImageFailureInstruction.forCode(problem.code))
-            .put("retry_after_seconds", CustomImageRoute.retryAfter(problem, retryAfterSeconds)).toString(2) + "\n",
-    )
+    private fun imageRouteError(problem: CustomImageRoute.Problem, retryAfterSeconds: Int? = null): NativeOffloadResult {
+        val retry = CustomImageRoute.retryAfter(problem, retryAfterSeconds)
+        val message = context.getString(problem.message)
+        return NativeOffloadResult(
+            if (problem == CustomImageRoute.Problem.ENDPOINT_REJECTED ||
+                (problem.code.startsWith("agnes_image_") && problem != CustomImageRoute.Problem.AGNES_UNAVAILABLE)) 1 else 3,
+            JSONObject().put("ok", false).put("error", problem.code)
+                .put("message", if (retry == null) message else CustomImageRoute.withRetryHint(context, message, retry))
+                .put("settings", MediaModels.DEEP_LINK)
+                .put("tell_user", ImageFailureInstruction.forCode(problem.code))
+                .put("retry_after_seconds", retry).toString(2) + "\n",
+        )
+    }
 
     private fun noFreeImage(): NativeOffloadResult = automaticImageError(
         "no_verified_free_image_generator", com.openminis.app.R.string.nm_free_image_unavailable,
