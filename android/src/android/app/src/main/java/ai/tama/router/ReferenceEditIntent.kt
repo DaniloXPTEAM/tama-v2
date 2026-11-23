@@ -30,6 +30,13 @@ internal object ReferenceEditIntent {
         "$ARTICLES$SUBJECT\\s+$FULL_BODY\\b")
     private val sameSubject = Regex("^(?:a mesma|o mesmo|essa|esta|esse|este|the same|this)\\s+$SUBJECT\\s+" +
         "(?:andando|caminhando|em pe|sentad[ao]|$FULL_BODY|walking|standing|sitting)\\b")
+    private const val SETTING = "(?:ambiente|cenario|fundo|paisagem|local|lugar)"
+    // Keeping the subject (and optionally the outfit) does not cancel the
+    // transformation. A different setting is the action, not a vision question.
+    private val sameSubjectInNewSetting = Regex(CLAUSE + REQUEST +
+        "(?:use|usa|usar|mantenha)\\s+(?:a mesma|o mesmo)\\s+$SUBJECT\\s+" +
+        "(?:com\\s+(?:a mesma|o mesmo)\\s+(?:roupas?|figurino|camisa|vestido|saia|biquini)\\s+)?" +
+        "(?:em\\s+(?:uma?\\s+)?|numa?\\s+)(?:(?:outr[ao]|nov[ao])\\s+$SETTING|$SETTING\\s+diferente)\\b")
     private val desired = Regex(CLAUSE + REQUEST + "(?:quero|gostaria de|preciso de|i want|i would like)\\s+" +
         "(?:uma?\\s+|an?\\s+)?(?:outr[ao]|nov[ao]|diferente|another|different|new)\\s+" +
         "$ATTRIBUTE\\b")
@@ -67,7 +74,8 @@ internal object ReferenceEditIntent {
         // existing reference hint with a composition request is a single edit.
         val transforms = editObject.containsMatchIn(normalized) || restyle.containsMatchIn(normalized) ||
             poseOrScene.containsMatchIn(normalized) || desired.containsMatchIn(normalized) ||
-            reframing.containsMatchIn(normalized) || (hasImage && sameSubject.containsMatchIn(normalized))
+            reframing.containsMatchIn(normalized) || (hasImage &&
+                (sameSubject.containsMatchIn(normalized) || sameSubjectInNewSetting.containsMatchIn(normalized)))
         val generationClauses = otherGeneration.findAll(normalized).count()
         if (newImage || generationClauses != 0) {
             // A single new composition can use the reference, but not an edit

@@ -3,6 +3,9 @@ package io.github.nanomuse.isolated
 import ai.tama.diagnostics.DiagnosticReport
 import ai.tama.media.AgnesImages
 import ai.tama.media.AgnesImageConsent
+import android.app.Activity
+import android.content.Intent
+import android.graphics.Color
 import android.graphics.BitmapFactory
 import java.util.Base64
 import ai.tama.media.AndroidMediaImageServices
@@ -14,7 +17,15 @@ import ai.tama.providers.ProviderEndpoints
 import ai.tama.router.AutoModelRuntime
 import ai.tama.router.AutoModelStore
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -32,6 +43,8 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
+import androidx.core.app.ActivityOptionsCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -99,7 +112,25 @@ class ReferenceEditScreenInstrumentedTest {
         val previousLevel = permission.getLevel("image_generation")
         val original = ReferenceEmulatorEvidence.portrait(ReferenceEmulatorEvidence.redShirt)
         val edited = ReferenceEmulatorEvidence.portrait(ReferenceEmulatorEvidence.blueShirt)
-        val photo = File.createTempFile("synthetic-portrait-", ".png", context.cacheDir).apply { writeBytes(original) }
+        val pickerFiles = File(context.cacheDir, "shared").apply { check(isDirectory || mkdirs()) }
+        val photo = File.createTempFile("synthetic-portrait-", ".png", pickerFiles).apply { writeBytes(original) }
+        val photoUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photo)
+        val settingCaption = "use a mesma modelo com a mesma roupa em outro ambiente"
+        var pickerLaunches = 0
+        val pickerOwner = object : ActivityResultRegistryOwner {
+            override val activityResultRegistry = object : ActivityResultRegistry() {
+                override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>,
+                    input: I, options: ActivityOptionsCompat?) {
+                    check(contract is ActivityResultContracts.PickMultipleVisualMedia)
+                    pickerLaunches++
+                    // Stand in for the system chooser only. The real contract parses the URI,
+                    // and the real ChatScreen callback attaches it via ContentResolver.
+                    Handler(Looper.getMainLooper()).post {
+                        check(dispatchResult(requestCode, Activity.RESULT_OK, Intent().setData(photoUri)))
+                    }
+                }
+            }
+        }
         val caption = "recria a imagem com a modelo em pé e usando biquíni"
         val stopCaption = "Troque a roupa por um casaco verde."
         val queueCaption = "Troque a roupa por um colete azul."
@@ -167,7 +198,9 @@ class ReferenceEditScreenInstrumentedTest {
                     val vm = compose.runOnUiThread { model() }
                     compose.setContent {
                         MinisTheme {
-                            if (shown) ChatScreen(sid, chats, providers, onBack = { shown = false })
+                            CompositionLocalProvider(LocalActivityResultRegistryOwner provides pickerOwner) {
+                                if (shown) ChatScreen(sid, chats, providers, onBack = { shown = false })
+                            }
                         }
                     }
                     fun sharePhoto(draft: ChatViewModel) {
@@ -206,19 +239,49 @@ class ReferenceEditScreenInstrumentedTest {
                             mimeType = "image/png", kind = InputAttachment.Kind.IMAGE)) }
                         submit(vm, prompt)
                     }
+                    fun pickPhoto(draft: ChatViewModel) {
+                        val before = compose.runOnIdle {
+                            assertTrue(draft.attachments.value.isEmpty())
+                            pickerLaunches
+                        }
+                        compose.onNodeWithContentDescription("Attach").assertIsDisplayed().performClick()
+                        compose.onNodeWithText(context.getString(R.string.chat_attach_choose_photos_videos)).assertIsDisplayed().performClick()
+                        compose.waitUntil(8_000) { draft.attachments.value.size == 1 }
+                        compose.runOnIdle {
+                            assertEquals(before + 1, pickerLaunches)
+                            val attachment = draft.attachments.value.single()
+                            assertEquals(photoUri, attachment.uri)
+                            assertEquals("image/png", attachment.mimeType)
+                            assertTrue(attachment.isImage)
+                        }
+                    }
                     fun waitPermission() = run {
                         compose.waitUntil(20_000) { permission.pendingRequest.value?.sessionId == sid }
                         checkNotNull(permission.pendingRequest.value)
                     }
                     fun allowOnce() = compose.onNodeWithText(context.getString(R.string.offload_perm_allow_once)).performClick()
-                    fun editedPixelsVisible(): Boolean {
-                        // Exact shirt colour in the production chat window verifies pixels, not only Markdown.
+                    fun assertStudioPost(post: LocalOpenAiFixture.ImagePost, prompt: String) {
+                        assertEquals("Bearer fixture-editor-key", post.authorization)
+                        assertEquals(prompt, post.body.getString("prompt"))
+                        assertEquals("agnes-image-2.1-flash", post.body.getString("model"))
+                        assertEquals(1, post.body.getInt("n"))
+                        val extra = post.body.getJSONObject("extra_body")
+                        assertEquals(setOf("response_format"), extra.keys().asSequence().toSet())
+                        assertEquals("url", extra.getString("response_format"))
+                        val references = post.body.getJSONArray("image")
+                        assertEquals(1, references.length())
+                        val reference = references.getString(0)
+                        assertTrue(reference.startsWith("data:image/png;base64,"))
+                        assertArrayEquals(original, Base64.getDecoder().decode(reference.substringAfter(',')))
+                    }
+                    fun editedPixelsVisible(color: Int = ReferenceEmulatorEvidence.blueShirt): Boolean {
+                        // A fixture-only colour in the production chat proves actual pixels, not only Markdown.
                         val image = instrumentation.uiAutomation.takeScreenshot() ?: return false
-                        return try { ReferenceEmulatorEvidence.visibleColor(image, ReferenceEmulatorEvidence.blueShirt) }
+                        return try { ReferenceEmulatorEvidence.visibleColor(image, color) }
                         finally { image.recycle() }
                     }
-                    fun captureEdited(name: String) {
-                        compose.waitUntil(20_000) { editedPixelsVisible() }
+                    fun captureEdited(name: String, color: Int = ReferenceEmulatorEvidence.blueShirt) {
+                        compose.waitUntil(20_000) { editedPixelsVisible(color) }
                         evidence.screen(compose, name)
                     }
                     evidence.step("OPEN_AUTO") {
@@ -261,17 +324,7 @@ class ReferenceEditScreenInstrumentedTest {
                         assertEquals(DiagnosticReport.PriceEvidence.UNKNOWN, chosen.price)
                         assertTrue(chosen.approved && chosen.missing.isEmpty())
                         assertEquals("${AgnesImages.DEFAULT} (${editor.label})", eligibility.labels.toMap()[chosen.slot])
-                        val request = server.imagePosts.single()
-                        assertEquals("Bearer fixture-editor-key", request.authorization)
-                        assertEquals(caption, request.body.getString("prompt"))
-                        assertEquals(AgnesImages.DEFAULT, request.body.getString("model"))
-                        assertEquals(1, request.body.getInt("n"))
-                        val extra = request.body.getJSONObject("extra_body")
-                        assertEquals(setOf("response_format"), extra.keys().asSequence().toSet())
-                        assertEquals("url", extra.getString("response_format"))
-                        val images = request.body.getJSONArray("image")
-                        assertEquals(1, images.length())
-                        assertArrayEquals(original, Base64.getDecoder().decode(images.getString(0).substringAfter(',')))
+                        assertStudioPost(server.imagePosts.single(), caption)
                         assertEquals(1, server.requests.count { it == "POST /v1/images/generations" })
                         assertEquals(0, server.posts.size)
                         captureEdited("reference-result")
@@ -439,7 +492,7 @@ class ReferenceEditScreenInstrumentedTest {
                         assertTrue(message.contains(context.getString(R.string.nm_free_paid_action)))
                         assertFalse(Regex("\\bC[0-9]+:").containsMatchIn(message))
                         assertTrue(message.contains("minis://settings/models"))
-                        sharePhoto(reopened)
+                        pickPhoto(reopened)
                         submit(reopened, "Leia o texto desta foto")
                         compose.waitUntil(20_000) {
                             !reopened.isStreaming.value && reopened.nmImageDiagnostic.value?.lane == DiagnosticReport.ImageLane.AUTOMATIC_VISION
@@ -448,6 +501,58 @@ class ReferenceEditScreenInstrumentedTest {
                         assertNull(permission.pendingRequest.value)
                         assertEquals(1, server.imagePosts.size)
                         assertEquals(0, server.posts.size)
+                    }
+                    // The queue control denied image_generation for this synthetic session.
+                    // Reset only that fixture's grants before testing a new approval.
+                    compose.runOnIdle { permission.clearSessionGrants(sid) }
+                    val settingColor = Color.rgb(116, 65, 144)
+                    server.replyImage(ReferenceEmulatorEvidence.portrait(ReferenceEmulatorEvidence.redShirt, settingColor))
+                    fun settingApproval(postsBefore: Int) = run {
+                        pickPhoto(reopened)
+                        submit(reopened, settingCaption)
+                        val request = waitPermission()
+                        assertTrue(request.oneTimeOnly)
+                        assertTrue(request.toolTitle.contains(context.getString(R.string.nm_reference_edit_title)))
+                        assertTrue(request.toolTitle.contains("agnes-image-2.1-flash"))
+                        assertTrue(request.toolTitle.contains(context.getString(R.string.nm_agnes_reference_send_once, "1024x1024")))
+                        assertEquals(settingCaption, reopened.messages.value.last { it.role == "user" && it.isLocalReferenceEdit }.content)
+                        assertEquals(postsBefore, server.imagePosts.size)
+                        assertTrue(server.posts.isEmpty())
+                        compose.onNodeWithText(request.toolTitle).assertIsDisplayed()
+                        request.requestId
+                    }
+                    val settingRequest = evidence.step("COMPOSER_SETTING_EDIT") {
+                        val requestId = settingApproval(postsBefore = 1)
+                        allowOnce()
+                        compose.waitUntil(20_000) {
+                            !reopened.isStreaming.value && reopened.nmImageDiagnostic.value?.dispatch == DiagnosticReport.ImageDispatch.IMAGE_SAVED
+                        }
+                        val attempt = checkNotNull(reopened.nmImageDiagnostic.value)
+                        assertEquals(DiagnosticReport.ImageLane.REFERENCE_EDIT, attempt.lane)
+                        assertEquals(DiagnosticReport.ImageRoute.AUTOMATIC_AGNES_EDIT, attempt.route)
+                        assertEquals(DiagnosticReport.ImageApproval.GRANTED_ONCE, attempt.approval)
+                        assertFalse(ModelCostGuard.permits())
+                        assertFalse(AutoModelStore.allowUnverifiedAutomaticCost(context))
+                        val eligibility = checkNotNull(reopened.nmImageEligibility.value).report
+                        assertEquals(setOf(DiagnosticReport.Requirement.REFERENCE_EDIT), eligibility.required)
+                        assertEquals(DiagnosticReport.PriceEvidence.UNKNOWN, eligibility.rows.single { it.slot == eligibility.selectedSlot }.price)
+                        assertEquals(2, server.imagePosts.size)
+                        assertStudioPost(server.imagePosts.last(), settingCaption)
+                        assertArrayEquals(original, photo.readBytes())
+                        assertTrue(server.posts.isEmpty())
+                        captureEdited("reference-setting-result", settingColor)
+                        requestId
+                    }
+                    evidence.step("COMPOSER_SETTING_DENIAL") {
+                        assertNotEquals(settingRequest, settingApproval(postsBefore = 2))
+                        compose.onNodeWithText(context.getString(R.string.offload_perm_deny_session)).performClick()
+                        compose.waitUntil(20_000) { !reopened.isStreaming.value && permission.pendingRequest.value == null }
+                        val attempt = checkNotNull(reopened.nmImageDiagnostic.value)
+                        assertEquals(DiagnosticReport.ImageLane.REFERENCE_EDIT, attempt.lane)
+                        assertEquals(DiagnosticReport.ImageOutcome.OPERATION_NOT_APPROVED, attempt.outcome)
+                        assertEquals(DiagnosticReport.ImageDispatch.NOT_SENT, attempt.dispatch)
+                        assertEquals(2, server.imagePosts.size)
+                        assertTrue(server.posts.isEmpty())
                     }
                 } finally { providers.removeInstance(text.id) }
             }

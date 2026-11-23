@@ -162,7 +162,7 @@ PY
 # The reopen probe is written only on the scroll-recovery path. The final
 # reopened capture is mandatory; the debugging probe stays in the guest.
 for name in screen-steps.log quick-image-steps.log reference-auto.png reference-approval.png reference-result.png \
-    reference-reopened.png generation-result.png quick-image-result.png; do
+    reference-reopened.png reference-setting-result.png generation-result.png quick-image-result.png; do
     copy_evidence ai.tama.assistant.tamav2test "$name"
 done
 copy_evidence ai.tama.assistant normal-chat.png

@@ -643,7 +643,9 @@ class MediaOffloadImageTest {
 
     private val referenceCaption get() = "Use esta mesma foto, mantenha a pessoa e o cenário, mas mude apenas a roupa."
 
-    private inner class ReferenceFixture(model: String) {
+    private val reportedSettingEdit = "use a mesma modelo com a mesma roupa em outro ambiente"
+
+    private inner class ReferenceFixture(model: String, val caption: String) {
         val sid = UUID.randomUUID().toString()
         val root = temp.root.resolve("minis-sessions/$sid/attachments")
         val bytes = Base64.getDecoder().decode(
@@ -682,7 +684,7 @@ class MediaOffloadImageTest {
                 consent: AgnesImageConsent, beforeRequest: (() -> Unit)?,
             ): MediaPicture {
                 assertEquals(expected, endpoint)
-                assertEquals(referenceCaption, prompt)
+                assertEquals(caption, prompt)
                 seen = references
                 beforeSend()
                 val boundary = { checkNotNull(beforeRequest).invoke() }
@@ -696,22 +698,22 @@ class MediaOffloadImageTest {
         val gate = testGate { supplied, prompt, _, owner, fresh ->
             assertEquals(sid, owner)
             assertEquals(expected, supplied)
-            assertEquals(referenceCaption, prompt)
+            assertEquals(caption, prompt)
             assertTrue(fresh)
             approvalCount++
             allowEdit
         }
         suspend fun run(count: Int = 1, input: ReferenceEditAttachment.Saved? = attachment, freeOnly: Boolean = false,
                         gate: MediaImageGate = this.gate): ReferenceImageEditor.Result {
-            val intent = checkNotNull(ReferenceEditIntent.select(referenceCaption, count > 0, true, true))
+            val intent = checkNotNull(ReferenceEditIntent.select(caption, count > 0, true, true))
             return ReferenceImageEditor(context(), service, gate, decodable = { decode })
                 .run(sid, intent.prompt, count, input, freeOnly, DiagnosticReport.SelectedProfile.AUTO) { evidence = it }
         }
     }
 
-    private fun referenceFixture(model: String = AgnesImages.DEFAULT): ReferenceFixture {
+    private fun referenceFixture(model: String = AgnesImages.DEFAULT, caption: String = referenceCaption): ReferenceFixture {
         assumeTrue(BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test")
-        return ReferenceFixture(model)
+        return ReferenceFixture(model, caption)
     }
 
     @Test fun `T01 an edit needs one new readable and unmodified session attachment`() = runBlocking {
@@ -773,6 +775,22 @@ class MediaOffloadImageTest {
         for (text in listOf("Descreva a foto", "Descreva a foto\n$caption", "$caption\nEnvie a foto",
                 "$caption\nDescreva o resultado", "$caption\nNão mude o rosto", "$caption\u0000", "\u001C$caption")) {
             assertNull(text, ReferenceEditIntent.select(text, true, true, true))
+        }
+    }
+
+    @Test fun `T02c keeping the model and outfit in another setting edits only a newly attached image`() {
+        for (caption in listOf(reportedSettingEdit, "Por favor, mantenha a mesma modelo em um cenário diferente.",
+                "Use o mesmo personagem com o mesmo figurino num novo cenário.", "Use a mesma modelo em outro ambiente!")) {
+            assertEquals(Shortcut.ReferenceEdit(caption), ReferenceEditIntent.select(caption, true, true, true))
+            assertNull(ReferenceEditIntent.select(caption, false, true, true, afterLocalEdit = true))
+            assertNull(ReferenceEditIntent.select(caption, true, false, true))
+            assertNull(ReferenceEditIntent.select(caption, true, true, false))
+        }
+        for (caption in listOf("Descreva a foto", "Leia o texto desta foto", "Descreva a mesma modelo com a mesma roupa em outro ambiente",
+                "Explique o pedido: $reportedSettingEdit", "$reportedSettingEdit e descreva o resultado",
+                "Não $reportedSettingEdit", "Se puder, $reportedSettingEdit", "$reportedSettingEdit?",
+                "use a mesma modelo com a mesma roupa", "use a mesma modelo com a mesma roupa no mesmo ambiente")) {
+            assertNull(caption, ReferenceEditIntent.select(caption, true, true, true))
         }
     }
 
@@ -841,9 +859,30 @@ class MediaOffloadImageTest {
     }
 
     @Test fun `T08 and T11 real Agnes body carries exact bytes and saves the returned PNG`() = runBlocking {
-        val fixture = referenceFixture()
+        checkReferenceWire(referenceFixture(), chatFreeOnly = false)
+    }
+
+    @Test fun `reported setting edit needs Studio approval not confirmed free chat pricing`() = runBlocking {
+        val fixture = referenceFixture(caption = reportedSettingEdit)
+        fixture.base.mode = true
+        fixture.base.chosen = selection.copy(modelId = AgnesImages.DEFAULT)
+        fixture.base.manual = null
+        fixture.base.modelCostAllowed = false
+        fixture.base.costAllowed = false
+        fixture.chatFilter = true
+        checkReferenceWire(fixture, chatFreeOnly = true)
+        assertEquals(DiagnosticReport.ImageLane.REFERENCE_EDIT, fixture.evidence?.lane)
+        assertEquals(DiagnosticReport.ImageRoute.AUTOMATIC_AGNES_EDIT, fixture.evidence?.route)
+        assertEquals(false, fixture.evidence?.generalCostAllowed)
+        assertEquals(false, fixture.evidence?.automaticCostAllowed)
+        assertEquals(0, fixture.base.manualCalls)
+        assertEquals(0, fixture.base.generateCalls)
+    }
+
+    private suspend fun checkReferenceWire(fixture: ReferenceFixture, chatFreeOnly: Boolean) {
         MockWebServer().use { server ->
-            val http = OkHttpClient.Builder().addInterceptor { chain ->
+            server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
+            val http = OkHttpClient.Builder().proxy(java.net.Proxy.NO_PROXY).addInterceptor { chain ->
                 val request = chain.request()
                 check(request.url.toString() == "${ProviderEndpoints.AGNES_BASE}/images/generations")
                 chain.proceed(request.newBuilder().url(server.url(request.url.encodedPath)).build())
@@ -851,12 +890,21 @@ class MediaOffloadImageTest {
             fixture.api = AgnesImageApi(http, 5_000)
             server.enqueue(MockResponse().setBody(JSONObject().put("data", org.json.JSONArray().put(JSONObject()
                 .put("b64_json", Base64.getEncoder().encodeToString(fixture.editedBytes)))).toString()))
-            val result = fixture.run() as ReferenceImageEditor.Result.Saved
+            fixture.allowEdit = false
+            assertEquals(R.string.nm_image_permission_needed,
+                (fixture.run(freeOnly = chatFreeOnly) as ReferenceImageEditor.Result.Blocked).message)
+            assertEquals(1, fixture.approvalCount)
+            assertEquals(0, server.requestCount)
+            fixture.allowEdit = true
+            val result = fixture.run(freeOnly = chatFreeOnly) as ReferenceImageEditor.Result.Saved
+            assertEquals(2, fixture.approvalCount)
             val request = checkNotNull(server.takeRequest(2, java.util.concurrent.TimeUnit.SECONDS))
             assertEquals("POST", request.method)
             assertEquals("/v1/images/generations", request.path)
             val json = JSONObject(request.body.readUtf8())
-            assertEquals(referenceCaption, json.getString("prompt"))
+            assertEquals(fixture.caption, json.getString("prompt"))
+            assertEquals("agnes-image-2.1-flash", json.getString("model"))
+            assertEquals("Bearer ${fixture.expected.apiKey}", request.getHeader("Authorization"))
             assertEquals(1, json.getInt("n"))
             assertEquals(setOf("response_format"), json.getJSONObject("extra_body").keys().asSequence().toSet())
             assertEquals("url", json.getJSONObject("extra_body").getString("response_format"))

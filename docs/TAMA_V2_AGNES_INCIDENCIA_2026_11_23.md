@@ -16,10 +16,16 @@ Resultado: **Entender imagens anexadas · Rota: nenhuma**. O app voltou a pedir 
 | F02 | Exigiu gratuidade confirmada no fluxo de visão. | Depois de escolher a edição Agnes autorizada, não voltar ao filtro genérico de visão ou de gratuidade. Isso não autoriza outros modelos, leitura de imagens ou operações pagas sem consentimento. |
 | F03 | O diálogo específico e o editor não foram alcançados. | Selecionar `agnes-image-2.1-flash`, solicitar autorização para enviar a referência original e, após permitir, exibir o resultado na conversa. Nenhum envio sem autorização. |
 
-## Como fechar a regressão
+## Causa reproduzida e correção limitada
 
-1. Reproduzir o desvio do candidato `.5` pelo caminho do compositor, sem reenviar a foto do proprietário nem repetir a homologação física.
-2. Testar a interpretação com a frase exata e controles de leitura. Manter a edição na rota nativa Agnes já existente, sem alterar a arquitetura ou a elegibilidade de outros provedores.
-3. Em emulador descartável, sem saída para provedores, provar que o diálogo de edição vem antes do envio. Negar deve resultar em zero POST; permitir deve resultar em um POST simulado com o ID exato e os bytes originais. Conferir o contrato Agnes Studio v4 e a exibição do resultado na conversa. A simulação não substitui nova homologação física.
+O código da `.5` devolveu `null` em `ReferenceEditIntent.select` para a frase exata com anexo de imagem. “Use” era reconhecido diante de *foto/imagem/referência*, não de *a mesma modelo*. A regra de manter a pessoa não cobria a mudança de ambiente. Sem essa intenção, `nmSendMessage` deixava o turno cair no chat com anexo, onde se aplicam os filtros de visão. Isso reproduz o desvio de seleção, não revela estado da conta ou envio no POCO.
 
-Pip/Habitat é uma frente separada. Este registro não muda código de integração, chave, preço, assinatura ou permissão de distribuição. Não usar credenciais reais nem publicar APK para esta incidência sem autorização específica.
+A regra no **Test** passou a reconhecer a ação de pôr a mesma pessoa em um cenário diferente, com ou sem a instrução de manter a roupa, quando a própria mensagem traz a imagem. A legenda vai intacta ao editor de referência existente. Pedido só de descrição, leitura, pedido misto, negação, falta de referência nova, automação e variante Normal não ganham esse desvio. Não houve modificação do seletor de provedores, do filtro de gratuidade, do diálogo, do transporte nem das regras de envio do Studio.
+
+No host, a frase exata passou de `CHAT_WITH_IMAGE` na `.5` para `REFERENCE_EDIT`, com controles de leitura preservados. O caso JVM de HTTP local atravessou a seleção simulada e o cliente real: sem aprovação, zero POST; com aprovação, um POST ao loopback, ID e PNG exatos, `image` na raiz e `extra_body.response_format="url"`. O resultado virou um PNG separado referenciado na conversa, sem liberar as permissões gerais de custo ou mudar o filtro de chat.
+
+## Verificação instrumentada
+
+A fixture abre **Anexar → Escolher fotos e vídeos** no compositor, entrega um `content://` com PNG sintético ao callback real e envia a legenda pelo botão da conversa. Só a resposta do seletor de sistema é simulada; não se injeta o anexo diretamente na VM nem se chama a ferramenta fora do chat. O relato físico não identifica origem ou formato do arquivo, então a fixture não tenta adivinhar esses detalhes. O mesmo caminho de anexo é usado no controle de leitura. Os marcos `COMPOSER_SETTING_EDIT` e `COMPOSER_SETTING_DENIAL` verificam diálogo de envio do original, um POST ao permitir, zero POST novo ao negar e pixels do resultado no chat. A execução no emulador é evidência distinta da prova JVM.
+
+Pip/Habitat é uma frente separada. Nada foi enviado à Agnes real, instalado no POCO ou distribuído para esta incidência. A `.5` continua fisicamente reprovada; um resultado sintético não é nova homologação.

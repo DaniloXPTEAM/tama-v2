@@ -106,7 +106,7 @@ jobs:
           heap-size: 512M
           disk-size: 6G
           disable-spellchecker: true
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
+          emulator-options: -no-window -gpu swangle -feature -Vulkan -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
           script: bash scripts/android/tama-reference-emulator.sh
       - name: Summarize sanitized test results
         if: always()

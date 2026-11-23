@@ -209,3 +209,7 @@ se aparece **Editar com referência** e a Agnes, sem habilitar custo extra.
   geração sem referência, depois de conferir o PNG salvo. `29821f1` ajusta só a
   captura daquele teste. Nenhuma execução usou a chave do Studio, enviou um
   APK ou testou o POCO.
+
+## Reprovação física da `.5` (23/11/2026)
+
+O proprietário reprovou o pedido de edição com anexo no POCO Test `1.0.9-tama.1-teste.5`, referência `196d171`. A frase “use a mesma modelo com a mesma roupa em outro ambiente” entrou em visão de chat, com **Rota: nenhuma**, sem apresentar a autorização de edição. O aviso não confirma POST, recusa do provedor ou tarifa. A [incidência crítica da Agnes](TAMA_V2_AGNES_INCIDENCIA_2026_11_23.md) registra a reprodução e a verificação técnica separadas do histórico de entrega e CIs. Não repetir no aparelho nesta rodada.

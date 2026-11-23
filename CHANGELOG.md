@@ -4,6 +4,8 @@ All notable changes to nanoMuse. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- Routed attached-photo requests to keep the same person and outfit in a different setting to the Android Test reference editor, not to image reading.
+
 - Gave the Android Test Habitat local Pip animations for breathing, blinking, touch, rest and confirmed agent outcomes. Kept care and progress rules unchanged.
 
 - Matched the Agnes Image 2.1 Flash Studio requests in Android Test. Kept the chat import filter separate from one-call image approval and showed provider wait times without retrying.

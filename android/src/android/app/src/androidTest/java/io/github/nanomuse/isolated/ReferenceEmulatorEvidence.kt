@@ -41,8 +41,8 @@ internal class ReferenceEmulatorEvidence(context: Context, phaseFile: String = "
         val blueShirt = Color.rgb(35, 82, 201)
         val redShirt = Color.rgb(187, 46, 66)
 
-        // The two PNGs share every drawing operation except the shirt paint. No photo of a real person.
-        fun portrait(shirt: Int): ByteArray {
+        // Synthetic pixels with a controlled shirt or setting change. No photo of a real person.
+        fun portrait(shirt: Int, wall: Int = Color.rgb(222, 230, 220)): ByteArray {
             val bitmap = Bitmap.createBitmap(240, 160, Bitmap.Config.ARGB_8888)
             try {
                 val canvas = Canvas(bitmap)
@@ -57,7 +57,7 @@ internal class ReferenceEmulatorEvidence(context: Context, phaseFile: String = "
                 }
                 val hair = Color.rgb(47, 35, 49)
                 val skin = Color.rgb(198, 131, 93)
-                canvas.drawColor(Color.rgb(222, 230, 220))
+                canvas.drawColor(wall)
                 rect(12f, 12f, 82f, 86f, Color.rgb(81, 109, 124))
                 rect(18f, 18f, 76f, 80f, Color.rgb(175, 220, 230))
                 rect(44f, 18f, 50f, 80f, Color.rgb(81, 109, 124))
