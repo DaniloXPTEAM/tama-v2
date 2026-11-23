@@ -47,6 +47,7 @@ jobs:
           export PATH="$(go env GOPATH)/bin:$PATH"
           bash scripts/android/build-natives.sh
       - name: Build debug-signed emulator APKs and run only pet JUnit tests
+        timeout-minutes: 25
         working-directory: android/src/android
         run: |
           set -euo pipefail
