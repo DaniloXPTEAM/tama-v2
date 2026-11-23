@@ -21,7 +21,7 @@ internal object ReferenceEditIntent {
         "$ARTICLES(?:$ATTRIBUTE|$PHOTO)\\s+(?:\\p{L}|\\d)")
     // A subject plus a new pose, action, wardrobe or setting. Neither "faça"
     // by itself nor a mention of a person is sufficient to send the image.
-    private val poseOrScene = Regex(CLAUSE + REQUEST + "(?:faz|faca|fazer|coloca|coloque|colocar|poe|ponha|ponher|" +
+    private val poseOrScene = Regex(CLAUSE + REQUEST + "(?:faz|faca|fazer|coloca|coloque|colocar|poe|ponha|por|" +
         "mostra|mostre|make|put|place|show|pose)\\s+$ARTICLES$SUBJECT\\s+" +
         "(?:em\\s+pe|sentad[ao]|deitad[ao]|ajoelhad[ao]|andando|caminhando|correndo|posando|dancando|virad[ao]|" +
         "vestindo|usando|com|numa?|em|no|na|in|at|standing|sitting|walking|wearing|on)\\b")
@@ -60,10 +60,14 @@ internal object ReferenceEditIntent {
         val newImage = make.containsMatchIn(normalized)
         // Independent generation remains a different operation. Combining the
         // existing reference hint with a composition request is a single edit.
-        if (!reuse && (newImage || otherGeneration.containsMatchIn(normalized))) return null
-        if (otherGeneration.findAll(normalized).count() > 1) return null
-        if (!(editObject.containsMatchIn(normalized) || restyle.containsMatchIn(normalized) ||
-                poseOrScene.containsMatchIn(normalized) || desired.containsMatchIn(normalized) || (newImage && reuse))) return null
+        val transforms = editObject.containsMatchIn(normalized) || restyle.containsMatchIn(normalized) ||
+            poseOrScene.containsMatchIn(normalized) || desired.containsMatchIn(normalized)
+        val generationClauses = otherGeneration.findAll(normalized).count()
+        if (newImage || generationClauses != 0) {
+            // A single new composition can use the reference, but not an edit
+            // combined with another generation or a non-image output.
+            if (!reuse || !newImage || generationClauses > 1 || transforms) return null
+        } else if (!transforms) return null
         return Shortcut.ReferenceEdit(caption)
     }
 }

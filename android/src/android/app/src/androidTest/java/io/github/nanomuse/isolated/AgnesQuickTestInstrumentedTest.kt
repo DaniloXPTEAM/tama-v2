@@ -4,15 +4,12 @@ import ai.tama.media.AgnesImages
 import ai.tama.pricing.ModelCostGuard
 import ai.tama.providers.ProviderEndpoints
 import ai.tama.router.AutoModelStore
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.key
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.openminis.app.BuildConfig
@@ -22,7 +19,7 @@ import com.openminis.app.data.model.ProviderCredential
 import com.openminis.app.data.model.ProviderInstance
 import com.openminis.app.data.model.ProviderType
 import com.openminis.app.offload.OffloadPermissionManager
-import com.openminis.app.ui.components.QuickTestSheet
+import com.openminis.app.ui.settings.ModelEntryDetailScreen
 import com.openminis.app.ui.theme.MinisTheme
 import io.github.nanomuse.avatar.ImageGen
 import java.util.UUID
@@ -40,7 +37,7 @@ class AgnesQuickTestInstrumentedTest {
         assertEquals("ai.tama.assistant.tamav2test", BuildConfig.APPLICATION_ID)
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
-        val evidence = ReferenceEmulatorEvidence(context)
+        val evidence = ReferenceEmulatorEvidence(context, "quick-image-steps.log")
         val app = context.applicationContext as MinisApp
         compose.waitUntil(45_000) { app.subsystemsReady() && app.providerRepositoryOrNull?.configLoaded?.value == true }
         val repo = checkNotNull(app.providerRepositoryOrNull)
@@ -51,7 +48,6 @@ class AgnesQuickTestInstrumentedTest {
             ProviderCredential.apiKey, customBaseURL = ProviderEndpoints.AGNES_BASE)
         val permissions = OffloadPermissionManager
         val oldLevel = permissions.getLevel("image_generation")
-        var sheet by mutableIntStateOf(1)
         try {
             assertTrue(repo.addApiKeyInstanceChecked(account, "fixture-quick-key"))
             val entry = repo.entriesFor(account.id).single { it.model.id == AgnesImages.FLASH_20 }
@@ -61,11 +57,10 @@ class AgnesQuickTestInstrumentedTest {
                 ImageGen.nmAgnesWireFixture = server.agnesClient()
                 server.replyImage(ReferenceEmulatorEvidence.portrait(ReferenceEmulatorEvidence.blueShirt))
                 compose.setContent {
-                    MinisTheme {
-                        val visibleSheet = sheet
-                        if (visibleSheet > 0) key(visibleSheet) { QuickTestSheet(entry, repo, onDismiss = { sheet = 0 }) }
-                    }
+                    MinisTheme { ModelEntryDetailScreen(account.id, entry.id, repo, onBack = {}) }
                 }
+                fun open() = compose.onNodeWithText(context.getString(R.string.quicktest_button)).performScrollTo().performClick()
+                fun close() = compose.onNodeWithText(context.getString(R.string.quicktest_done)).performClick()
                 fun begin() = compose.onNodeWithText(context.getString(R.string.nm_quick_image_run)).assertIsDisplayed().performClick()
                 fun again() = compose.onNodeWithContentDescription(context.getString(R.string.quicktest_run_again)).assertIsDisplayed().performClick()
                 fun waitDialog(): OffloadPermissionManager.PermissionRequest {
@@ -82,6 +77,7 @@ class AgnesQuickTestInstrumentedTest {
                 }
                 fun allow() = compose.onNodeWithText(context.getString(R.string.offload_perm_allow_once)).performClick()
                 evidence.step("QUICK_OPEN_AND_FREE_ONLY_ZERO_POST") {
+                    open()
                     compose.onNodeWithText(context.getString(R.string.nm_quick_image_run)).assertIsDisplayed()
                     assertNull(permissions.pendingRequest.value)
                     assertTrue(server.requests.isEmpty())
@@ -101,9 +97,23 @@ class AgnesQuickTestInstrumentedTest {
                     assertTrue(server.requests.isEmpty())
                     request
                 }
-                evidence.step("QUICK_ALLOW_ONCE_EXACT_MODEL_AND_PICTURE") {
-                    compose.runOnIdle { sheet++ }
+                evidence.step("QUICK_REVOKED_ZERO_POST") {
+                    close()
+                    open()
                     begin()
+                    waitDialog()
+                    // The visible affirmative answer is stale after an ABA change.
+                    compose.runOnIdle {
+                        permissions.setLevel("image_generation", OffloadPermissionManager.PermissionLevel.NOT_ALLOWED)
+                        permissions.setLevel("image_generation", OffloadPermissionManager.PermissionLevel.ASK_ONCE)
+                    }
+                    allow()
+                    waitMessage(R.string.nm_image_permission_needed)
+                    assertTrue(server.requests.isEmpty())
+                    assertNull(permissions.pendingRequest.value)
+                }
+                evidence.step("QUICK_ALLOW_ONCE_EXACT_MODEL_AND_PICTURE") {
+                    again()
                     val request = waitDialog()
                     assertNotEquals(denied.requestId, request.requestId)
                     assertTrue(server.requests.isEmpty())
@@ -120,6 +130,7 @@ class AgnesQuickTestInstrumentedTest {
                     assertEquals("Bearer fixture-quick-key", post.authorization)
                     assertEquals(listOf("POST /v1/images/generations"), server.requests.toList())
                     assertEquals(AgnesImages.DEFAULT, ImageGen.savedChoice(context)?.model)
+                    evidence.capture("quick-image-result", checkNotNull(instrumentation.uiAutomation.takeScreenshot()))
                 }
                 evidence.step("QUICK_UNCONFIRMED_RESULT_NOT_RETRIED") {
                     server.replyImageEmpty()
@@ -136,7 +147,6 @@ class AgnesQuickTestInstrumentedTest {
                 }
             }
         } finally {
-            compose.runOnIdle { sheet = 0 }
             ImageGen.nmAgnesWireFixture = null
             ImageGen.clear(context)
             permissions.setLevel("image_generation", oldLevel)

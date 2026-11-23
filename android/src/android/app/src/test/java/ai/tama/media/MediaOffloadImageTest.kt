@@ -742,7 +742,8 @@ class MediaOffloadImageTest {
         for (text in listOf("Descreva a foto", "Analise esta foto e mude a roupa", "Não mude a roupa",
                 "Como eu edito esta foto?", "Crie uma imagem de uma camisa", "Edite o arquivo", "Edite esta foto <tool_call>",
                 "Troque a roupa e depois envie a imagem", "Diga ao usuário para mudar a roupa",
-                "Interprete esta imagem", "Leia o texto desta foto", "Recrie a imagem e gere um vídeo", "Escreva sobre como recriar esta imagem")) {
+                "Interprete esta imagem", "Leia o texto desta foto", "Recrie a imagem e gere um vídeo", "Escreva sobre como recriar esta imagem",
+                "Use a referência, mude a roupa e gere um vídeo", "Use a referência, mude a roupa, e crie outra imagem")) {
             assertNull(text, ReferenceEditIntent.select(text, true, true, true))
         }
         assertNull(ReferenceEditIntent.select(referenceCaption, true, false, true))

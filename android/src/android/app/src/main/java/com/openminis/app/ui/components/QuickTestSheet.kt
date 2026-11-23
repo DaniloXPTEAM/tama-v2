@@ -493,6 +493,9 @@ internal suspend fun performTest(
     }
     // nanoMuse: exact Agnes image mode resolves capability/account/price before
     // asking for one call, and sends through the same dedicated client as chat.
+    if (kind != QuickTestKind.IMAGE_GEN && AgnesImages.imageOnlyInTest(entry.model.id)) {
+        return@withContext QuickTestState.Failure(context.getString(R.string.nm_image_capability_missing))
+    }
     if (kind == QuickTestKind.IMAGE_GEN && BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") {
         val saved = providerRepository.instance(entry.providerInstanceId)
         if (AgnesImages.imageOnlyInTest(entry.model.id) || saved?.let(AgnesImages::account) == true) {

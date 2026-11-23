@@ -378,7 +378,7 @@ class ReferenceEditScreenInstrumentedTest {
                             reopened.clearShareInjectedFlag()
                         }
                     }
-                    evidence.step("FOLLOWUP_WITHOUT_REFERENCE_DOES_NOT_SEND_HISTORY") {
+                    evidence.step("FOLLOWUP_NO_HISTORY_UPLOAD") {
                         submit(reopened, "Agora deixe o vestido vermelho.")
                         compose.runOnIdle {
                             assertEquals(1, server.imagePosts.size)
@@ -433,6 +433,12 @@ class ReferenceEditScreenInstrumentedTest {
                         assertTrue(message.contains(context.getString(R.string.nm_free_paid_action)))
                         assertFalse(Regex("\\bC[0-9]+:").containsMatchIn(message))
                         assertTrue(message.contains("minis://settings/models"))
+                        sharePhoto(reopened)
+                        submit(reopened, "Leia o texto desta foto")
+                        compose.waitUntil(20_000) {
+                            !reopened.isStreaming.value && reopened.nmImageDiagnostic.value?.lane == DiagnosticReport.ImageLane.AUTOMATIC_VISION
+                        }
+                        assertEquals(DiagnosticReport.ImageDispatch.NOT_SENT, reopened.nmImageDiagnostic.value?.dispatch)
                         assertNull(permission.pendingRequest.value)
                         assertEquals(1, server.imagePosts.size)
                         assertEquals(0, server.posts.size)

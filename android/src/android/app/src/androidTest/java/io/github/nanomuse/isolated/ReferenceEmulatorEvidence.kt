@@ -13,9 +13,9 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 
 /** These files contain only fixed case names and screens from a disposable guest. */
-internal class ReferenceEmulatorEvidence(context: Context) {
+internal class ReferenceEmulatorEvidence(context: Context, phaseFile: String = "screen-steps.log") {
     private val dir = File(context.cacheDir, "tama-reference-evidence").apply { check(isDirectory || mkdirs()) }
-    private val phases = dir.resolve("screen-steps.log")
+    private val phases = dir.resolve(phaseFile)
 
     fun <T> step(name: String, block: () -> T): T {
         phases.appendText("$name START\n")
