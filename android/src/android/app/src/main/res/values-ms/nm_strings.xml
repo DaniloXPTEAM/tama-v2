@@ -1662,4 +1662,5 @@
     <string name="nm_image_free_only_action">Mod percuma sahaja dihidupkan dan operasi imej ini belum disahkan percuma. Semak penapis dalam Model atau pilih laluan imej yang disahkan percuma.</string>
     <string name="nm_image_permission_needed">Permintaan imej ini tidak dibenarkan. Semak Kebenaran dan benarkan satu percubaan hanya jika anda menerima kemungkinan caj.</string>
     <string name="nm_image_capability_missing">Model ini tidak mempunyai keupayaan imej yang diperlukan. Semak modalitinya dalam Model.</string>
+    <string name="nm_habitat_pet_touch">Belai Pip</string>
 </resources>

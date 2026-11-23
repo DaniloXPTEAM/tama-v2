@@ -1674,4 +1674,5 @@
     <string name="nm_image_free_only_action">Tryb tylko bezpłatnych modeli jest włączony, ale bezpłatność tej operacji nie została potwierdzona. Sprawdź filtr w Modelach lub wybierz potwierdzoną bezpłatną trasę.</string>
     <string name="nm_image_permission_needed">Nie udzielono zgody na to żądanie obrazu. Sprawdź uprawnienia i zezwól na jedną próbę tylko wtedy, gdy akceptujesz możliwą opłatę.</string>
     <string name="nm_image_capability_missing">Ten model nie posiada wymaganych funkcji obrazu. Sprawdź jego modalności w Modelach.</string>
+    <string name="nm_habitat_pet_touch">Pogłaszcz Pipa</string>
 </resources>

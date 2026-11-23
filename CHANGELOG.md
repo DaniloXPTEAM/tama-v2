@@ -4,6 +4,8 @@ All notable changes to nanoMuse. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- Gave the Android Test Habitat local Pip animations for breathing, blinking, touch, rest and confirmed agent outcomes. Kept care and progress rules unchanged.
+
 - Matched the Agnes Image 2.1 Flash Studio requests in Android Test. Kept the chat import filter separate from one-call image approval and showed provider wait times without retrying.
 
 - Recognized recreation, wardrobe, pose, scene and composition requests as reference edits in Android Test. Ran Agnes image Quick Test and chat edits on the exact compatible model with one-call permission, without treating a trial as verified free use. Kept individual rejection details in the local diagnostic.

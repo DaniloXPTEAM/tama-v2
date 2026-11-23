@@ -1666,4 +1666,5 @@
     <string name="nm_image_free_only_action">Solo gratis está activado y no se ha verificado que esta operación de imagen sea gratuita. Revisa el filtro en Modelos o elige una ruta de imagen gratuita verificada.</string>
     <string name="nm_image_permission_needed">No se concedió permiso para esta solicitud de imagen. Revisa Permisos y autoriza un intento solo si aceptas el posible cargo.</string>
     <string name="nm_image_capability_missing">Este modelo no tiene las capacidades de imagen necesarias. Revisa sus modalidades en Modelos.</string>
+    <string name="nm_habitat_pet_touch">Acariciar a Pip</string>
 </resources>

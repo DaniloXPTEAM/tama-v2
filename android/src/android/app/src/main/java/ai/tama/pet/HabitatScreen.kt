@@ -88,6 +88,7 @@ import io.github.nanomuse.pet.PetCareAction
 import io.github.nanomuse.pet.PetFeedingNotice
 import io.github.nanomuse.pet.PetGamesCard
 import io.github.nanomuse.pet.PetLifeRules
+import io.github.nanomuse.pet.PetLive
 import io.github.nanomuse.pet.PetMemorial
 import io.github.nanomuse.pet.PetMissionsCard
 import io.github.nanomuse.pet.PetState
@@ -119,7 +120,14 @@ private enum class HabitatCare(val title: Int, val icon: ImageVector, val tint: 
 
 /** Bespoke presentation in Android Test; the caller owns the existing life and visibility loop. */
 @Composable
-internal fun HabitatScreen(state: PetState, now: Long, mood: AgentMood, moodLabel: Int, onBack: () -> Unit) {
+internal fun HabitatScreen(
+    state: PetState,
+    now: Long,
+    presence: PetLive.Presence,
+    mood: AgentMood,
+    moodLabel: Int,
+    onBack: () -> Unit,
+) {
     val context = LocalContext.current
     val app = context.applicationContext
     val scope = rememberCoroutineScope()
@@ -134,6 +142,8 @@ internal fun HabitatScreen(state: PetState, now: Long, mood: AgentMood, moodLabe
     var panel by rememberSaveable(state.life.generation) { mutableStateOf<HabitatPanel?>(null) }
     var expanded by rememberSaveable(state.life.generation) { mutableStateOf(false) }
     var bath by remember(state.life.generation) { mutableIntStateOf(0) }
+    val scene = rememberPipScene(state.life.generation)
+    val pose = PipPose.from(state.needs, state.aloneHours, presence)
     val photo = photoFile.takeIf { hasPhoto }
     val sceneRatio = if (LocalDensity.current.fontScale > 1.25f) 1.8f else 2.34f
 
@@ -190,8 +200,11 @@ internal fun HabitatScreen(state: PetState, now: Long, mood: AgentMood, moodLabe
                     if (state.life.grieving) {
                         PetMemorial(state.life, now)
                     } else {
-                        HabitatHero(state, mood, appearance, photo, revision, bath, false, { expanded = true },
-                            Modifier.fillMaxWidth().aspectRatio(sceneRatio))
+                        HabitatHero(
+                            state, mood, pose, scene, appearance, photo, revision, bath,
+                            expanded = false, front = !expanded && panel == null,
+                            onExpand = { expanded = true }, modifier = Modifier.fillMaxWidth().aspectRatio(sceneRatio),
+                        )
                         HabitatCareRow { action ->
                             when (action) {
                                 HabitatCare.FEED -> care(PetCareAction.FEED)
@@ -246,8 +259,11 @@ internal fun HabitatScreen(state: PetState, now: Long, mood: AgentMood, moodLabe
                 BoxWithConstraints(Modifier.widthIn(max = 940.dp).padding(8.dp)) {
                     val ratio = if (maxWidth > maxHeight) 2.34f else 1.56f
                     val width = minOf(maxWidth, maxHeight * ratio)
-                    HabitatHero(state, mood, appearance, photo, revision, bath, true, { expanded = false },
-                        Modifier.width(width).aspectRatio(ratio))
+                    HabitatHero(
+                        state, mood, pose, scene, appearance, photo, revision, bath,
+                        expanded = true, front = panel == null,
+                        onExpand = { expanded = false }, modifier = Modifier.width(width).aspectRatio(ratio),
+                    )
                 }
             }
         }

@@ -1662,4 +1662,5 @@
     <string name="nm_image_free_only_action">무료 전용 모드가 켜져 있지만 이 이미지 작업이 무료인지 확인되지 않았습니다. 모델의 필터를 검토하거나 무료로 확인된 이미지 경로를 선택하세요.</string>
     <string name="nm_image_permission_needed">이 이미지 요청은 승인되지 않았습니다. 권한을 확인하고 요금이 발생할 수 있음을 수락하는 경우에만 한 번의 시도를 허용하세요.</string>
     <string name="nm_image_capability_missing">이 모델에는 필요한 이미지 기능이 없습니다. 모델 설정에서 입출력 형식을 확인하세요.</string>
+    <string name="nm_habitat_pet_touch">핍 쓰다듬기</string>
 </resources>

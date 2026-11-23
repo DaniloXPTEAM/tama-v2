@@ -100,15 +100,16 @@ fun PetScreen(onBack: () -> Unit) {
     }
     val today = PetStreak.dayOf(now)
     val state by PetStore.state.collectAsState()
+    // nanoMuse: only Test observes the tracker through the foreground Habitat presence.
+    if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") {
+        val presence = ai.tama.pet.rememberHabitatPresence(state.life)
+        val mood = PetLive.mood(presence = presence, needs = state.needs, aloneHours = state.aloneHours)
+        ai.tama.pet.HabitatScreen(state, now, presence, mood.agentMood(), mood.labelRes(), onBack)
+        return
+    }
     val activeSessions by SessionActivityTracker.activeSessions.collectAsState()
     val presence = rememberPetPresence(streaming = activeSessions.isNotEmpty())
     val mood = PetLive.mood(presence = presence, needs = state.needs, aloneHours = state.aloneHours)
-
-    // nanoMuse: Android Test presents the same PetStore through its Habitat layout.
-    if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") {
-        ai.tama.pet.HabitatScreen(state, now, mood.agentMood(), mood.labelRes(), onBack)
-        return
-    }
 
     Scaffold(containerColor = MuseTones.canvas) { padding ->
         Column(

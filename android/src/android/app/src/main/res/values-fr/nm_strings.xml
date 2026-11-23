@@ -1667,4 +1667,5 @@
     <string name="nm_image_free_only_action">Le filtre gratuit est actif et la gratuité de cette opération d’image n’est pas vérifiée. Vérifiez le filtre dans Modèles ou choisissez une route d’image dont la gratuité est vérifiée.</string>
     <string name="nm_image_permission_needed">Cette demande d’image n’a pas été autorisée. Vérifiez les autorisations et acceptez un essai seulement si vous acceptez des frais éventuels.</string>
     <string name="nm_image_capability_missing">Ce modèle ne possède pas les capacités d’image requises. Vérifiez ses modalités dans Modèles.</string>
+    <string name="nm_habitat_pet_touch">Caresser Pip</string>
 </resources>

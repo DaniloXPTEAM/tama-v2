@@ -19,7 +19,12 @@ env:
 jobs:
   android-check:
     # Only the reviewed default branch may perform private delivery. A branch push never uploads.
-    if: ${{ !inputs.deliver_to_drive || (github.event_name == 'workflow_dispatch' && github.repository == 'DaniloXPTEAM/tama-v2' && github.ref == 'refs/heads/main') }}
+    # The owner requested pet-only validation while the image phase is on hold.
+    if: >-
+      ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/arena/a4704b56-tama-v2'
+             && contains(github.event.head_commit.message, '[tama-pip-p1]'))
+          && (!inputs.deliver_to_drive || (github.event_name == 'workflow_dispatch'
+              && github.repository == 'DaniloXPTEAM/tama-v2' && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:

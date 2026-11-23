@@ -1734,4 +1734,5 @@
     <string name="nm_image_free_only_action">Só grátis está ligado e a gratuidade desta operação de imagem não foi comprovada. Revise o filtro em Modelos ou escolha uma rota com gratuidade comprovada.</string>
     <string name="nm_image_permission_needed">A permissão para este pedido de imagem não foi concedida. Confira Permissões e autorize uma tentativa somente se aceitar a possível cobrança.</string>
     <string name="nm_image_capability_missing">Este modelo não tem as capacidades de imagem necessárias. Confira as modalidades em Modelos.</string>
+    <string name="nm_habitat_pet_touch">Fazer carinho no Pip</string>
 </resources>

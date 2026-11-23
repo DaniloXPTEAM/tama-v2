@@ -1662,4 +1662,5 @@
     <string name="nm_image_free_only_action">Mode gratis saja aktif dan penggunaan gambar gratis belum terverifikasi. Periksa filter di Model atau pilih rute gambar yang terverifikasi gratis.</string>
     <string name="nm_image_permission_needed">Permintaan gambar ini belum diizinkan. Periksa Izin dan izinkan satu percobaan hanya jika Anda menerima kemungkinan biaya.</string>
     <string name="nm_image_capability_missing">Model ini tidak memiliki kemampuan gambar yang diperlukan. Periksa modalitasnya di Model.</string>
+    <string name="nm_habitat_pet_touch">Belai Pip</string>
 </resources>

@@ -1,0 +1,132 @@
+package ai.tama.pet
+
+import io.github.nanomuse.pet.PetLive
+import io.github.nanomuse.pet.PetNeeds
+import io.github.nanomuse.pet.PetTurnOutcome
+import kotlin.math.abs
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PipMotionTest {
+    @Test fun poseUsesNeedsUnlessThereIsARealLiveEvent() {
+        val lowEnergy = PetNeeds(energy = 21, mood = 96)
+        val resting = PetLive.Presence.RESTING
+        assertEquals(PipPose.DOZING, PipPose.from(lowEnergy, 0L, resting))
+        assertEquals(PipPose.DROWSY, PipPose.from(lowEnergy.copy(energy = 32), 0L, resting))
+        assertEquals(PipPose.SUBDUED, PipPose.from(PetNeeds(satiety = 10), 0L, resting))
+        assertEquals(PipPose.CONTENT, PipPose.from(PetNeeds(), 0L, resting))
+        assertEquals(PipPose.WORKING, PipPose.from(lowEnergy, 0L, PetLive.Presence.WORKING))
+        assertEquals(PipPose.WINCED, PipPose.from(lowEnergy, 0L, PetLive.Presence.WINCED))
+        assertEquals(PipPose.PLEASED, PipPose.from(lowEnergy, 0L, PetLive.Presence.PLEASED))
+        for (outcome in listOf(PetTurnOutcome.CANCELLED, PetTurnOutcome.UNKNOWN)) {
+            assertNull(PetLive.afterglowFor(outcome))
+            assertEquals(PipPose.DOZING, PipPose.from(lowEnergy, 0L, PetLive.presence(false, afterglow = PetLive.afterglowFor(outcome))))
+        }
+    }
+
+    @Test fun calmUsesBriefNonPeriodicBlinksAndKeepsItsFeetDown() {
+        fun blinks(seed: Long): List<Int> {
+            val motion = PipMotion(seed)
+            val instants = mutableListOf<Int>()
+            var wasClosed = false
+            var longestClosed = 0
+            var closed = 0
+            var lowStretch = 0f
+            var highStretch = 0f
+            repeat(2600) { tick ->
+                motion.step(16L, PipPose.CONTENT, 80, 50)
+                val closing = motion.blinkLid > .5f
+                if (closing && !wasClosed) instants += tick
+                closed = if (closing) closed + 1 else 0
+                longestClosed = maxOf(closed, longestClosed)
+                wasClosed = closing
+                lowStretch = minOf(lowStretch, motion.frame.stretch)
+                highStretch = maxOf(highStretch, motion.frame.stretch)
+                assertEquals(0f, motion.frame.lift, 0f)
+            }
+            assertTrue(longestClosed * 16 < 210)
+            assertTrue(highStretch - lowStretch > .024f)
+            assertTrue(instants.size in 6..22)
+            assertTrue(instants.zipWithNext { a, b -> b - a }.distinct().size >= 4)
+            return instants
+        }
+        assertEquals(blinks(17), blinks(17))
+        assertTrue(blinks(17) != blinks(34))
+    }
+
+    @Test fun touchAttendsToItsDirectionThenLetsGoWithoutAHop() {
+        val motion = PipMotion(9)
+        motion.step(1L, PipPose.CONTENT, 80, 50)
+        motion.touch(-.8f, -.4f)
+        repeat(12) { motion.step(33L, PipPose.CONTENT, 80, 50) }
+        assertTrue(motion.frame.gazeX < -.55f)
+        assertTrue(motion.frame.gazeY < -.25f)
+        assertTrue(motion.frame.lid >= .38f)
+        assertTrue(motion.frame.shift < -.02f)
+        motion.touch(.9f, .3f)
+        repeat(12) { motion.step(33L, PipPose.CONTENT, 80, 50) }
+        assertTrue(motion.frame.gazeX > .58f)
+        assertTrue(motion.frame.shift > .021f)
+        repeat(44) { motion.step(33L, PipPose.CONTENT, 80, 50) }
+        assertTrue(abs(motion.frame.shift) < .004f)
+        assertEquals(0f, motion.frame.lift, 0f)
+    }
+
+    @Test fun lowEnergyYawnsOnceThenDozesWithSlowerBreathing() {
+        val sleeping = PipMotion(12)
+        var maxYawn = 0f
+        repeat(110) {
+            sleeping.step(32L, PipPose.DOZING, 50, 40)
+            maxYawn = maxOf(maxYawn, sleeping.frame.yawn)
+            assertEquals(0f, sleeping.frame.lift, 0f)
+        }
+        assertTrue(maxYawn > .90f)
+        assertTrue(sleeping.frame.lid > .88f)
+        repeat(160) {
+            sleeping.step(32L, PipPose.DOZING, 50, 40)
+            assertEquals(0f, sleeping.frame.yawn, 0f)
+        }
+        sleeping.touch(.8f, -.4f)
+        repeat(12) { sleeping.step(33L, PipPose.DOZING, 50, 40) }
+        assertTrue(sleeping.frame.lid < .48f)
+        assertEquals(0f, sleeping.frame.lift, 0f)
+    }
+
+    @Test fun successHasTwoBoundedBeatsWhileErrorAndStopDoNotCelebrate() {
+        val motion = PipMotion(42)
+        repeat(20) { motion.step(33L, PipPose.WORKING, 65, 53) }
+        assertTrue(motion.frame.headX > .006f)
+        var hops = 0
+        var wasUp = false
+        repeat(70) {
+            motion.step(33L, PipPose.PLEASED, 65, 53)
+            val up = motion.frame.lift > .009f
+            if (up && !wasUp) hops++
+            wasUp = up
+        }
+        assertEquals(2, hops)
+        assertEquals(0f, motion.frame.lift, 0f)
+        repeat(20) {
+            motion.step(33L, PipPose.WINCED, 65, 53)
+            assertTrue(motion.frame.lift <= 0f)
+        }
+        assertTrue(motion.frame.headY > .013f)
+        motion.step(33L, PipPose.WORKING, 65, 53)
+        repeat(60) {
+            motion.step(33L, PipPose.CONTENT, 65, 53)
+            assertEquals(0f, motion.frame.lift, 0f)
+        }
+    }
+
+    @Test fun returningRaisesTheHeadButDoesNotInventAnOutcome() {
+        val motion = PipMotion(22)
+        motion.enter()
+        repeat(16) { motion.step(33L, PipPose.CALM, 80, 50) }
+        assertTrue(motion.frame.headY < -.007f)
+        assertEquals(0f, motion.frame.lift, 0f)
+        repeat(42) { motion.step(33L, PipPose.CALM, 80, 50) }
+        assertTrue(abs(motion.frame.headY) < .004f)
+    }
+}

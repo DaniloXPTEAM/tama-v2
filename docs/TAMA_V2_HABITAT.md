@@ -2,6 +2,20 @@
 
 A tela do pet no pacote `ai.tama.assistant.tamav2test` usa o layout Habitat. Abra o pet no mesmo lugar de antes. O atalho de volta e a navegação do restante do app não mudaram. A edição Android normal continua abrindo a tela anterior.
 
+## Presença do Pip (P1)
+
+O Pip usa a mesma arte das seis fases. Ele respira, pisca em intervalos variados e olha na direção de um toque. Toque no personagem para um carinho visual: isso não conta como Brincar e não muda humor, vínculo, XP ou necessidades registrados. A ampliação mantém a mesma reação em vez de recomeçá-la. Foto, emoji e vídeo escolhidos não recebem um novo rosto.
+
+| Contexto | Resposta do Pip |
+|---|---|
+| Repouso | Respiração leve, pequenos olhares e movimento discreto de asas e cauda. Com bom humor, o repouso fica mais aberto, sem confundir isso com uma tarefa concluída. |
+| Toque ou retorno | Olha para o ponto tocado e se inclina brevemente. Ao voltar para a tela, ergue a cabeça. Não registra lembranças novas. |
+| Cansaço | Olhos pesados, um bocejo na transição e, com energia muito baixa, postura de sono e respiração lenta. |
+| Tarefa em curso | Atenção voltada ao trabalho, sem alterar a execução do agente. |
+| Resultado registrado | Sucesso tem uma comemoração curta. Erro dá um recuo suave. Cancelamento ou resultado desconhecido volta ao repouso sem comemorar. |
+
+A presença lê as necessidades e os resultados já existentes. Não muda a regra de morte, decadência, renascimento, cuidados ou recompensas; a pose é recalculada quando a tela volta. Não chama modelos nem gera vídeos. A animação local fica limitada a 30 atualizações por segundo, para ao sair de vista ou pausar a tela e respeita a opção de desligar animações do Android. Não foram adicionados controles, atividades ou recompensas da P2 em diante.
+
 ## Cuidado e progresso
 
 - O cartão principal mostra o nome, o nível, o XP real e o avatar do pet. O botão no canto amplia o cenário. Uma foto, emoji ou vídeo já configurado como avatar continua sendo usado.

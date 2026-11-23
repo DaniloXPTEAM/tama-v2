@@ -1632,4 +1632,5 @@
     <string name="nm_image_free_only_action">已開啟僅限免費，但尚未確認這次圖片操作免費。請到模型設定檢查篩選條件，或選擇已確認免費的圖片路徑。</string>
     <string name="nm_image_permission_needed">這次圖片請求未獲授權。請檢查權限，並只在接受可能的費用時允許一次。</string>
     <string name="nm_image_capability_missing">此模型缺少必要的圖片能力。請到模型設定檢查輸入和輸出類型。</string>
+    <string name="nm_habitat_pet_touch">摸摸皮普</string>
 </resources>

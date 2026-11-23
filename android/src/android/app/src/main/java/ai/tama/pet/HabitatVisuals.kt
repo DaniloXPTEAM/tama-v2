@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -142,7 +143,7 @@ internal fun HabitatRug.swatch(): Color = when (this) {
     HabitatRug.PLUM -> Color(0xFFB692CE)
 }
 
-private fun PetStage.habitatDrawable(): Int = when (this) {
+internal fun PetStage.habitatDrawable(): Int = when (this) {
     PetStage.AWAKENING -> R.drawable.tama_habitat_pet_awakening
     PetStage.DISCOVERY -> R.drawable.tama_habitat_pet_discovery
     PetStage.LEARNING -> R.drawable.tama_habitat_pet_learning
@@ -152,23 +153,22 @@ private fun PetStage.habitatDrawable(): Int = when (this) {
 }
 
 @Composable
-private fun HabitatPet(state: PetState, mood: AgentMood, modifier: Modifier) {
+private fun HabitatPet(
+    state: PetState, mood: AgentMood, pose: PipPose, scene: PipScene, front: Boolean, modifier: Modifier,
+) {
     val ownImage by AvatarStore.current.collectAsState()
     val ownEmoji by AvatarStore.emoji.collectAsState()
     val ownClip by OwnClip.current.collectAsState()
     val ownMoods by OwnClip.moods.collectAsState()
     Box(modifier, contentAlignment = Alignment.BottomCenter) {
-        if (ownImage != null || ownEmoji != null || ownClip != null || ownMoods.isNotEmpty()) {
-            PetStageLook(state.progress.stage, mood)
-        } else {
-            Image(
-                painter = painterResource(state.progress.stage.habitatDrawable()),
-                contentDescription = stringResource(R.string.tama_pet_face_description),
-                contentScale = ContentScale.Fit,
-                alignment = Alignment.BottomCenter,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
+        val custom: (@Composable () -> Unit)? =
+            if (ownImage != null || ownEmoji != null || ownClip != null || ownMoods.isNotEmpty()) {
+                { PetStageLook(state.progress.stage, mood) }
+            } else null
+        PipFigure(
+            stage = state.progress.stage, pose = pose, bond = state.needs.bond, curiosity = state.curiosity,
+            scene = scene, front = front, modifier = Modifier.fillMaxSize(), custom = custom,
+        )
         state.outfit.accessory?.let { accessory ->
             val halo = when (state.outfit.backdrop) {
                 PetBackdrop.DAWN -> Color(0xFFF5E9FF)
@@ -189,11 +189,14 @@ private fun HabitatPet(state: PetState, mood: AgentMood, modifier: Modifier) {
 internal fun HabitatHero(
     state: PetState,
     mood: AgentMood,
+    pose: PipPose,
+    scene: PipScene,
     appearance: HabitatAppearance,
     photo: File?,
     revision: Int,
     bath: Int,
     expanded: Boolean,
+    front: Boolean,
     onExpand: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -205,11 +208,12 @@ internal fun HabitatHero(
     val xp = if (next == null) stringResource(R.string.tama_pet_xp, state.progress.xp)
         else stringResource(R.string.nm_habitat_xp, numbers.format(state.progress.xp), numbers.format(next))
     val room = appearance.visibleRoom(photo != null)
-    BoxWithConstraints(modifier.clip(RoundedCornerShape(24.dp)).background(Color(0xFF1C3B39))) {
+    BoxWithConstraints(modifier.testTag(if (expanded) "habitat_scene_expanded" else "habitat_scene")
+        .clip(RoundedCornerShape(24.dp)).background(Color(0xFF1C3B39))) {
         HabitatRoomArt(room, photo, revision, Modifier.matchParentSize())
         HabitatSceneLayers(appearance, room, Modifier.matchParentSize())
         HabitatPet(
-            state, mood,
+            state, mood, pose, scene, front,
             Modifier.align(Alignment.BottomCenter)
                 .offset(x = maxWidth * .058f)
                 .padding(bottom = maxHeight * .085f)
