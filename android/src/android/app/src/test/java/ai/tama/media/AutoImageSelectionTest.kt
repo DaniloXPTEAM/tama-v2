@@ -5,6 +5,7 @@ import android.content.ContextWrapper
 import android.content.SharedPreferences
 import ai.tama.chat.SessionBindingSnapshot
 import ai.tama.diagnostics.DiagnosticReport
+import ai.tama.diagnostics.LocalEligibility
 import ai.tama.pricing.ModelCostGuard
 import ai.tama.providers.ProviderEndpoints
 import ai.tama.router.ReferenceEditIntent
@@ -282,13 +283,16 @@ class AutoImageSelectionTest {
                 Mockito.`when`(titleContext.getString(com.openminis.app.R.string.nm_reference_edit_title)).thenReturn("Edit with a reference")
                 val gate = AndroidMediaImageGate(titleContext, checkRisk = { _, _ -> GateOutcome.Allowed() },
                     actionTitle = com.openminis.app.R.string.nm_reference_edit_title)
-                ImageGen.save(f.context, agnes.id, AgnesImages.DEFAULT)
                 val editor = ReferenceImageEditor(f.context, services, gate, decodable = { true })
                 var evidence: DiagnosticReport.ImageAttempt? = null
+                var decision: LocalEligibility? = null
                 suspend fun send() = editor.run(sid, request.prompt, 1, saved, freeOnly = true,
-                    DiagnosticReport.SelectedProfile.AUTO) { evidence = it }
+                    DiagnosticReport.SelectedProfile.AUTO, onSelection = { decision = it }) { evidence = it }
                 fun selection() = checkNotNull(evidence?.eligibility)
-                fun row() = selection().rows.single()
+                fun row() = checkNotNull(decision).let { current ->
+                    val slot = current.labels.single { (_, label) -> label == "${AgnesImages.DEFAULT} (${agnes.label})" }.first
+                    selection().rows.single { it.slot == slot }
+                }
                 AutoModelStore.setApproved(f.context, identity, true) // Only chat, even on this exact entry.
                 assertTrue(send() is ReferenceImageEditor.Result.Blocked)
                 assertEquals(DiagnosticReport.ImageOutcome.AUTO_NO_EDIT_ROUTE, evidence?.outcome)
@@ -339,7 +343,7 @@ class AutoImageSelectionTest {
                 assertArrayEquals(photo, MediaStore(f.reopened()).loadMedia(saved.ref))
                 assertEquals(1, server.requestCount)
                 val attempt = checkNotNull(evidence)
-                assertEquals(1, selection().selectedSlot)
+                assertEquals(row().slot, selection().selectedSlot)
                 assertEquals(DiagnosticReport.EligibilityGate.SELECTED, row().gate)
                 assertTrue(row().approved && row().missing.isEmpty())
                 assertEquals(DiagnosticReport.ImageRoute.AUTOMATIC_AGNES_EDIT, attempt.route)
