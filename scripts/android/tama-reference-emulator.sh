@@ -98,6 +98,7 @@ PY
 base=io.github.nanomuse.isolated
 run_test ai.tama.assistant.tamav2test "$base.ReferenceEditJourneyInstrumentedTest" reference
 run_test ai.tama.assistant.tamav2test "$base.ReferenceEditScreenInstrumentedTest" screen
+run_test ai.tama.assistant.tamav2test "$base.AgnesQuickTestInstrumentedTest" quick-image
 run_test ai.tama.assistant.tamav2test "$base.ReferenceRegressionInstrumentedTest#literalToolTextIsNotACommand" literal-tool
 run_test ai.tama.assistant.tamav2test "$base.ReferenceRegressionInstrumentedTest#standaloneGenerationSavesOneRenderedPng" simple-generation
 run_test ai.tama.assistant.tamav2test "$base.DiagnosticDialogInstrumentedTest" diagnostic-dialog

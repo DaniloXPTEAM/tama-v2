@@ -124,36 +124,29 @@ object ImageGen {
         (context.applicationContext as? MinisApp)?.providerRepositoryOrNull?.config?.value?.instances
             .orEmpty().filter { it.isEnabled && AgnesImages.account(it) }
 
-    internal fun hasDeclaredFreeImage(context: Context): Boolean {
-        val repo = (context.applicationContext as? MinisApp)?.providerRepositoryOrNull ?: return false
-        return repo.config.value.instances.any { AgnesImages.route(it) && availableModels(context, it).isNotEmpty() }
-    }
-
     internal fun noFreeImageAvailable(context: Context): Boolean {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val picked = prefs.getString(KEY_INSTANCE, null)
-        if (freeImagesOnly(context) || (picked != null && freeImagesOnly(context, picked))) {
-            if (picked == null) return !hasDeclaredFreeImage(context)
-            val repo = (context.applicationContext as? MinisApp)?.providerRepositoryOrNull ?: return true
-            val inst = repo.instance(picked) ?: return true
-            return !AgnesImages.route(inst) || prefs.getString(KEY_MODEL, null) !in availableModels(context, inst)
-        }
+        if (freeImagesOnly(context) || (picked != null && freeImagesOnly(context, picked))) return true
         val repo = (context.applicationContext as? MinisApp)?.providerRepositoryOrNull ?: return false
         return repo.config.value.instances.any { it.isEnabled && repo.tamaFreeChatOnly(it) } && eligibleInstances(context).isEmpty()
     }
 
-    /** No exemption for another base, model, cloud account, key, or learned payment refusal. */
-    internal fun declaredFree(context: Context, ep: Endpoint): Boolean {
+    internal fun agnesEndpointCurrent(context: Context, ep: Endpoint, hasReference: Boolean): Boolean {
         if (!AgnesImages.route(ep.instance) || AgnesImages.model(ep.model) == null || ep.apiKey.isBlank()) return false
         val repo = (context.applicationContext as? MinisApp)?.providerRepositoryOrNull ?: return false
         val live = repo.config.value.instances.singleOrNull { it.id == ep.instanceId } ?: return false
+        val matches = repo.entriesFor(live.id).filter { it.baseModel.id == ep.model }
+        val entry = AgnesImages.registeredEntry(matches)
+        if (!AgnesImages.supportsOperation(ep.model, entry?.model, hasReference)) return false
+        if (entry != null && AutoModelStore.inspectImageReview(context, AutoModelStore.identity(entry, live)).second == false) return false
         return live.isEnabled && AgnesImages.route(live) &&
             AutoModelStore.routeFingerprint(live) == AutoModelStore.routeFingerprint(ep.instance) &&
             repo.tamaOwnApiKey(live) == ep.apiKey && ep.model in availableModels(context, live)
     }
 
-    private fun requireImageCostScope(context: Context, ep: Endpoint) {
-        if (!OwnKeyImagePolicy.mayRequest(freeImagesOnly(context) || freeImagesOnly(context, ep.instanceId), declaredFree(context, ep))) {
+    private fun requireImageCostScope(context: Context, ep: Endpoint, exactAccountOnly: Boolean = false) {
+        if (freeImagesOnly(context, ep.instanceId) || (!exactAccountOnly && freeImagesOnly(context))) {
             throw OwnKeyImagePolicy.NoVerifiedFreeGenerator()
         }
     }
@@ -539,23 +532,42 @@ object ImageGen {
 
     private val agnesApi by lazy { AgnesImageApi(http) }
 
+    // nanoMuse: instrument the actual client, not the selector, editor or UI.
+    @Volatile internal var nmAgnesWireFixture: AgnesImageApi? = null
+        set(value) {
+            check(com.openminis.app.BuildConfig.DEBUG)
+            field = value
+        }
+
+    internal suspend fun scopedAgnes(
+        context: Context, ep: Endpoint, prompt: String, size: String, references: List<ByteArray>,
+        consent: ai.tama.media.AgnesImageConsent, beforeRequest: (() -> Unit)? = null,
+    ): Bitmap = withContext(Dispatchers.IO) { agnes(context, ep, prompt, size, references, beforeRequest, consent) }
+
     internal suspend fun editAgnes(
         context: Context, ep: Endpoint, prompt: String, size: String, references: List<ByteArray>, beforeRequest: (() -> Unit)?,
     ): Bitmap = withContext(Dispatchers.IO) { agnes(context, ep, prompt, size, references, beforeRequest) }
 
     private suspend fun agnes(
         context: Context, ep: Endpoint, prompt: String, size: String, references: List<ByteArray>, beforeRequest: (() -> Unit)?,
+        consent: ai.tama.media.AgnesImageConsent? = null,
     ): Bitmap {
         val repo = (context.applicationContext as? MinisApp)?.providerRepositoryOrNull ?: throw ImageDispatch.AuthorizationChanged()
         val snapshot = repo.nmOAuthKeySnapshot(ep.instanceId)
+        val hasReference = references.isNotEmpty()
         fun requireCurrent() {
             if (repo.tamaPaymentRefused(ep.instanceId, ep.model)) throw AgnesImageApi.Failure(AgnesImageApi.Problem.PAYMENT)
-            if (snapshot.key != ep.apiKey || !repo.nmOAuthKeyStillCurrent(snapshot) || !declaredFree(context, ep))
+            if (snapshot.key != ep.apiKey || !repo.nmOAuthKeyStillCurrent(snapshot) || !agnesEndpointCurrent(context, ep, hasReference))
                 throw ImageDispatch.AuthorizationChanged()
+            requireImageCostScope(context, ep, exactAccountOnly = consent != null)
+            if (consent == null) ai.tama.pricing.ModelCostGuard.requireAllowed()
+            else consent.requireCurrent(ep, hasReference)
         }
         requireCurrent()
         val bytes = try {
-            agnesApi.request(ep.apiKey, ep.model, prompt, size, references) {
+            val api = (if (com.openminis.app.BuildConfig.DEBUG) nmAgnesWireFixture else null) ?: agnesApi
+            api.request(ep.apiKey, ep.model, prompt, size, references,
+                beforePost = consent?.let { approval -> { approval.beforePost(ep, hasReference) } }) {
                 requireCurrent()
                 KeyDestinationGuard.requireAllowed(true, ep.apiKey, ProviderEndpoints.AGNES_BASE)
                 beforeRequest?.invoke()

@@ -50,6 +50,12 @@ internal object ModelCostGuard {
         return Observation { !parallel || (captured.allowed && state === captured) }
     }
 
+    /** Witness a setting change even when this operation starts without a global opt-in. */
+    fun observeState(): Observation {
+        val captured = state
+        return Observation { state === captured }
+    }
+
     /** Invoke as close as possible to each guarded network dispatch. */
     fun requireAllowed() {
         if (!permits()) throw Blocked()

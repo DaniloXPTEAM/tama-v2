@@ -1653,4 +1653,11 @@
     <string name="nm_vision_attachment_file">No hay un archivo legible en esta sesión para la imagen adjunta. Vuelve a adjuntarla.</string>
     <string name="nm_vision_attachment_tools">Esta solicitud no dispone de una herramienta de lectura de imágenes. Revisa el perfil y los límites o elige un modelo de chat con visión.</string>
     <string name="nm_vision_attachment_attempt">Ya se intentó leer la imagen para esta solicitud. La aplicación no la enviará de nuevo automáticamente.</string>
+    <string name="nm_quick_image_run">Probar generación de imágenes</string>
+    <string name="nm_image_route_line">Ruta: %1$s.</string>
+    <string name="nm_image_no_route">ninguna</string>
+    <string name="nm_image_unknown_route">sin confirmar</string>
+    <string name="nm_image_free_only_action">Solo gratis está activado y no se ha verificado que esta operación de imagen sea gratuita. Revisa el filtro en Modelos o elige una ruta de imagen gratuita verificada.</string>
+    <string name="nm_image_permission_needed">No se concedió permiso para esta solicitud de imagen. Revisa Permisos y autoriza un intento solo si aceptas el posible cargo.</string>
+    <string name="nm_image_capability_missing">Este modelo no tiene las capacidades de imagen necesarias. Revisa sus modalidades en Modelos.</string>
 </resources>

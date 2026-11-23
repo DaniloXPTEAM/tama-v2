@@ -136,6 +136,9 @@ class MediaOffloadHandler internal constructor(
         val policyRevision = if (parallel) images.automaticPolicyRevision() else null
         val choiceRevision = if (parallel) images.imageChoiceRevision() else null
         val accountRevision = if (parallel) images.accountRevision() else null
+        val scopedLane = parallel && origin == ImageOrigin.CHAT_REFERENCE
+        val scopedNative = parallel && origin == ImageOrigin.NATIVE && images.mayChooseAgnes()
+        val costSettingCurrent = if (scopedLane || scopedNative) images.observeCostSetting() else { { true } }
         val costObservation = if (parallel) images.observeModelCost() else null
         fun costStillCurrent(): Boolean = if (!parallel) images.modelCostAllowed() else try {
             images.modelCostAllowed() && costObservation?.invoke() == true
@@ -170,9 +173,10 @@ class MediaOffloadHandler internal constructor(
         // nanoMuse: this witness spans the dialog and transport, including a
         // one-time approval, and is always released when dispatch finishes.
         var permissionObservation: MediaPermissionObservation? = null
+        fun routePolicyCurrent() = images.automaticPolicyRevision() == policyRevision &&
+            images.imageChoiceRevision() == choiceRevision && images.accountRevision() == accountRevision
         fun permissionStillCurrent(): Boolean = if (!parallel) true else try {
-            permissionObservation?.isCurrent() == true && images.automaticPolicyRevision() == policyRevision &&
-                images.imageChoiceRevision() == choiceRevision && images.accountRevision() == accountRevision
+            permissionObservation?.isCurrent() == true && routePolicyCurrent()
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -182,8 +186,12 @@ class MediaOffloadHandler internal constructor(
             var sentEndpoint: ImageGen.Endpoint? = null
             var selection: AutoImageSelection.Selection? = null
             val fallback = paymentRefused.isNotEmpty()
-            fun costStillAllowed(endpoint: ImageGen.Endpoint) = images.declaredFree(endpoint) || costStillCurrent()
-            fun automaticCostStillAllowed(endpoint: ImageGen.Endpoint) = images.declaredFree(endpoint) || images.automaticCostAllowed()
+            var consent: AgnesImageConsent? = null
+            fun usesConsent(endpoint: ImageGen.Endpoint) = !fallback &&
+                (scopedLane || scopedNative && AgnesImages.route(endpoint.instance))
+            fun costStillAllowed(endpoint: ImageGen.Endpoint) = usesConsent(endpoint) || images.declaredFree(endpoint) || costStillCurrent()
+            fun automaticCostStillAllowed(endpoint: ImageGen.Endpoint) =
+                usesConsent(endpoint) || images.declaredFree(endpoint) || images.automaticCostAllowed()
             fun requireImageScope(endpoint: ImageGen.Endpoint) {
                 if (!OwnKeyImagePolicy.mayRequest(fallback || requiresFreeImage(endpoint), images.declaredFree(endpoint)))
                     throw OwnKeyImagePolicy.NoVerifiedFreeGenerator()
@@ -205,16 +213,21 @@ class MediaOffloadHandler internal constructor(
                     }
                 }
                 if (parallel && !fallback && (!automatic || origin != ImageOrigin.CHAT_REFERENCE)) images.selectionProblem()?.let { return imageRouteError(it) }
-                if (!costStillCurrent() && !hasDeclaredFree) return modelCostError("image")
-                if (automatic && !images.automaticCostAllowed() && !hasDeclaredFree) return automaticImageError(
+                if (!scopedLane && !scopedNative && !costStillCurrent() && !hasDeclaredFree) return modelCostError("image")
+                if (!scopedLane && !scopedNative && automatic && !images.automaticCostAllowed() && !hasDeclaredFree) return automaticImageError(
                     "automatic_image_cost_unverified", com.openminis.app.R.string.nm_auto_reason_unverified_cost)
                 ImageDispatch.run(
                     automatic = automatic,
                     hasReference = chatReference != null || referencePaths.isNotEmpty(),
                     automaticNow = images::automatic,
                     select = {
-                        (if (restricted || !costStillCurrent()) images.chooseDeclaredFree(paymentRefused) else images.choose())
-                            .also { selection = it }
+                        when {
+                            fallback || restricted -> images.chooseDeclaredFree(paymentRefused)
+                            scopedLane -> images.choose() // pinned by the reference editor
+                            scopedNative -> images.chooseScopedGeneration(freeOnly = false)
+                            !costStillCurrent() -> images.chooseDeclaredFree(paymentRefused)
+                            else -> images.choose()
+                        }.also { selection = it }
                     },
                     revalidate = images::revalidate,
                     manualEndpoint = images::manualEndpoint,
@@ -223,7 +236,7 @@ class MediaOffloadHandler internal constructor(
                     } else null,
                     // The legacy CLI can be invoked by scripts or automated turns, so
                     // a remembered native-tool grant is not sufficient for this call.
-                    authorize = { endpoint ->
+                    authorize = authorize@{ endpoint ->
                         requireImageScope(endpoint)
                         attempt?.requireActive()
                         if (parallel) {
@@ -234,11 +247,22 @@ class MediaOffloadHandler internal constructor(
                             } catch (_: Exception) {
                                 throw ImageDispatch.AuthorizationChanged()
                             }
-                            if (!permissionStillCurrent()) throw ImageDispatch.AuthorizationChanged()
+                            if (!permissionStillCurrent()) {
+                                if (!usesConsent(endpoint) || !routePolicyCurrent()) throw ImageDispatch.AuthorizationChanged()
+                                return@authorize false
+                            }
                             if (!costStillAllowed(endpoint)) throw ai.tama.pricing.ModelCostGuard.Blocked()
                         }
                         if (automatic && !automaticCostStillAllowed(endpoint)) throw ImageDispatch.AuthorizationChanged()
-                        imageGate.allow(endpoint, prompt, size, sessionId, freshApproval = origin != ImageOrigin.NATIVE || fallback)
+                        if (usesConsent(endpoint)) {
+                            consent = AgnesImageConsent.request(imageGate, endpoint, prompt, size, sessionId,
+                                if (scopedLane) AgnesImageConsent.Operation.EDIT else AgnesImageConsent.Operation.GENERATE) {
+                                attempt?.requireActive()
+                                requireImageScope(endpoint)
+                                if (!costSettingCurrent() || !permissionStillCurrent()) throw ImageDispatch.AuthorizationChanged()
+                            }
+                            consent != null
+                        } else imageGate.allow(endpoint, prompt, size, sessionId, freshApproval = origin != ImageOrigin.NATIVE || fallback)
                     },
                     send = { endpoint ->
                         // nanoMuse: do not even read the reference after a session or
@@ -290,6 +314,8 @@ class MediaOffloadHandler internal constructor(
                             possiblySubmitted.set(true)
                         }) else null
                         val picture = when {
+                            usesConsent(endpoint) -> images.scopedAgnes(endpoint, references, prompt, sendSize,
+                                consent ?: throw ImageDispatch.AuthorizationChanged(), beforeRequest)
                             references.isNotEmpty() -> images.editAgnes(endpoint, references, prompt, sendSize, beforeRequest)
                             reference != null -> images.edit(endpoint, reference, prompt, beforeRequest)
                             else -> images.generate(endpoint, prompt, sendSize, allowFormatRetry = false, beforeRequest = beforeRequest)
@@ -328,14 +354,14 @@ class MediaOffloadHandler internal constructor(
                 if (possiblySubmitted.get()) return failed(
                     "image", context.getString(com.openminis.app.R.string.nm_image_request_failed), noRetry = true,
                 )
-                return if (automatic && !images.automaticCostAllowed()) automaticImageError(
+                return if (!scopedLane && !scopedNative && automatic && !images.automaticCostAllowed()) automaticImageError(
                     "automatic_image_cost_unverified", com.openminis.app.R.string.nm_auto_reason_unverified_cost)
                 else automaticImageError("image_authorization_changed", com.openminis.app.R.string.nm_auto_image_changed)
             } catch (e: AgnesImageApi.Failure) {
                 val endpoint = sentEndpoint
                 // Only an explicit payment refusal advances automatic selection.
                 // Never repeat the pair, use a paid alternate or reuse its approval.
-                if (e.problem == AgnesImageApi.Problem.PAYMENT && origin != ImageOrigin.CHAT_REFERENCE && automatic && images.automatic() &&
+                if (e.problem == AgnesImageApi.Problem.PAYMENT && consent == null && origin != ImageOrigin.CHAT_REFERENCE && automatic && images.automatic() &&
                     endpoint != null && AgnesImages.route(endpoint.instance) && permissionStillCurrent() &&
                     paymentRefused.add(endpoint.instanceId to endpoint.model)) continue
                 return imageRouteError(CustomImageRoute.problem(e))
@@ -365,7 +391,7 @@ class MediaOffloadHandler internal constructor(
                         "automatic_image_edit_unavailable", com.openminis.app.R.string.nm_auto_image_edit_blocked)
                     ImageDispatch.Block.NO_APPROVED_IMAGE -> {
                         if (fallback) imageRouteError(CustomImageRoute.Problem.AGNES_PAYMENT)
-                        else if (!images.automaticCostAllowed() && !images.hasDeclaredFreeImage()) automaticImageError(
+                        else if (!scopedLane && !scopedNative && !images.automaticCostAllowed() && !images.hasDeclaredFreeImage()) automaticImageError(
                             "automatic_image_cost_unverified", com.openminis.app.R.string.nm_auto_reason_unverified_cost)
                         else {
                             // nanoMuse: a saved Manual pick need not be missing altogether.
@@ -376,7 +402,7 @@ class MediaOffloadHandler internal constructor(
                                 "no_approved_image_model", com.openminis.app.R.string.nm_auto_image_missing)
                         }
                     }
-                    ImageDispatch.Block.AUTHORIZATION_CHANGED -> if (automatic && !images.automaticCostAllowed()) automaticImageError(
+                    ImageDispatch.Block.AUTHORIZATION_CHANGED -> if (!scopedLane && !scopedNative && automatic && !images.automaticCostAllowed()) automaticImageError(
                         "automatic_image_cost_unverified", com.openminis.app.R.string.nm_auto_reason_unverified_cost)
                     else automaticImageError("image_authorization_changed", com.openminis.app.R.string.nm_auto_image_changed)
                     ImageDispatch.Block.NO_MANUAL_IMAGE -> missing("image")

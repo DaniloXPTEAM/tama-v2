@@ -177,12 +177,11 @@ fun SlotPickerScreen(
             val title = ModelSlots.providerLabel(context, group.instance)
             val shown = PickerList.collapse(group.options, expanded = searching || group.instance.id in expanded)
             val agnes = slot == Slot.IMAGE && ai.tama.media.AgnesImages.route(group.instance)
-            SettingsSection(header = title, footer = if (agnes) stringResource(R.string.nm_agnes_free_source,
-                ai.tama.media.AgnesImages.REVIEW_DATE) else null) {
+            SettingsSection(header = title, footer = if (agnes) stringResource(R.string.nm_image_call_consent) else null) {
                 shown.rows.forEachIndexed { i, option ->
                     val model = if (agnes) ai.tama.media.AgnesImages.model(option.modelId) else null
                     SettingsChoiceRow(
-                        title = if (model == null) option.modelId else stringResource(R.string.nm_agnes_free_image, model.generation),
+                        title = model?.metadata()?.displayName ?: option.modelId,
                         selected = chosen && !videoOff && current != null && current.instance.id == option.instance.id && current.modelId == option.modelId,
                         onSelect = {
                             ModelSlots.choose(context, slot, option)

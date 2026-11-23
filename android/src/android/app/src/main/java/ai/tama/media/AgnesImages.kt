@@ -14,8 +14,7 @@ import kotlin.math.ln
 /** Studio Local v4 (owner-supplied). Not a price claim for chat or for other accounts. */
 internal object AgnesImages {
     const val DEFAULT = "agnes-image-2.1-flash"
-    const val SOURCE = "informado pelo dono (não verificado em documentação do provedor)"
-    const val REVIEW_DATE = "2026-11-19"
+    const val FLASH_20 = "agnes-image-2.0-flash"
     const val MAX_REFERENCE_BYTES = 10_000_000
 
     data class Model(val id: String, val generation: String) {
@@ -23,9 +22,23 @@ internal object AgnesImages {
             inputModalities = listOf("text", "image"), outputModalities = listOf("image"))
     }
 
-    val models = listOf(Model(DEFAULT, "2.1"), Model("agnes-image-2.0-flash", "2.0"))
+    // Both contracts document text-to-image and image-to-image independently:
+    // https://wiki.agnes-ai.com/en/docs/agnes-image-21-flash
+    // https://wiki.agnes-ai.com/en/docs/agnes-image-20-flash
+    val models = listOf(Model(DEFAULT, "2.1"), Model(FLASH_20, "2.0"))
 
-    // Price and transport are keyed to the same fixed HTTPS destination and exact IDs.
+    fun supportsOperation(id: String, registered: LLMModel?, hasReference: Boolean): Boolean {
+        val spec = model(id)?.metadata() ?: return false
+        if (registered != null && registered.id != id) return false
+        fun List<String>?.has(name: String) = orEmpty().any {
+            it.lowercase().removeSuffix("_input").removeSuffix("_output") == name
+        }
+        val inputs = registered?.inputModalities ?: spec.inputModalities
+        val outputs = registered?.outputModalities ?: spec.outputModalities
+        return inputs.has("text") && outputs.has("image") && (!hasReference || inputs.has("image"))
+    }
+
+    // The documented trial is not evidence about the saved key, plan or request.
     fun account(instance: ProviderInstance): Boolean = BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test" &&
         instance.credentialType == ProviderCredential.apiKey && !instance.azureMode &&
         instance.providerType in setOf(ProviderType.openAI, ProviderType.openAIResponses) &&

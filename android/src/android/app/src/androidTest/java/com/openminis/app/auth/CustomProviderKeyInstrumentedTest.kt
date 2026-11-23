@@ -57,7 +57,7 @@ class CustomProviderKeyInstrumentedTest {
             assertEquals(AgnesImages.models.map { it.id }.toSet(), entries.filter { !it.model.isTextOutput }.map { it.model.id }.toSet())
             assertTrue(entries.any { opened.tamaIsChatModel(it, saved) })
             for (model in AgnesImages.models) {
-                assertEquals(DocumentedFreeChat.Status.FREE, opened.tamaAgnesImageStatus(saved, model.id))
+                assertEquals(DocumentedFreeChat.Status.UNKNOWN, opened.tamaAgnesImageStatus(saved, model.id))
                 assertFalse(opened.tamaAllowsChatModel(saved, model.id))
             }
             assertEquals(null, opened.tamaAgnesImageStatus(saved, "agnes-2.5-flash"))

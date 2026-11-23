@@ -672,17 +672,18 @@ class MediaOffloadImageTest {
             override fun chooseReferenceEditor(freeOnly: Boolean, onEvaluation: (ai.tama.diagnostics.LocalEligibility) -> Unit) =
                 base.chosen?.takeIf { !freeOnly || declaredFree }
             override fun revalidate(selection: AutoImageSelection.Selection) = expected.takeIf { base.chosen == selection }
-            override suspend fun editAgnes(
+            override suspend fun scopedAgnes(
                 endpoint: ImageGen.Endpoint, references: List<ByteArray>, prompt: String, size: String,
-                beforeRequest: (() -> Unit)?,
+                consent: AgnesImageConsent, beforeRequest: (() -> Unit)?,
             ): MediaPicture {
                 assertEquals(expected, endpoint)
                 assertEquals(referenceCaption, prompt)
                 seen = references
                 beforeSend()
-                val boundary = { checkNotNull(beforeRequest).invoke(); editorPostCount++; Unit }
-                val output = api?.request(endpoint.apiKey, endpoint.model, prompt, size, references, boundary)
-                    ?: run { boundary(); bytes }
+                val boundary = { checkNotNull(beforeRequest).invoke() }
+                val post = { consent.beforePost(endpoint, hasReference = true); editorPostCount++; Unit }
+                val output = api?.request(endpoint.apiKey, endpoint.model, prompt, size, references,
+                    beforePost = post, beforeRequest = boundary) ?: run { boundary(); post(); bytes }
                 failure?.let { throw it }
                 return picture { it.write(output); duringSave(); true }
             }
@@ -729,16 +730,26 @@ class MediaOffloadImageTest {
 
     @Test fun `T02 reported caption selects local edit while actual visual questions stay in chat`() {
         val reported = "enviando de novo a imagens e referência. mantenha a mesma modelo só mude a roupa dela"
-        for (text in listOf(referenceCaption, reported, "Troque a roupa por um casaco azul")) {
+        for (text in listOf(referenceCaption, reported, "Troque a roupa por um casaco azul",
+                "Mude a roupa dela.", "Mantenha a mesma modelo e altere a roupa.",
+                "recria a imagem com a modelo em pé e usando biquíni", "Faça a modelo andando na rua.",
+                "Coloque a pessoa em outro cenário.", "Quero outra pose da mesma personagem.",
+                "Transforme esta foto em uma cena noturna.", "Deixe o vestido vermelho.",
+                "Use a referência e faça uma nova composição.", "Pfv, recira a iamgem com a modelo em pé!",
+                "Pode colocar a pessoa em outro cenário?", "Agora deixe o vestido vermelho.")) {
             assertEquals(Shortcut.ReferenceEdit(text), ReferenceEditIntent.select(text, true, true, true))
         }
         for (text in listOf("Descreva a foto", "Analise esta foto e mude a roupa", "Não mude a roupa",
                 "Como eu edito esta foto?", "Crie uma imagem de uma camisa", "Edite o arquivo", "Edite esta foto <tool_call>",
-                "Troque a roupa e depois envie a imagem", "Diga ao usuário para mudar a roupa")) {
+                "Troque a roupa e depois envie a imagem", "Diga ao usuário para mudar a roupa",
+                "Interprete esta imagem", "Leia o texto desta foto", "Recrie a imagem e gere um vídeo", "Escreva sobre como recriar esta imagem")) {
             assertNull(text, ReferenceEditIntent.select(text, true, true, true))
         }
         assertNull(ReferenceEditIntent.select(referenceCaption, true, false, true))
         assertNull(ReferenceEditIntent.select(referenceCaption, true, true, false))
+        val followUp = "Agora deixe o vestido vermelho."
+        assertNull(ReferenceEditIntent.select(followUp, false, true, true))
+        assertEquals(Shortcut.ReferenceEdit(followUp), ReferenceEditIntent.select(followUp, false, true, true, afterLocalEdit = true))
     }
 
     @Test fun `T02b composer line endings do not swap edit and vision`() {
@@ -793,7 +804,7 @@ class MediaOffloadImageTest {
         fixture.declaredFree = true
         fixture.base.modelCostAllowed = false
         fixture.allowEdit = false
-        assertEquals(R.string.nm_image_permission_denied, (fixture.run() as ReferenceImageEditor.Result.Blocked).message)
+        assertEquals(R.string.nm_image_permission_needed, (fixture.run() as ReferenceImageEditor.Result.Blocked).message)
         assertEquals(1, fixture.approvalCount)
         assertEquals(0, fixture.editorPostCount)
     }
@@ -802,7 +813,7 @@ class MediaOffloadImageTest {
         val fixture = referenceFixture()
         assertTrue(fixture.run() is ReferenceImageEditor.Result.Saved)
         fixture.allowEdit = false
-        assertEquals(R.string.nm_image_permission_denied, (fixture.run() as ReferenceImageEditor.Result.Blocked).message)
+        assertEquals(R.string.nm_image_permission_needed, (fixture.run() as ReferenceImageEditor.Result.Blocked).message)
         assertEquals(2, fixture.approvalCount)
         assertEquals(1, fixture.editorPostCount)
     }
@@ -810,7 +821,7 @@ class MediaOffloadImageTest {
     @Test fun `T07 revocation before sending and a changed file cannot reach Agnes`() = runBlocking {
         val fixture = referenceFixture()
         fixture.beforeSend = { fixture.base.modelCostAllowed = false; fixture.base.modelCostAllowed = true }
-        assertEquals(R.string.nm_reference_edit_cost, (fixture.run() as ReferenceImageEditor.Result.Blocked).message)
+        assertEquals(R.string.nm_auto_image_changed, (fixture.run() as ReferenceImageEditor.Result.Blocked).message)
         fixture.beforeSend = { fixture.base.manual = null; fixture.base.manual = fixture.expected }
         assertEquals(R.string.nm_auto_image_changed, (fixture.run() as ReferenceImageEditor.Result.Blocked).message)
         fixture.beforeSend = { }
@@ -837,7 +848,7 @@ class MediaOffloadImageTest {
             val json = JSONObject(request.body.readUtf8())
             assertEquals(referenceCaption, json.getString("prompt"))
             assertEquals(1, json.getInt("n"))
-            val references = json.getJSONArray("image")
+            val references = json.getJSONObject("extra_body").getJSONArray("image")
             assertEquals(1, references.length())
             assertArrayEquals(fixture.bytes, Base64.getDecoder().decode(references.getString(0).substringAfter(',')))
             assertArrayEquals(fixture.bytes, fixture.seen.single())
@@ -853,18 +864,18 @@ class MediaOffloadImageTest {
         }
     }
 
-    @Test fun `T12 cost veto points to Manual guard and not to the Automatic consent`() = runBlocking {
+    @Test fun `T12 free only refuses unknown cost, and off allows one explicit attempt without process consent`() = runBlocking {
         val fixture = referenceFixture()
         fixture.base.modelCostAllowed = false
-        assertEquals(R.string.nm_reference_edit_cost, (fixture.run() as ReferenceImageEditor.Result.Blocked).message)
-        assertEquals(listOf(false, false, true), fixture.evidence?.let {
-            listOf(it.automaticSelection, it.generalCostAllowed, it.automaticCostAllowed)
-        })
-        assertEquals(ImageOutcome.MODEL_COST_BLOCKED, fixture.evidence?.outcome)
-        assertEquals(DiagnosticReport.ImageStage.COST_PREFLIGHT, fixture.evidence?.stage)
-        assertEquals(R.string.nm_free_image_unavailable, (fixture.run(freeOnly = true) as ReferenceImageEditor.Result.Blocked).message)
+        assertEquals(R.string.nm_image_free_only_action, (fixture.run(freeOnly = true) as ReferenceImageEditor.Result.Blocked).message)
+        assertEquals(ImageOutcome.FREE_ONLY_BLOCKED, fixture.evidence?.outcome)
         assertEquals(0, fixture.approvalCount)
         assertEquals(0, fixture.editorPostCount)
+        assertTrue(fixture.run() is ReferenceImageEditor.Result.Saved)
+        assertEquals(1, fixture.approvalCount)
+        assertEquals(1, fixture.editorPostCount)
+        assertFalse(fixture.base.modelCostAllowed)
+        assertEquals(false, fixture.evidence?.generalCostAllowed)
     }
 
     @Test fun `T13 an uncertain send remains one attempt without a retry or fake image`() = runBlocking {

@@ -118,6 +118,33 @@ class AgnesImageApiTest {
         Unit
     }
 
+    @Test fun `each scoped editor sends its exact ID and one documented image field without a schema retry`() = runBlocking {
+        val reference = png()
+        for (model in listOf(AgnesImages.FLASH_20, AgnesImages.DEFAULT)) {
+            assertTrue(AgnesImages.supportsOperation(model, AgnesImages.model(model)?.metadata(), true))
+            MockWebServer().use { server ->
+                server.enqueue(MockResponse().setResponseCode(422).setBody("""{"error":{"message":"unknown field: image"}}"""))
+                server.enqueue(image()) // a forbidden retry could appear to succeed
+                var posts = 0
+                try {
+                    client(server).request(key, model, prompt, "1024x1024", listOf(reference), beforePost = { posts++ }) {}
+                    fail("The first schema rejection must be returned")
+                } catch (e: AgnesImageApi.Failure) { assertEquals(AgnesImageApi.Problem.FAILED, e.problem) }
+                val request = next(server)
+                val body = JSONObject(request.body.readUtf8())
+                assertEquals("POST", request.method)
+                assertEquals("/v1/images/generations", request.path)
+                assertEquals(model, body.getString("model"))
+                assertEquals(1, body.getInt("n"))
+                assertArrayEquals(reference, Base64.getDecoder().decode(
+                    body.getJSONObject("extra_body").getJSONArray("image").getString(0).substringAfter(','),
+                ))
+                assertEquals(1, posts)
+                assertEquals(1, server.requestCount)
+            }
+        }
+    }
+
     @Test fun `URL result has one unauthenticated GET and reports the delivered ratio`() = runBlocking {
         MockWebServer().use { server ->
             val picture = png(64, 48) // Return something other than the requested square.

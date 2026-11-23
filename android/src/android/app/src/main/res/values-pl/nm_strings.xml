@@ -1661,4 +1661,11 @@
     <string name="nm_vision_attachment_file">Brak pliku z załączonym obrazem, który można odczytać w tej sesji. Załącz go ponownie.</string>
     <string name="nm_vision_attachment_tools">Dla tego żądania nie ma narzędzia do odczytu obrazu. Sprawdź profil i limity modelu lub wybierz model czatu, który odczytuje obrazy.</string>
     <string name="nm_vision_attachment_attempt">Próba odczytania obrazu w tym żądaniu już się odbyła. Aplikacja nie wyśle go ponownie automatycznie.</string>
+    <string name="nm_quick_image_run">Przetestuj generowanie obrazu</string>
+    <string name="nm_image_route_line">Trasa: %1$s.</string>
+    <string name="nm_image_no_route">brak</string>
+    <string name="nm_image_unknown_route">niepotwierdzona</string>
+    <string name="nm_image_free_only_action">Tryb tylko bezpłatnych modeli jest włączony, ale bezpłatność tej operacji nie została potwierdzona. Sprawdź filtr w Modelach lub wybierz potwierdzoną bezpłatną trasę.</string>
+    <string name="nm_image_permission_needed">Nie udzielono zgody na to żądanie obrazu. Sprawdź uprawnienia i zezwól na jedną próbę tylko wtedy, gdy akceptujesz możliwą opłatę.</string>
+    <string name="nm_image_capability_missing">Ten model nie posiada wymaganych funkcji obrazu. Sprawdź jego modalności w Modelach.</string>
 </resources>

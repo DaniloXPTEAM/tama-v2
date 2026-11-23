@@ -1653,4 +1653,11 @@
     <string name="nm_vision_attachment_file">Walang mabasang file sa sesyon para sa kalakip na larawan. Ilakip itong muli.</string>
     <string name="nm_vision_attachment_tools">Walang tool na magbabasa ng larawan sa kahilingang ito. Suriin ang profile at mga limitasyon o pumili ng chat model na nakakabasa ng larawan.</string>
     <string name="nm_vision_attachment_attempt">Sinubukan nang basahin ang larawan para sa kahilingang ito. Hindi ito awtomatikong ipapadala muli ng app.</string>
+    <string name="nm_quick_image_run">Subukan ang pagbuo ng larawan</string>
+    <string name="nm_image_route_line">Ruta: %1$s.</string>
+    <string name="nm_image_no_route">wala</string>
+    <string name="nm_image_unknown_route">hindi kumpirmado</string>
+    <string name="nm_image_free_only_action">Naka-on ang libreng paggamit lamang at hindi napatunayang libre ang operasyong ito. Suriin ang filter sa Mga Modelo o pumili ng napatunayang libreng ruta para sa larawan.</string>
+    <string name="nm_image_permission_needed">Walang pahintulot para sa kahilingang ito. Suriin ang Mga Pahintulot at payagan ang isang pagtatangka kung tanggap mo ang posibleng singil.</string>
+    <string name="nm_image_capability_missing">Wala sa modelong ito ang kailangang kakayahan para sa larawan. Suriin ang mga modalidad sa Mga Modelo.</string>
 </resources>

@@ -1700,4 +1700,11 @@
     <string name="nm_vision_attachment_file">No readable session file is available for the attached image. Attach it again.</string>
     <string name="nm_vision_attachment_tools">This request has no image-reading tool. Review the profile and model limits, or choose a chat model that can see images.</string>
     <string name="nm_vision_attachment_attempt">Vision was already attempted for this request. The app will not send the image again automatically.</string>
+    <string name="nm_quick_image_run">Test image generation</string>
+    <string name="nm_image_route_line">Route: %1$s.</string>
+    <string name="nm_image_no_route">none</string>
+    <string name="nm_image_unknown_route">unconfirmed</string>
+    <string name="nm_image_free_only_action">Free-only is on and free image use is not verified. Review that setting in Models, or choose an image route with verified free use.</string>
+    <string name="nm_image_permission_needed">Permission for this image request was not granted. Check Permissions and allow one attempt only if you accept the possible charge.</string>
+    <string name="nm_image_capability_missing">This model lacks the required image capabilities. Check its modalities in Models.</string>
 </resources>

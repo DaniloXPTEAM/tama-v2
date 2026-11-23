@@ -64,6 +64,7 @@ kotlinc -nowarn -cp "$CP" -include-runtime -d "$OUT/media-host.jar" \
     "$MAIN/ai/tama/providers/ProviderEndpoints.kt" \
     "$MAIN/ai/tama/media/AgnesImages.kt" \
     "$MAIN/ai/tama/media/AgnesImageApi.kt" \
+    "$MAIN/ai/tama/media/AgnesImageConsent.kt" \
     "$MAIN/io/github/nanomuse/net/LanOnly.kt" \
     "$MAIN/ai/tama/net/ImageRequestSafety.kt" \
     "$MAIN/ai/tama/net/OwnKeyFailureSignals.kt" \

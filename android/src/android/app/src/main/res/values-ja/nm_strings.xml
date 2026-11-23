@@ -1649,4 +1649,11 @@
     <string name="nm_vision_attachment_file">このセッションに読み取り可能な添付画像ファイルがありません。画像を添付し直してください。</string>
     <string name="nm_vision_attachment_tools">このリクエストでは画像を読むツールを利用できません。プロファイルやモデルの上限を確認するか、画像入力に対応したチャットモデルを選んでください。</string>
     <string name="nm_vision_attachment_attempt">このリクエストでは画像の読み取りがすでに試行されました。アプリは画像を自動で再送しません。</string>
+    <string name="nm_quick_image_run">画像生成をテスト</string>
+    <string name="nm_image_route_line">経路：%1$s。</string>
+    <string name="nm_image_no_route">なし</string>
+    <string name="nm_image_unknown_route">未確認</string>
+    <string name="nm_image_free_only_action">無料のみが有効ですが、この画像処理が無料かどうかは確認できません。モデル設定でフィルターを見直すか、無料と確認済みの画像経路を選んでください。</string>
+    <string name="nm_image_permission_needed">この画像リクエストは許可されていません。権限を確認し、料金が発生する可能性を受け入れる場合に限り、1 回の試行を許可してください。</string>
+    <string name="nm_image_capability_missing">このモデルには必要な画像機能がありません。モデル設定で入出力の種類を確認してください。</string>
 </resources>

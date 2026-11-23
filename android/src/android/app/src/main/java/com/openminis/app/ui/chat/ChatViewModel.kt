@@ -7170,7 +7170,8 @@ class ChatViewModel(
     // nanoMuse: classify the person's submitted caption, not how the photo reached the composer.
     private fun nmReferenceEdit(text: String, attachments: List<InputAttachment>, person: Long?): Shortcut.ReferenceEdit? =
         ReferenceEditIntent.select(text, attachments.any { it.isImage }, person != null,
-            com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test")
+            com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test",
+            afterLocalEdit = nmLastUserReferenceEdit()) // never re-send a previous photo implicitly
 
     // nanoMuse: once recognized as an edit, an invalid draft must not fall through to chat.
     private fun nmReferenceEditReady(text: String, attachments: List<InputAttachment>): Boolean {
@@ -7182,7 +7183,9 @@ class ChatViewModel(
         }
         nmClearImageDiagnostic()
         _nmDiagnosticFailure.value = null
-        appendSystemInfo(context.getString(R.string.nm_reference_edit_title) + ": " + context.getString(problem), "info")
+        appendSystemInfo(context.getString(R.string.nm_reference_edit_title) + " · " +
+            context.getString(R.string.nm_image_route_line, context.getString(R.string.nm_image_no_route)) +
+            " " + context.getString(problem), "info")
         if (_inputText.value.isEmpty()) _inputText.value = text
         return false
     }
@@ -7223,7 +7226,8 @@ class ChatViewModel(
                 val reply = when (result) {
                     is ReferenceImageEditor.Result.Saved -> ImageShortcutRunner.Reply(result.markdown, true)
                     is ReferenceImageEditor.Result.Blocked -> {
-                        val message = context.getString(R.string.nm_reference_edit_title) + ": " + context.getString(result.message)
+                        val route = context.getString(R.string.nm_image_route_line, result.route ?: context.getString(R.string.nm_image_no_route))
+                        val message = context.getString(R.string.nm_reference_edit_title) + " · $route " + context.getString(result.message)
                         val link = result.settings?.let { "\n\n[${context.getString(R.string.nm_drawer_settings)}]($it)" }.orEmpty()
                         ImageShortcutRunner.Reply(message + link, false)
                     }
@@ -10252,17 +10256,24 @@ class ChatViewModel(
                                 else -> DiagnosticReport.ImageOutcome.VISION_NO_ELIGIBLE_ROUTE
                             }
                             val audit = nmVisionEligibility(choices, needs, selection.rejected)
-                            val rejectedById = selection.rejected.associateBy { it.entryId }
-                            val explanations = if (visionChoices.isEmpty()) listOf("• ${nmAutoReason(ModelRouter.Reason.MISSING_CAPABILITY)}")
-                                else audit.report.rows.mapNotNull { row ->
-                                    val choice = choices[row.slot - 1]
-                                    val refusal = rejectedById[choice.entry.id] ?: return@mapNotNull null
-                                    "• C${row.slot}: ${nmAutoExplanation(choice, refusal.reason)}"
-                                }
+                            // nanoMuse: the chat explains the operation and the deciding gate;
+                            // individual candidates belong only to /diagnostico.
+                            val mayHaveRead = nmVisionDispatched || nmAuxiliaryRead.consumed
+                            val route = context.getString(R.string.nm_image_route_line,
+                                context.getString(if (mayHaveRead) R.string.nm_image_unknown_route else R.string.nm_image_no_route))
+                            val reason = when (outcome) {
+                                DiagnosticReport.ImageOutcome.VISION_NO_CONFIRMED_CAPABILITY -> context.getString(R.string.nm_vision_attachment_route)
+                                DiagnosticReport.ImageOutcome.MODEL_COST_BLOCKED -> context.getString(R.string.nm_model_cost_blocked)
+                                DiagnosticReport.ImageOutcome.AUTOMATIC_COST_BLOCKED -> context.getString(R.string.nm_auto_reason_unverified_cost)
+                                DiagnosticReport.ImageOutcome.FREE_ONLY_BLOCKED -> context.getString(R.string.nm_vision_free_only)
+                                else -> rejected.map { nmAutoExplanation(byId[it.entryId], it.reason) }.distinct().take(3).joinToString(" · ")
+                            }
+                            val next = if (mayHaveRead) context.getString(R.string.nm_image_request_failed)
+                                else context.getString(R.string.nm_auto_none)
                             throw LocalAttachmentVision(
-                                (listOf(context.getString(R.string.nm_auto_cap_vision) + ": " + context.getString(R.string.nm_auto_none)) +
-                                    explanations).joinToString("\n"),
-                                nmVisionRefusal(vision.copy(eligibility = audit.report), outcome, nmVisionDispatched || nmAuxiliaryRead.consumed),
+                                context.getString(R.string.nm_auto_cap_vision) + " · $route $reason $next\n\n" +
+                                    "[${context.getString(R.string.nm_models_title)}](minis://settings/models)",
+                                nmVisionRefusal(vision.copy(eligibility = audit.report), outcome, mayHaveRead),
                                 audit,
                             )
                         }

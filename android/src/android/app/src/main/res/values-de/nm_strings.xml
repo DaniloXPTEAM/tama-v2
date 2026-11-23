@@ -1653,4 +1653,11 @@
     <string name="nm_vision_attachment_file">Für das angehängte Bild ist keine lesbare Sitzungsdatei verfügbar. Hänge es erneut an.</string>
     <string name="nm_vision_attachment_tools">Für diese Anfrage ist kein Werkzeug zum Lesen von Bildern verfügbar. Prüfe das Profil und die Modellgrenzen oder wähle ein Chatmodell mit Bildeingabe.</string>
     <string name="nm_vision_attachment_attempt">Für diese Anfrage wurde bereits versucht, das Bild zu lesen. Die App sendet es nicht erneut automatisch.</string>
+    <string name="nm_quick_image_run">Bilderzeugung testen</string>
+    <string name="nm_image_route_line">Route: %1$s.</string>
+    <string name="nm_image_no_route">keine</string>
+    <string name="nm_image_unknown_route">nicht bestätigt</string>
+    <string name="nm_image_free_only_action">Nur kostenlose Modelle sind erlaubt, aber die kostenlose Bildnutzung ist nicht bestätigt. Prüfe den Filter in Modelle oder wähle eine nachweislich kostenlose Bildroute.</string>
+    <string name="nm_image_permission_needed">Für diese Bildanfrage fehlt die Erlaubnis. Prüfe die Berechtigungen und erlaube einen Versuch nur, wenn du mögliche Kosten akzeptierst.</string>
+    <string name="nm_image_capability_missing">Diesem Modell fehlen erforderliche Bildfunktionen. Prüfe die Modalitäten unter Modelle.</string>
 </resources>

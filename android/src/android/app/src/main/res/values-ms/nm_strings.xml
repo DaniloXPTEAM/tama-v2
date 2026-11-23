@@ -1649,4 +1649,11 @@
     <string name="nm_vision_attachment_file">Tiada fail sesi yang boleh dibaca untuk imej yang dilampirkan. Lampirkan semula.</string>
     <string name="nm_vision_attachment_tools">Tiada alat bacaan imej bagi permintaan ini. Semak profil dan had model atau pilih model sembang yang boleh membaca imej.</string>
     <string name="nm_vision_attachment_attempt">Apl sudah cuba membaca imej untuk permintaan ini. Apl tidak akan menghantarnya semula secara automatik.</string>
+    <string name="nm_quick_image_run">Uji penjanaan imej</string>
+    <string name="nm_image_route_line">Laluan: %1$s.</string>
+    <string name="nm_image_no_route">tiada</string>
+    <string name="nm_image_unknown_route">belum disahkan</string>
+    <string name="nm_image_free_only_action">Mod percuma sahaja dihidupkan dan operasi imej ini belum disahkan percuma. Semak penapis dalam Model atau pilih laluan imej yang disahkan percuma.</string>
+    <string name="nm_image_permission_needed">Permintaan imej ini tidak dibenarkan. Semak Kebenaran dan benarkan satu percubaan hanya jika anda menerima kemungkinan caj.</string>
+    <string name="nm_image_capability_missing">Model ini tidak mempunyai keupayaan imej yang diperlukan. Semak modalitinya dalam Model.</string>
 </resources>

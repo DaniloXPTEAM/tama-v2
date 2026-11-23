@@ -16,5 +16,7 @@ internal class ChatRepository {
 }
 internal class ProviderRepository {
     val config = MutableStateFlow(ProviderConfig())
+    fun instance(id: String) = config.value.instances.singleOrNull { it.id == id }
+    fun entriesFor(id: String) = config.value.modelEntries.filter { it.providerInstanceId == id }
     fun tamaFreeChatOnly(instance: ProviderInstance): Boolean = false
 }

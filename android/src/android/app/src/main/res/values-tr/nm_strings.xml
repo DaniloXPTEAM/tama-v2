@@ -1653,4 +1653,11 @@
     <string name="nm_vision_attachment_file">Ekli görsel için bu oturumda okunabilir bir dosya yok. Görseli yeniden ekleyin.</string>
     <string name="nm_vision_attachment_tools">Bu istekte görsel okuma aracı yok. Profili ve model sınırlarını kontrol edin veya görsel okuyabilen bir sohbet modeli seçin.</string>
     <string name="nm_vision_attachment_attempt">Bu istek için görseli okuma girişimi zaten yapıldı. Uygulama görseli otomatik olarak yeniden göndermeyecek.</string>
+    <string name="nm_quick_image_run">Görsel oluşturmayı test et</string>
+    <string name="nm_image_route_line">Rota: %1$s.</string>
+    <string name="nm_image_no_route">yok</string>
+    <string name="nm_image_unknown_route">doğrulanmadı</string>
+    <string name="nm_image_free_only_action">Yalnızca ücretsiz modu açık, ancak bu görsel işleminin ücretsiz olduğu doğrulanmadı. Modeller bölümünde filtreyi inceleyin veya ücretsiz olduğu doğrulanmış bir rota seçin.</string>
+    <string name="nm_image_permission_needed">Bu görsel isteği için izin verilmedi. İzinleri kontrol edin ve yalnızca olası ücreti kabul ediyorsanız bir denemeye izin verin.</string>
+    <string name="nm_image_capability_missing">Bu model gerekli görsel yeteneklere sahip değil. Modeller bölümünden giriş ve çıkış türlerini kontrol edin.</string>
 </resources>

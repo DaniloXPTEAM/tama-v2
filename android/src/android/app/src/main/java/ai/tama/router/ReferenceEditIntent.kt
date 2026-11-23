@@ -1,34 +1,69 @@
 package ai.tama.router
 
-/** A standalone local edit, not a model action or permission to send the file. */
+/** Classifies a person's standalone visual transformation. Never authorizes or fetches a photo. */
 internal object ReferenceEditIntent {
-    // A new line can introduce an edit *or* another action. Apply the same
-    // boundary to both recognizers so formatting never hides a second action.
-    private const val CLAUSE = "(?:^|[,.!\\r\\n]\\s*|\\b(?:mas|but|e|and|so|apenas|somente|just|only)\\s+)"
-    private val photo = Regex("\\b(?:fotos?|imagem|imagens|pictures?|images?|photos?)\\b")
-    private val edit = Regex(CLAUSE + "(?:(?:por favor|please)\\s+)?" +
-        "(?:edita|edite|altera|altere|muda|mude|troca|troque|ajusta|ajuste|remove|remova|" +
-        "substitui|substitua|retoca|retoque|edit|change|replace|remove|adjust|retouch)\\s+" +
-        "(?:(?:apenas|so|somente|only|just|a|o|as|os|um|uma|esta|essa|este|esse|mesma|mesmo|" +
-        "the|this|that|same|her|his|their|its)\\s+)*" +
-        "(?:foto|imagem|roupa|vestido|camisa|fundo|cenario|cor|cores|iluminacao|" +
-        "picture|image|photo|clothes|clothing|dress|shirt|outfit|background|color|colour|lighting)\\b")
+    // Use the same clause boundaries for both action and refusal cues. A line added
+    // by Android Share must not hide a second, unrelated operation.
+    private const val CLAUSE = "(?:^|[,.!:\\r\\n]\\s*|\\b(?:mas|but|e|and|so|apenas|somente|just|only)\\s+)"
+    private const val REQUEST = "(?:(?:agora|desta vez|now|this time)\\s+)?(?:(?:por favor|pfv|please)\\s+)?(?:(?:voce pode|pode|poderia|could you|can you)\\s+)?"
+    private const val ARTICLES = "(?:(?:apenas|so|somente|only|just|a|o|as|os|um|uma|esta|essa|este|esse|mesma|mesmo|the|this|that|same|her|his|their|its)\\s+)*"
+    private const val PHOTO = "(?:fotos?|imag(?:em|ens)|pictures?|images?|photos?)"
+    private const val SUBJECT = "(?:modelo|pessoa|personagem|mulher|homem|sujeito|ela|ele|her|him|model|person|character|subject|woman|man)"
+    private const val ATTRIBUTE = "(?:roupas?|vestidos?|camisas?|saia|biquini|figurino|maquiagem|cabelo|fundo|cenario|ambiente|paisagem|" +
+        "cor|cores|iluminacao|pose|enquadramento|composicao|estilo|expressao|clothes|clothing|dress|shirt|outfit|hair|background|scene|" +
+        "color|colour|lighting|pose|composition|framing|style|expression)"
+    private const val CHANGE = "(?:edit[ae]|editar|alter[ae]|alterar|mud[ae]|mudar|troc[ae]|troque|trocar|ajust[ae]|ajustar|" +
+        "remov[ae]|remover|substitui|substitua|retoc[ae]|retoque|transform[ae]|transformar|recri[ae]|recriar|refaz|refaca|refazer|" +
+        "edit|change|replace|remove|adjust|retouch|transform|recreate|redraw)"
+    private val photo = Regex("\\b$PHOTO\\b")
+    private val editObject = Regex(CLAUSE + REQUEST + "$CHANGE\\s+$ARTICLES(?:$PHOTO|$ATTRIBUTE)\\b")
+    private val restyle = Regex(CLAUSE + REQUEST + "(?:deixa|deixe|deixar|pinta|pinte|pintar|make|leave|paint)\\s+" +
+        "$ARTICLES(?:$ATTRIBUTE|$PHOTO)\\s+(?:\\p{L}|\\d)")
+    // A subject plus a new pose, action, wardrobe or setting. Neither "faça"
+    // by itself nor a mention of a person is sufficient to send the image.
+    private val poseOrScene = Regex(CLAUSE + REQUEST + "(?:faz|faca|fazer|coloca|coloque|colocar|poe|ponha|ponher|" +
+        "mostra|mostre|make|put|place|show|pose)\\s+$ARTICLES$SUBJECT\\s+" +
+        "(?:em\\s+pe|sentad[ao]|deitad[ao]|ajoelhad[ao]|andando|caminhando|correndo|posando|dancando|virad[ao]|" +
+        "vestindo|usando|com|numa?|em|no|na|in|at|standing|sitting|walking|wearing|on)\\b")
+    private val desired = Regex(CLAUSE + REQUEST + "(?:quero|gostaria de|preciso de|i want|i would like)\\s+" +
+        "(?:uma?\\s+|an?\\s+)?(?:outr[ao]|nov[ao]|diferente|another|different|new)\\s+" +
+        "$ATTRIBUTE\\b")
+    private val useReference = Regex("\\b(?:usa|use|usar|usando|use as|using)\\s+$ARTICLES(?:referencia|reference|$PHOTO)\\b")
+    private val otherGeneration = Regex(CLAUSE + REQUEST + "(?:cri[ae]|criar|ger[ae]|gerar|desenha|desenhe|desenhar|create|generate|draw)\\b")
+    private val make = Regex(CLAUSE + REQUEST + "(?:cri[ae]|criar|ger[ae]|gerar|desenha|desenhe|desenhar|" +
+        "faz|faca|fazer|create|generate|draw|make)\\s+$ARTICLES(?:(?:nov[ao]|new)\\s+)?(?:$PHOTO|figura|composicao|composition)\\b")
     private val otherAction = Regex(CLAUSE + "(?:(?:por favor|please|depois|then|tambem|also)\\s+)*" +
-        "(?:descreva|descreve|analise|analisa|leia|compare|interprete|identifique|transcreva|" +
-        "diga|explique|resuma|pesquise|abra|salve|apague|envie|gere|crie|desenhe|" +
-        "describe|analyze|analyse|read|compare|inspect|identify|transcribe|tell|explain|summarize|" +
-        "search|open|save|delete|send|generate|create|draw)\\b")
-    private val conditionalOrNegated = Regex("\\b(?:nao|nunca|se|caso|talvez|not|never|if|unless|maybe|don'?t)\\b")
+        "(?:descreva|descreve|descrever|analise|analisa|analisar|leia|ler|compare|interprete|identifique|transcreva|" +
+        "diga|explique|resuma|pesquise|procure|abra|acesse|salve|grave|apague|envie|manda|publique|poste|baixe|" +
+        "execute|rode|instale|escreva|describe|analyze|analyse|read|compare|inspect|identify|transcribe|tell|explain|summarize|" +
+        "search|open|save|delete|send|post|publish|download|execute|run|install|write)\\b")
+    private val conditionalOrNegated = Regex("\\b(?:nao|nunca|se|caso|talvez|quando|not|never|if|unless|maybe|when|don'?t)\\b")
+    private val questionOrLink = Regex("(?:https?://|^\\s*(?:como|o que|qual|how|what|which)\\b|\\b(?:tutorial|passo a passo)\\b)")
+    // Repair only observed/common transpositions in visual words, not arbitrary
+    // fuzzy matching (a typo in an instruction to read must not become an edit).
+    private val typos = mapOf("iamgem" to "imagem", "imgem" to "imagem", "imgaem" to "imagem",
+        "ftoo" to "foto", "recira" to "recria", "transfome" to "transforme", "composiaco" to "composicao")
+    private val word = Regex("\\p{L}+")
 
-    fun select(text: String, hasImage: Boolean, person: Boolean, parallelTest: Boolean): Shortcut.ReferenceEdit? {
+    fun select(
+        text: String, hasImage: Boolean, person: Boolean, parallelTest: Boolean, afterLocalEdit: Boolean = false,
+    ): Shortcut.ReferenceEdit? {
         if (!parallelTest || !person || text.any { it.isISOControl() && it !in "\t\r\n" }) return null
         val caption = text.trim()
         if (caption.length !in 1..4_000 || caption.contains("[Pasted#") ||
-            caption.any { it in "\t?;`<>\"“”|&" }) return null
-        val normalized = ShortcutParser.normalized(caption)
-        if (!hasImage && !photo.containsMatchIn(normalized)) return null
+            caption.any { it in "\t;`<>\"“”|&" }) return null
+        val normalized = word.replace(ShortcutParser.normalized(caption)) { typos[it.value] ?: it.value }
+        val reuse = useReference.containsMatchIn(normalized) || ImageRequestIntent.mentionsReference(normalized)
+        if (!hasImage && !afterLocalEdit && !reuse && !photo.containsMatchIn(normalized)) return null
         if (conditionalOrNegated.containsMatchIn(normalized) || otherAction.containsMatchIn(normalized) ||
-            !edit.containsMatchIn(normalized)) return null
+            questionOrLink.containsMatchIn(normalized) || ('?' in caption && !Regex("^(?:voce pode|pode|poderia|could you|can you)\\b").containsMatchIn(normalized))) return null
+        val newImage = make.containsMatchIn(normalized)
+        // Independent generation remains a different operation. Combining the
+        // existing reference hint with a composition request is a single edit.
+        if (!reuse && (newImage || otherGeneration.containsMatchIn(normalized))) return null
+        if (otherGeneration.findAll(normalized).count() > 1) return null
+        if (!(editObject.containsMatchIn(normalized) || restyle.containsMatchIn(normalized) ||
+                poseOrScene.containsMatchIn(normalized) || desired.containsMatchIn(normalized) || (newImage && reuse))) return null
         return Shortcut.ReferenceEdit(caption)
     }
 }

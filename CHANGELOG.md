@@ -4,6 +4,8 @@ All notable changes to nanoMuse. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- Recognized recreation, wardrobe, pose, scene and composition requests as reference edits in Android Test. Ran Agnes image Quick Test and chat edits on the exact compatible model with one-call permission, without treating a trial as verified free use. Kept individual rejection details in the local diagnostic.
+
 - Kept explicit photo edits on the reference editor in Android Test when submitted with line breaks or from a shared draft. Rejected mismatched edit drafts locally and prevented standalone reference edits saved by older builds from replaying as vision chat.
 
 - Routed standalone reference edits in Android Test directly to an authorized Agnes editor in Automatic or Manual mode, without sending the source photo to chat. Kept queued edits separate from chat batches and stopped old edits from replaying through chat actions. Selected approved native vision separately for actual image questions.

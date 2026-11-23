@@ -2523,7 +2523,7 @@ class ProviderRepository(private val context: Context) {
     internal fun tamaAgnesImageStatus(instance: ProviderInstance, modelId: String): DocumentedFreeChat.Status? {
         if (!AgnesImages.route(instance) || AgnesImages.model(modelId) == null || tamaOwnApiKey(instance) == null) return null
         return if (tamaPaymentRefused(instance.id, modelId)) DocumentedFreeChat.Status.PAYMENT_REQUIRED
-            else DocumentedFreeChat.Status.FREE
+            else DocumentedFreeChat.Status.UNKNOWN // nanoMuse: the documented trial does not verify this key's price
     }
 
     // Image evidence is for display here; it cannot authorize any chat transport.

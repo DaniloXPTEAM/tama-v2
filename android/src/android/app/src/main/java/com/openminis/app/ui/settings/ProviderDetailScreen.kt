@@ -836,9 +836,7 @@ fun ProviderDetailScreen(
                     val priceStatus = remember(entry.model.id, instance, nmPaymentRefusals, nmFreeIds, nmHasOwnKey, nmFreeEvidence) {
                         if (nmHasOwnKey) providerRepository.tamaProviderModelStatus(instance, entry.model.id) else null
                     }
-                    val agnesFree = providerRepository.tamaAgnesImageStatus(instance, entry.model.id) == ai.tama.pricing.DocumentedFreeChat.Status.FREE
-                    val priceHint = if (agnesFree) stringResource(R.string.nm_agnes_free_source, ai.tama.media.AgnesImages.REVIEW_DATE)
-                        else priceStatus?.let { stringResource(ai.tama.pricing.freeStatusLabel(it)) }
+                    val priceHint = priceStatus?.let { stringResource(ai.tama.pricing.freeStatusLabel(it)) } // nanoMuse
                     val codingHint = if (metadata?.coding == true) stringResource(R.string.nm_model_badge_coding) else null
                     SettingsRow(
                         title = entry.model.displayName,

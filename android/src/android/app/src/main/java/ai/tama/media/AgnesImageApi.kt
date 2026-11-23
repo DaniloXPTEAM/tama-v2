@@ -34,6 +34,7 @@ internal class AgnesImageApi(http: OkHttpClient, private val timeoutMs: Long = 1
 
     suspend fun request(
         key: String, model: String, prompt: String, size: String, references: List<ByteArray> = emptyList(),
+        beforePost: (() -> Unit)? = null,
         beforeRequest: () -> Unit,
     ): ByteArray = withTimeoutOrNull(timeoutMs) {
         require(key.isNotBlank() && AgnesImages.model(model) != null)
@@ -52,16 +53,22 @@ internal class AgnesImageApi(http: OkHttpClient, private val timeoutMs: Long = 1
             val request = Request.Builder().url("${ProviderEndpoints.AGNES_BASE}/images/generations")
                 .header("Authorization", "Bearer $key")
                 .post(json.toString().toRequestBody("application/json".toMediaType()).singleUseImageBody()).build()
-            return exchange(request, beforeRequest) { response ->
+            return exchange(request, {
+                beforeRequest()
+                beforePost?.invoke()
+            }) { response ->
                 val text = response.body?.string().orEmpty()
                 Reply(response.code, runCatching { JSONObject(text) }.getOrNull())
             }
         }
-        var reply = post(reserve = false)
+        // The current documentation for both exact IDs puts the reference in
+        // extra_body.image. Scoped consent permits exactly one POST; it uses
+        // that documented shape, not a POST followed by a schema probe.
+        var reply = post(reserve = beforePost != null && images.length() > 0)
         var error = errorOf(reply.json)
         // Only a definitive field/schema rejection licenses the alternative
         // body. A timeout, missing picture or ambiguous failure may have billed.
-        if (images.length() > 0 && schemaRefusal(reply.status, error)) {
+        if (beforePost == null && images.length() > 0 && schemaRefusal(reply.status, error)) {
             reply = post(reserve = true)
             error = errorOf(reply.json)
         }

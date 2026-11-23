@@ -1619,4 +1619,11 @@
     <string name="nm_vision_attachment_file">這個工作階段沒有可讀取的圖片附件檔案。請重新附加。</string>
     <string name="nm_vision_attachment_tools">此請求沒有圖片讀取工具。請檢查設定檔與模型限制，或選擇能讀取圖片的聊天模型。</string>
     <string name="nm_vision_attachment_attempt">這項要求已嘗試讀取圖片。應用程式不會自動重新傳送。</string>
+    <string name="nm_quick_image_run">測試圖片生成</string>
+    <string name="nm_image_route_line">路徑：%1$s。</string>
+    <string name="nm_image_no_route">無</string>
+    <string name="nm_image_unknown_route">未確認</string>
+    <string name="nm_image_free_only_action">已開啟僅限免費，但尚未確認這次圖片操作免費。請到模型設定檢查篩選條件，或選擇已確認免費的圖片路徑。</string>
+    <string name="nm_image_permission_needed">這次圖片請求未獲授權。請檢查權限，並只在接受可能的費用時允許一次。</string>
+    <string name="nm_image_capability_missing">此模型缺少必要的圖片能力。請到模型設定檢查輸入和輸出類型。</string>
 </resources>

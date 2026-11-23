@@ -35,6 +35,7 @@ internal object AutoImageSelection {
         val freeOnly: Boolean = false,
         val paymentRefused: Set<Pair<String, String>> = emptySet(),
         val referenceEditor: Boolean = false,
+        val allowAgnesConsent: Boolean = false,
     )
 
     private data class Entry(
@@ -46,7 +47,7 @@ internal object AutoImageSelection {
     )
 
     private fun entries(
-        context: Context, repo: ProviderRepository, freeOnly: Boolean = false, referenceEditor: Boolean = false,
+        context: Context, repo: ProviderRepository, freeOnly: Boolean, referenceEditor: Boolean, allowAgnesConsent: Boolean,
     ): List<Entry> {
         val config = repo.config.value
         val eligible = ImageGen.eligibleInstances(context).mapTo(mutableSetOf()) { it.id }
@@ -72,36 +73,33 @@ internal object AutoImageSelection {
             val vendor = ProviderCatalogue.match(catalogue, instance)
             val id = entry.model.id
             val agnes = AgnesImages.account(instance)
-            val confirmedByRoute = AgnesImages.route(instance) && AgnesImages.model(id) != null
-            val capabilities = AutoModelStore.capabilities(context, identity, if (confirmedByRoute) setOf("image_gen")
+            val exactAgnes = AgnesImages.model(id) != null
+            val scoped = agnes && allowAgnesConsent
+            val declaredCapability = agnes && exactAgnes && AgnesImages.supportsOperation(id, entry.model, referenceEditor)
+            val capabilities = AutoModelStore.capabilities(context, identity, if (declaredCapability) setOf("image_gen")
                 else vendor?.models?.get(id)?.capabilities.orEmpty())
-            val declaredImage = agnes && confirmedByRoute && id in ImageGen.availableModels(context, instance)
             val key = if (agnes) repo.tamaOwnApiKey(instance) else repo.usableApiKey(instance)
-            val paymentRefused = referenceEditor && agnes && repo.tamaPaymentRefused(instance.id, id)
-            val available = instance.id in eligible &&
-                (if (agnes) declaredImage else allowUnverifiedCost && (!parallel || AgnesImages.model(id) == null))
+            val paymentRefused = agnes && repo.tamaPaymentRefused(instance.id, id)
+            val available = instance.id in eligible && (if (agnes) {
+                id in ImageGen.availableModels(context, instance) && (scoped || allowUnverifiedCost)
+            } else allowUnverifiedCost && (!parallel || !exactAgnes))
             val transport = instance.id !in duplicateProviders && (instance.id to id) !in duplicateModels &&
                 (!parallel || entry.id !in duplicateEntryIds) && ImageModelRequests.supportsAutomaticGeneration(instance, id) &&
-                (instance.id != cloudId || id in menu)
-            // Keep the old availability predicate, but don't use it as transport evidence for an editor.
-            val accessBlock = if (!referenceEditor) null else when {
-                key != null && agnes && !KeyDestinationGuard.permits(key, ProviderEndpoints.AGNES_BASE) -> AutoImageRouter.AccessBlock.DESTINATION
+                (instance.id != cloudId || id in menu) && (!referenceEditor || agnes && exactAgnes)
+            val accessBlock = if (!scoped) null else when {
+                key != null && !KeyDestinationGuard.permits(key, ProviderEndpoints.AGNES_BASE) -> AutoImageRouter.AccessBlock.DESTINATION
                 paymentRefused -> AutoImageRouter.AccessBlock.PAYMENT
-                !available -> AutoImageRouter.AccessBlock.UNAVAILABLE
+                freeOnly || ImageGen.freeImagesOnly(context, instance.id) -> AutoImageRouter.AccessBlock.FREE_ONLY
                 else -> null
             }
-            val price = when {
-                paymentRefused -> DiagnosticReport.PriceEvidence.PAYMENT_REQUIRED
-                declaredImage -> DiagnosticReport.PriceEvidence.DECLARED_IMAGE
-                else -> DiagnosticReport.PriceEvidence.UNKNOWN
-            }
+            val price = if (paymentRefused) DiagnosticReport.PriceEvidence.PAYMENT_REQUIRED else DiagnosticReport.PriceEvidence.UNKNOWN
             val candidate = AutoImageRouter.Candidate(
                 entryId = entry.id, providerId = instance.id, modelId = id,
                 enabled = instance.isEnabled, visible = !entry.isHidden,
                 // An explicitly keyless compatible endpoint is represented by an empty string.
                 credentialed = key != null,
-                supportedTransport = transport && (referenceEditor || available),
-                confirmedImageGeneration = Need.IMAGE_GENERATION in capabilities,
+                supportedTransport = transport && (scoped || referenceEditor || available),
+                confirmedImageGeneration = Need.IMAGE_GENERATION in capabilities && (!agnes || declaredCapability),
                 imageApproved = AutoModelStore.imageApproved(context, identity),
                 accessBlock = accessBlock,
             )
@@ -113,7 +111,7 @@ internal object AutoImageSelection {
     fun hasRegisteredImage(context: Context): Boolean {
         val app = context.applicationContext as? MinisApp ?: return false
         val repo = app.providerRepositoryOrNull ?: return false
-        return entries(context, repo).any {
+        return entries(context, repo, freeOnly = false, referenceEditor = false, allowAgnesConsent = false).any {
             it.candidate.confirmedImageGeneration || "image" in it.model.model.outputModalities.orEmpty() ||
                 ImageGen.looksLikeImageModel(it.model.model.id)
         }
@@ -170,10 +168,10 @@ internal object AutoImageSelection {
 
     private fun candidates(
         context: Context, repo: ProviderRepository, freeOnly: Boolean, excluded: Set<Pair<String, String>>, referenceEditor: Boolean,
+        allowAgnesConsent: Boolean,
     ): List<Entry> {
-        val candidates = entries(context, repo, freeOnly, referenceEditor).filter {
-            (it.instance.id to it.model.model.id) !in excluded && (!referenceEditor ||
-                (AgnesImages.route(it.instance) && AgnesImages.model(it.model.model.id) != null))
+        val candidates = entries(context, repo, freeOnly, referenceEditor, allowAgnesConsent).filter {
+            (it.instance.id to it.model.model.id) !in excluded
         }
         if (!parallel) return candidates
         val saved = ImageGen.savedChoice(context)
@@ -187,18 +185,19 @@ internal object AutoImageSelection {
                     (if (afterPayment) AgnesImages.route(it.instance) else it.model.model.id == saved.model)
             }
         }
-        return if (ImageGen.agnesAccounts(context).isNotEmpty()) candidates.filter { AgnesImages.route(it.instance) }
+        return if (ImageGen.agnesAccounts(context).isNotEmpty()) candidates.filter { AgnesImages.account(it.instance) }
             else candidates
     }
 
     /** Does not make a network call or retain credentials. */
     fun choose(context: Context, freeOnly: Boolean = false, excluded: Set<Pair<String, String>> = emptySet(),
-               referenceEditor: Boolean = false, onEvaluation: ((LocalEligibility) -> Unit)? = null): Selection? {
+               referenceEditor: Boolean = false, allowAgnesConsent: Boolean = referenceEditor,
+               onEvaluation: ((LocalEligibility) -> Unit)? = null): Selection? {
         if (!AutoModelStore.enabled(context) || (referenceEditor && (!parallel || excluded.isNotEmpty()))) return null
         val app = context.applicationContext as? MinisApp ?: return null
         val repo = app.providerRepositoryOrNull ?: return null
         val revision = if (parallel) ImageGen.imageChoiceRevision() else null
-        val candidates = candidates(context, repo, freeOnly, excluded, referenceEditor)
+        val candidates = candidates(context, repo, freeOnly, excluded, referenceEditor, allowAgnesConsent)
         val preferred = ImageGen.endpoint(context)
         val choice = AutoImageRouter.pick(candidates.map { it.candidate }, preferred?.instanceId, preferred?.model)
         val winner = (choice as? AutoImageRouter.Choice.Selected)?.candidate
@@ -232,7 +231,7 @@ internal object AutoImageSelection {
         if (selected == null || !current) return null
         return Selection(selected.candidate.entryId, selected.instance.id, selected.model.model.id,
             selected.identity, review?.accountVersion ?: AutoModelRuntime.accountVersion(selected.instance.id),
-            review?.reviewVersion, revision, freeOnly, excluded.toSet(), referenceEditor)
+            review?.reviewVersion, revision, freeOnly, excluded.toSet(), referenceEditor, allowAgnesConsent)
     }
 
     /** Re-read route, consent, capability, account generation and the current key before sending. */
@@ -243,7 +242,7 @@ internal object AutoImageSelection {
         if (!reviewCurrent()) return null
         val app = context.applicationContext as? MinisApp ?: return null
         val repo = app.providerRepositoryOrNull ?: return null
-        val candidates = candidates(context, repo, selection.freeOnly, selection.paymentRefused, selection.referenceEditor)
+        val candidates = candidates(context, repo, selection.freeOnly, selection.paymentRefused, selection.referenceEditor, selection.allowAgnesConsent)
         val choice = AutoImageRouter.pick(candidates.map { it.candidate }, selection.providerId, selection.modelId)
             as? AutoImageRouter.Choice.Selected ?: return null
         if (choice.candidate.entryId != selection.entryId) return null
@@ -255,7 +254,7 @@ internal object AutoImageSelection {
             else repo.usableApiKey(current.instance)) ?: return null
         val endpoint = ImageGen.Endpoint(current.instance.copy(), key, selection.modelId)
         if (!AutoModelStore.enabled(context) ||
-            !(ImageGen.declaredFree(context, endpoint) || ai.tama.router.AutomaticCostGuard.permits(context)) ||
+            !((selection.allowAgnesConsent && AgnesImages.route(endpoint.instance)) || ai.tama.router.AutomaticCostGuard.permits(context)) ||
             !AutoModelStore.imageApproved(context, current.identity) || !reviewCurrent() ||
             AutoModelRuntime.accountVersion(selection.providerId) != selection.accountVersion) return null
         // The repository instance is mutable. Dispatch uses this snapshot rather

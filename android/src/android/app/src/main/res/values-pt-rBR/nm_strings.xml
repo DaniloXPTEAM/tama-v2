@@ -1721,4 +1721,11 @@
     <string name="nm_vision_attachment_file">Não há um arquivo legível na sessão para a imagem anexada. Anexe a imagem novamente.</string>
     <string name="nm_vision_attachment_tools">A ferramenta de leitura de imagem não está disponível neste pedido. Revise o perfil e os limites ou escolha um modelo de chat com visão.</string>
     <string name="nm_vision_attachment_attempt">A leitura da imagem já foi tentada neste pedido. O app não vai enviá-la de novo automaticamente.</string>
+    <string name="nm_quick_image_run">Testar geração de imagem</string>
+    <string name="nm_image_route_line">Rota: %1$s.</string>
+    <string name="nm_image_no_route">nenhuma</string>
+    <string name="nm_image_unknown_route">não confirmada</string>
+    <string name="nm_image_free_only_action">Só grátis está ligado e a gratuidade desta operação de imagem não foi comprovada. Revise o filtro em Modelos ou escolha uma rota com gratuidade comprovada.</string>
+    <string name="nm_image_permission_needed">A permissão para este pedido de imagem não foi concedida. Confira Permissões e autorize uma tentativa somente se aceitar a possível cobrança.</string>
+    <string name="nm_image_capability_missing">Este modelo não tem as capacidades de imagem necessárias. Confira as modalidades em Modelos.</string>
 </resources>

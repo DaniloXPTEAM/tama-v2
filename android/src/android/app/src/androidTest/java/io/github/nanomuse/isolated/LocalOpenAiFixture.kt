@@ -1,6 +1,12 @@
 package io.github.nanomuse.isolated
 
+import ai.tama.media.AgnesImageApi
+import ai.tama.providers.ProviderEndpoints
 import java.io.ByteArrayOutputStream
+import java.net.Proxy
+import java.util.Base64
+import okhttp3.OkHttpClient
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.io.InputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -27,6 +33,20 @@ internal class LocalOpenAiFixture : AutoCloseable {
     }
     val baseUrl: String = "http://127.0.0.1:${server.localPort}"
     val posts: MutableList<JSONObject> = Collections.synchronizedList(mutableListOf())
+    data class ImagePost(val body: JSONObject, val authorization: String?)
+    val imagePosts: MutableList<ImagePost> = Collections.synchronizedList(mutableListOf())
+    @Volatile private var imageReply = "200 OK" to "{}"
+    fun replyImage(bytes: ByteArray) {
+        imageReply = "200 OK" to JSONObject().put("data", JSONArray().put(JSONObject().put(
+            "b64_json", Base64.getEncoder().encodeToString(bytes),
+        ))).toString()
+    }
+    fun replyImageEmpty() { imageReply = "200 OK" to "{}" }
+    fun agnesClient(): AgnesImageApi = AgnesImageApi(OkHttpClient.Builder().proxy(Proxy.NO_PROXY).addInterceptor { chain ->
+        val request = chain.request()
+        check(request.method == "POST" && request.url.toString() == "${ProviderEndpoints.AGNES_BASE}/images/generations")
+        chain.proceed(request.newBuilder().url((baseUrl + request.url.encodedPath).toHttpUrl()).build())
+    }.build(), 8_000)
     val requests: MutableList<String> = Collections.synchronizedList(mutableListOf())
     val errors: MutableList<String> = Collections.synchronizedList(mutableListOf())
     // nanoMuse: fail only the exact test prompt, not concurrent model-list or title requests.
@@ -76,9 +96,11 @@ internal class LocalOpenAiFixture : AutoCloseable {
                 val input = socket.getInputStream().buffered()
                 val request = readLine(input)?.split(' ') ?: return
                 var length = 0
+                var authorization: String? = null
                 while (true) {
                     val header = readLine(input) ?: break
                     if (header.isEmpty()) break
+                    if (header.startsWith("Authorization:", ignoreCase = true)) authorization = header.substringAfter(':').trim()
                     if (header.startsWith("Content-Length:", ignoreCase = true)) {
                         length = header.substringAfter(':').trim().toInt()
                     }
@@ -108,6 +130,11 @@ internal class LocalOpenAiFixture : AutoCloseable {
                                 .put("context_length", 32768),
                         )).toString(),
                     )
+                    request.firstOrNull() == "POST" && path == "/v1/images/generations" -> {
+                        imagePosts.add(ImagePost(JSONObject(String(body, Charsets.UTF_8)), authorization))
+                        val (status, payload) = imageReply
+                        Triple(status, "application/json", payload)
+                    }
                     request.firstOrNull() == "POST" && path == "/v1/chat/completions" -> {
                         val post = JSONObject(String(body, Charsets.UTF_8))
                         posts.add(post)

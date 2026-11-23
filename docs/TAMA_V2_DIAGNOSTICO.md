@@ -108,3 +108,40 @@ endereços ou outros dados.** Revise qualquer arquivo antes de compartilhá-lo. 
 pelo wrapper `OwnTurns`; a preservação desse registro continua pendente. A sessão recebida pelo
 socket vem do ambiente do processo convidado: rejeitar IDs com travessia de caminho não comprova
 que o ID pertence à conversa e não garante que Stop alcance um registro tardio.
+
+
+## Recorrência do POCO: edição com referência e Teste rápido
+
+No APK `7d48c2e`, o Teste rápido de imagem aplicava o veto geral de custo antes de
+resolver a rota, e depois usava o gerador OpenAI genérico. O compositor não
+reconhecia “recria a imagem com a modelo em pé e usando biquíni”, então entrava
+em visão. Isso não demonstra erro HTTP nem problema de chave na Agnes.
+
+- No TAMA V2 Test, abra o modelo salvo e toque em **Testar geração de imagem**.
+  Abrir o Teste rápido não inicia o teste de imagem. O Teste rápido usa o ID
+  exato da entrada, sem mudar o modelo selecionado em Criar imagens.
+- Para editar, anexe a referência e diga o que quer mudar. Não é necessário um
+  modelo de visão. Se continuar a edição em outro turno, indique a referência
+  anexando-a novamente: o app não escolhe nem envia automaticamente fotos do
+  histórico. Pedidos de descrição, interpretação e leitura continuam em visão.
+- Em Automático, o modelo de edição ainda precisa da aprovação separada para
+  imagem. Se **Só grátis** estiver ligado para o pedido e não houver gratuidade
+  comprovada, o app bloqueia antes de exibir o consentimento. Sem o filtro, o
+  preço desconhecido não apaga a capacidade da entrada. **Permitir uma vez** na
+  rota visível autoriza um POST, sem ligar permissões gerais. Negar não envia.
+- [Agnes 2.0 Flash](https://wiki.agnes-ai.com/en/docs/agnes-image-20-flash) e
+  [Agnes 2.1 Flash](https://wiki.agnes-ai.com/en/docs/agnes-image-21-flash)
+  documentam geração e edição separadamente. Os pedidos aprovados conservam o
+  ID exato e usam `POST /v1/images/generations`; para edição, o array `image`
+  fica em `extra_body`. O preço da conta não é inferido do trial anunciado.
+  A aprovação de um POST não permite sondar outro esquema nem tentar outro
+  modelo. Um GET sem chave para baixar o resultado não é um segundo POST.
+- O chat mostra a operação, a rota quando escolhida, o motivo e o próximo
+  ajuste. Abra `/diagnostico` para ver a decisão por candidato. Não repita uma
+  operação que pode ter sido enviada sem primeiro verificar o resultado e o
+  consumo na conta. O filtro e as permissões não são limites de fatura.
+
+A instrumentação usa retrato sintético e transporte HTTP restrito ao loopback.
+Ela não verifica a chave, o preço ou a resposta real do plano da Agnes, nem
+substitui o aceite no POCO. Os rótulos de gratuidade da antiga Rodada 4 eram
+históricos e não servem mais como evidência para autorizar imagem.

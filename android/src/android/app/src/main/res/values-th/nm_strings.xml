@@ -1649,4 +1649,11 @@
     <string name="nm_vision_attachment_file">ไม่มีไฟล์ภาพแนบที่อ่านได้ในเซสชันนี้ โปรดแนบภาพอีกครั้ง</string>
     <string name="nm_vision_attachment_tools">คำขอนี้ไม่มีเครื่องมืออ่านภาพ โปรดตรวจสอบโปรไฟล์และข้อจำกัดของโมเดล หรือเลือกโมเดลแชทที่รองรับภาพ</string>
     <string name="nm_vision_attachment_attempt">แอปได้ลองอ่านภาพสำหรับคำขอนี้แล้ว และจะไม่ส่งภาพซ้ำโดยอัตโนมัติ</string>
+    <string name="nm_quick_image_run">ทดสอบการสร้างภาพ</string>
+    <string name="nm_image_route_line">เส้นทาง: %1$s</string>
+    <string name="nm_image_no_route">ไม่มี</string>
+    <string name="nm_image_unknown_route">ยังไม่ยืนยัน</string>
+    <string name="nm_image_free_only_action">เปิดโหมดฟรีเท่านั้น แต่ยังไม่ยืนยันว่าการทำงานกับภาพนี้ฟรี ตรวจสอบตัวกรองในโมเดลหรือเลือกเส้นทางภาพที่ยืนยันว่าฟรี</string>
+    <string name="nm_image_permission_needed">ไม่ได้รับอนุญาตสำหรับคำขอภาพนี้ ตรวจสอบสิทธิ์และอนุญาตให้ลองหนึ่งครั้งเฉพาะเมื่อยอมรับค่าใช้จ่ายที่อาจเกิดขึ้น</string>
+    <string name="nm_image_capability_missing">โมเดลนี้ไม่มีความสามารถด้านภาพที่จำเป็น ตรวจสอบรูปแบบอินพุตและเอาต์พุตในโมเดล</string>
 </resources>

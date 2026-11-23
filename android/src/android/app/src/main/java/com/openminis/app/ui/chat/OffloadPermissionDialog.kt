@@ -40,9 +40,13 @@ import com.openminis.app.ui.components.MinisTextButton
  * a silent dismiss should not invite the agent to keep retrying.
  */
 @Composable
-fun OffloadPermissionDialog() {
+fun OffloadPermissionDialog(quickTestSessionId: String? = null) {
     val request by OffloadPermissionManager.pendingRequest.collectAsState()
     val req = request ?: return
+    // nanoMuse: a settings sheet owns its own prompt, not the ChatScreen behind it.
+    if (quickTestSessionId != null) {
+        if (req.sessionId != quickTestSessionId) return
+    } else if (req.sessionId.startsWith(ai.tama.media.AgnesQuickImageTest.SESSION_PREFIX)) return
 
     AlertDialog(
         onDismissRequest = {

@@ -1626,4 +1626,11 @@
     <string name="nm_vision_attachment_file">此会话中没有可读取的图片附件文件。请重新添加。</string>
     <string name="nm_vision_attachment_tools">此请求没有图片读取工具。请检查配置和模型限额，或选择能读取图片的聊天模型。</string>
     <string name="nm_vision_attachment_attempt">此请求已尝试读取图片。应用不会自动重新发送。</string>
+    <string name="nm_quick_image_run">测试图像生成</string>
+    <string name="nm_image_route_line">路由：%1$s。</string>
+    <string name="nm_image_no_route">无</string>
+    <string name="nm_image_unknown_route">未确认</string>
+    <string name="nm_image_free_only_action">已开启仅限免费，但尚未确认本次图像操作免费。请在模型设置中检查筛选条件，或选择已确认免费的图像路由。</string>
+    <string name="nm_image_permission_needed">本次图像请求未获授权。请检查权限，并仅在接受可能的费用时允许一次。</string>
+    <string name="nm_image_capability_missing">此模型缺少所需的图像能力。请在模型设置中检查输入和输出类型。</string>
 </resources>

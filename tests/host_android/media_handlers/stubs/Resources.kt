@@ -40,4 +40,7 @@ object R { object string {
  const val nm_reference_edit_attachment=18
  const val nm_reference_edit_route=19
  const val nm_reference_edit_cost=20
+ const val nm_image_free_only_action=21
+ const val nm_image_capability_missing=22
+ const val nm_image_permission_needed=23
 } }

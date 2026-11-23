@@ -197,6 +197,12 @@ class ReferenceRegressionInstrumentedTest {
             val shortcut = checkNotNull(ImageShortcutEligibility.select("Gere uma imagem de uma pessoa perto da janela.",
                 ImageShortcutContext(person = true, parallelTest = true)))
             val services = object : MediaImageServices by AndroidMediaImageServices(context) {
+                override suspend fun scopedAgnes(endpoint: ImageGen.Endpoint, references: List<ByteArray>, prompt: String,
+                    size: String, consent: ai.tama.media.AgnesImageConsent, beforeRequest: (() -> Unit)?): MediaPicture {
+                    assertTrue(references.isEmpty())
+                    consent.beforePost(endpoint, hasReference = false)
+                    return generate(endpoint, prompt, size, false, beforeRequest)
+                }
                 override suspend fun generate(endpoint: ImageGen.Endpoint, prompt: String, size: String,
                     allowFormatRetry: Boolean, beforeRequest: (() -> Unit)?): MediaPicture {
                     assertEquals(instance.id, endpoint.instanceId)

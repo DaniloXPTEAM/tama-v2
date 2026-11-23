@@ -38,7 +38,7 @@ internal class ReferenceImageEditor(
 ) {
     sealed interface Result {
         data class Saved(val markdown: String) : Result
-        data class Blocked(val message: Int, val settings: String? = null) : Result
+        data class Blocked(val message: Int, val settings: String? = null, val route: String? = null) : Result
     }
 
     suspend fun run(
@@ -50,7 +50,7 @@ internal class ReferenceImageEditor(
         if (BuildConfig.APPLICATION_ID != "ai.tama.assistant.tamav2test") return@withContext failed()
         val revision = images.automaticPolicyRevision()
         val automatic = images.automatic()
-        val cost = images.observeModelCost()
+        val cost = images.observeCostSetting()
         val generalCost = images.modelCostAllowed()
         val automaticCost = images.automaticCostAllowed()
         val stableMode = revision == images.automaticPolicyRevision()
@@ -60,9 +60,11 @@ internal class ReferenceImageEditor(
         )
         fun record(next: ImageAttempt) { evidence = next; onEvidence(next) }
         fun stage(at: ImageStage) = record(evidence.copy(stage = at))
+        var selectedRoute: String? = null
+        var eligibility: DiagnosticReport.Eligibility? = null
         fun block(reason: ImageOutcome, reply: Result.Blocked): Result.Blocked {
             record(evidence.copy(outcome = reason))
-            return reply
+            return reply.copy(route = selectedRoute)
         }
         fun changed() = block(ImageOutcome.AUTHORIZATION_CHANGED, modelSettings(R.string.nm_auto_image_changed))
         fun missingFile(message: Int = R.string.nm_reference_edit_attachment) =
@@ -70,7 +72,7 @@ internal class ReferenceImageEditor(
         fun unverifiedCost() = block(ImageOutcome.MODEL_COST_BLOCKED, modelSettings(
             if (automatic) R.string.nm_model_cost_blocked else R.string.nm_reference_edit_cost,
         ))
-        fun freeOnly() = block(ImageOutcome.FREE_ONLY_BLOCKED, mediaSettings(R.string.nm_free_image_unavailable))
+        fun freeOnly() = block(ImageOutcome.FREE_ONLY_BLOCKED, mediaSettings(R.string.nm_image_free_only_action))
         fun noRoute(message: Int = R.string.nm_reference_edit_route) =
             block(ImageOutcome.MANUAL_ROUTE_UNAVAILABLE, mediaSettings(message))
         fun unconfirmed() = block(ImageOutcome.EDIT_UNCONFIRMED, failed())
@@ -123,17 +125,27 @@ internal class ReferenceImageEditor(
         if (binding == CliImageScope.State.CHANGED) return@withContext changed()
         val sessionRestricted = freeOnly || binding == CliImageScope.State.FREE_ONLY || CliImageScope.freeDuringTurn(sessionId)
         val selection = if (automatic) {
-            // Existing per-entry image review scopes the candidate; it never
-            // grants permission to submit this photo. Scope/cost controls stay independent.
-            val onlyDeclared = sessionRestricted || !generalCost || !cost() || !automaticCost
-            images.chooseReferenceEditor(onlyDeclared) { decision ->
+            // Cost permission is not a capability. With free-only disabled,
+            // retain compatible candidates for the one-operation decision.
+            images.chooseReferenceEditor(sessionRestricted) { decision ->
+                eligibility = decision.report
                 onSelection(decision)
                 record(evidence.copy(eligibility = decision.report))
             } ?: run {
+                val gates = eligibility?.rows.orEmpty().map { it.gate }.toSet()
                 val problem = images.automaticSelectionProblem() ?: images.selectionProblem()
-                return@withContext block(ImageOutcome.AUTO_NO_EDIT_ROUTE, mediaSettings(
-                    problem?.message ?: R.string.nm_reference_edit_route,
-                ))
+                return@withContext when {
+                    DiagnosticReport.EligibilityGate.FREE_ONLY_BLOCKED in gates -> freeOnly()
+                    DiagnosticReport.EligibilityGate.PAYMENT_REQUIRED in gates ->
+                        block(ImageOutcome.AUTO_NO_EDIT_ROUTE, mediaSettings(R.string.nm_agnes_image_payment))
+                    DiagnosticReport.EligibilityGate.NOT_APPROVED in gates ->
+                        block(ImageOutcome.AUTO_NO_EDIT_ROUTE, mediaSettings(R.string.nm_agnes_review_image_help))
+                    DiagnosticReport.EligibilityGate.NO_CREDENTIAL in gates ->
+                        block(ImageOutcome.AUTO_NO_EDIT_ROUTE, mediaSettings(R.string.nm_image_key_missing))
+                    DiagnosticReport.EligibilityGate.UNKNOWN_CAPABILITY in gates ->
+                        block(ImageOutcome.AUTO_NO_EDIT_ROUTE, mediaSettings(R.string.nm_image_capability_missing))
+                    else -> block(ImageOutcome.AUTO_NO_EDIT_ROUTE, mediaSettings(problem?.message ?: R.string.nm_reference_edit_route))
+                }
             }
         } else null
         if (!automatic) images.selectionProblem()?.let { return@withContext noRoute(it.message) }
@@ -143,27 +155,32 @@ internal class ReferenceImageEditor(
             return@withContext if (automatic) block(ImageOutcome.AUTO_NO_EDIT_ROUTE, mediaSettings(R.string.nm_reference_edit_route)) else noRoute()
         }
 
+        images.referenceProblem(endpoint)?.let { return@withContext noRoute(it.message) }
+        selectedRoute = io.github.nanomuse.net.ProviderReach.redactedText(
+            "${endpoint.model} (${endpoint.label})", listOf(endpoint.apiKey), 128,
+        ).replace(Regex("[\\[\\]()*_!`<>]"), "")
         stage(ImageStage.COST_PREFLIGHT)
-        val restricted = sessionRestricted || images.freeImagesOnly(endpoint)
+        val restricted = sessionRestricted || images.referenceAccountFreeOnly(endpoint)
         val declared = images.declaredFree(endpoint)
         if (!OwnKeyImagePolicy.mayRequest(restricted, declared)) return@withContext freeOnly()
-        if (!declared && (!generalCost || !images.modelCostAllowed() || !cost())) return@withContext unverifiedCost()
-        if (automatic && !declared && (!automaticCost || !images.automaticCostAllowed())) {
-            return@withContext block(ImageOutcome.AUTOMATIC_COST_BLOCKED, modelSettings(R.string.nm_auto_reason_unverified_cost))
-        }
-
         fun current() {
             owner.ensureActive()
             if (images.automatic() != automatic || images.automaticPolicyRevision() != revision || images.imageChoiceRevision() != slot ||
                 images.accountRevision() != account || scope() == CliImageScope.State.CHANGED ||
+                images.referenceProblem(endpoint) != null ||
                 (if (selection == null) images.manualEndpoint() else images.revalidate(selection)) != endpoint) {
                 throw ImageDispatch.AuthorizationChanged()
             }
+            if (!cost()) throw ImageDispatch.AuthorizationChanged()
+            if (!OwnKeyImagePolicy.mayRequest(restricted || scope() == CliImageScope.State.FREE_ONLY ||
+                    CliImageScope.freeDuringTurn(sessionId) || images.referenceAccountFreeOnly(endpoint), declared && images.declaredFree(endpoint)))
+                throw OwnKeyImagePolicy.NoVerifiedFreeGenerator()
         }
         // Pin the preflight's choice until the handler's own boundary checks. In
         // particular, a changed slot may not turn this into another editor or a generation.
         var referenceChanged = false
         val reviewedEditor = selection
+        val boundEndpoint = endpoint
         val pinned = object : MediaImageServices by images {
             override fun manualEndpoint(): ImageGen.Endpoint {
                 current()
@@ -178,24 +195,24 @@ internal class ReferenceImageEditor(
             }
             override fun declaredFree(endpoint: ImageGen.Endpoint) = declared && images.declaredFree(endpoint)
             override fun hasDeclaredFreeImage() = declaredFree(endpoint)
-            override fun modelCostAllowed() = generalCost && images.modelCostAllowed() && cost()
-            override fun observeModelCost() = cost
-            override fun freeImagesOnly(endpoint: ImageGen.Endpoint?) = restricted || images.freeImagesOnly(endpoint)
+            override fun observeCostSetting() = cost
+            override fun freeImagesOnly(endpoint: ImageGen.Endpoint?) = restricted || images.referenceAccountFreeOnly(boundEndpoint)
             override suspend fun observeCliImageScope(sessionId: String?) = scope
             override suspend fun generate(
                 endpoint: ImageGen.Endpoint, prompt: String, size: String, allowFormatRetry: Boolean, beforeRequest: (() -> Unit)?,
             ): MediaPicture = throw ImageDispatch.AuthorizationChanged()
             override suspend fun edit(endpoint: ImageGen.Endpoint, reference: Bitmap, prompt: String, beforeRequest: (() -> Unit)?): MediaPicture =
                 throw ImageDispatch.AuthorizationChanged()
-            override suspend fun editAgnes(
-                endpoint: ImageGen.Endpoint, references: List<ByteArray>, prompt: String, size: String, beforeRequest: (() -> Unit)?,
+            override suspend fun scopedAgnes(
+                endpoint: ImageGen.Endpoint, references: List<ByteArray>, prompt: String, size: String,
+                consent: AgnesImageConsent, beforeRequest: (() -> Unit)?,
             ): MediaPicture {
                 current()
                 if (references.singleOrNull() !== reference) {
                     referenceChanged = true
                     throw ImageDispatch.AuthorizationChanged()
                 }
-                return images.editAgnes(endpoint, references, prompt, size) {
+                return images.scopedAgnes(endpoint, references, prompt, size, consent) {
                     val unchanged = runCatching { originalIsOwned() && fingerprint(original)?.contentEquals(digest) == true }.getOrDefault(false)
                     if (!unchanged) {
                         referenceChanged = true
@@ -232,6 +249,8 @@ internal class ReferenceImageEditor(
             throw e
         } catch (_: ImageDispatch.AuthorizationChanged) {
             return@withContext changed()
+        } catch (_: OwnKeyImagePolicy.NoVerifiedFreeGenerator) {
+            return@withContext freeOnly()
         } catch (_: ModelCostGuard.Blocked) {
             return@withContext unverifiedCost()
         } catch (_: Exception) {
@@ -251,7 +270,7 @@ internal class ReferenceImageEditor(
                 "image_authorization_changed", "no_image_model", "no_approved_image_model" -> changed()
                 "no_verified_free_image_generator" -> freeOnly()
                 "permission_denied" -> block(ImageOutcome.OPERATION_NOT_APPROVED,
-                    Result.Blocked(R.string.nm_image_permission_denied, "minis://settings/permissions"))
+                    Result.Blocked(R.string.nm_image_permission_needed, "minis://settings/permissions"))
                 else -> {
                     val problem = CustomImageRoute.Problem.entries.firstOrNull { it.code == code } ?: return@withContext unconfirmed()
                     val reason = when (problem) {

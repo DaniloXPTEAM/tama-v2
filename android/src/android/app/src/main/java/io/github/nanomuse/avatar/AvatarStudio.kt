@@ -160,7 +160,7 @@ object AvatarStudio {
         }
         // Four deliberate candidates, never four unverified-cost requests.
         val ep = ImageGen.endpoint(context)
-        if (!ai.tama.pricing.ModelCostGuard.permits() && ep?.let { ImageGen.declaredFree(context, it) } != true) {
+        if (!ai.tama.pricing.ModelCostGuard.permits()) {
             _error.value = context.getString(R.string.nm_model_cost_blocked)
             return false
         }
@@ -310,7 +310,7 @@ object AvatarStudio {
         }
         // Each explicitly requested mood is still a separate image call.
         val ep = ImageGen.endpoint(context)
-        if (!ai.tama.pricing.ModelCostGuard.permits() && ep?.let { ImageGen.declaredFree(context, it) } != true) {
+        if (!ai.tama.pricing.ModelCostGuard.permits()) {
             moodJob?.cancel()
             _moodProgress.value = MoodProgress(0, todo.size, todo, running = false)
             _error.value = context.getString(R.string.nm_model_cost_blocked)
