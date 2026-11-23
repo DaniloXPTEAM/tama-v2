@@ -38,7 +38,9 @@ internal class ReferenceImageEditor(
 ) {
     sealed interface Result {
         data class Saved(val markdown: String) : Result
-        data class Blocked(val message: Int, val settings: String? = null, val route: String? = null) : Result
+        data class Blocked(
+            val message: Int, val settings: String? = null, val route: String? = null, val retryAfterSeconds: Int? = null,
+        ) : Result
     }
 
     suspend fun run(
@@ -94,7 +96,7 @@ internal class ReferenceImageEditor(
         val reference = try {
             if (!originalIsOwned()) return@withContext missingFile()
             val length = original.length()
-            if (length > AgnesImages.MAX_REFERENCE_BYTES) return@withContext missingFile(R.string.nm_agnes_image_reference_size)
+            if (length > AgnesImages.STUDIO_REFERENCE_BYTES) return@withContext missingFile(R.string.nm_agnes_image_reference_size)
             if (length < 12) return@withContext missingFile(R.string.nm_agnes_image_reference_format)
             // Bounded exact read. A concurrent extension/truncation is not another reference.
             val bytes = ByteArray(length.toInt())
@@ -125,8 +127,8 @@ internal class ReferenceImageEditor(
         if (binding == CliImageScope.State.CHANGED) return@withContext changed()
         val sessionRestricted = freeOnly || binding == CliImageScope.State.FREE_ONLY || CliImageScope.freeDuringTurn(sessionId)
         val selection = if (automatic) {
-            // Cost permission is not a capability. With free-only disabled,
-            // retain compatible candidates for the one-operation decision.
+            // The selector checks the exact editor and its image approval. It
+            // treats an inherited chat restriction separately from Studio consent.
             images.chooseReferenceEditor(sessionRestricted) { decision ->
                 eligibility = decision.report
                 onSelection(decision)
@@ -150,17 +152,22 @@ internal class ReferenceImageEditor(
         } else null
         if (!automatic) images.selectionProblem()?.let { return@withContext noRoute(it.message) }
         val endpoint = if (selection != null) images.revalidate(selection) ?: return@withContext changed()
-            else images.manualEndpoint() ?: return@withContext noRoute()
+            else images.scopedManualEndpoint() ?: return@withContext noRoute()
         if (!AgnesImages.route(endpoint.instance) || AgnesImages.model(endpoint.model) == null || endpoint.apiKey.isBlank()) {
             return@withContext if (automatic) block(ImageOutcome.AUTO_NO_EDIT_ROUTE, mediaSettings(R.string.nm_reference_edit_route)) else noRoute()
         }
 
+        val studio21 = AgnesImages.studio21(endpoint.instance, endpoint.model)
+        if (!studio21 && reference.size > AgnesImages.MAX_REFERENCE_BYTES)
+            return@withContext missingFile(R.string.nm_agnes_image_reference_size)
         images.referenceProblem(endpoint)?.let { return@withContext noRoute(it.message) }
         selectedRoute = io.github.nanomuse.net.ProviderReach.redactedText(
             "${endpoint.model} (${endpoint.label})", listOf(endpoint.apiKey), 128,
         ).replace(Regex("[\\[\\]()*_!`<>]"), "")
         stage(ImageStage.COST_PREFLIGHT)
-        val restricted = sessionRestricted || images.referenceAccountFreeOnly(endpoint)
+        fun requiresFreeEditor() = CliImageScope.freeDuringTurn(sessionId) ||
+            !studio21 && (freeOnly || scope() == CliImageScope.State.FREE_ONLY || images.referenceAccountFreeOnly(endpoint))
+        val restricted = (sessionRestricted && !studio21) || requiresFreeEditor()
         val declared = images.declaredFree(endpoint)
         if (!OwnKeyImagePolicy.mayRequest(restricted, declared)) return@withContext freeOnly()
         fun current() {
@@ -168,19 +175,17 @@ internal class ReferenceImageEditor(
             if (images.automatic() != automatic || images.automaticPolicyRevision() != revision || images.imageChoiceRevision() != slot ||
                 images.accountRevision() != account || scope() == CliImageScope.State.CHANGED ||
                 images.referenceProblem(endpoint) != null ||
-                (if (selection == null) images.manualEndpoint() else images.revalidate(selection)) != endpoint) {
+                (if (selection == null) images.scopedManualEndpoint() else images.revalidate(selection)) != endpoint) {
                 throw ImageDispatch.AuthorizationChanged()
             }
             if (!cost()) throw ImageDispatch.AuthorizationChanged()
-            if (!OwnKeyImagePolicy.mayRequest(restricted || scope() == CliImageScope.State.FREE_ONLY ||
-                    CliImageScope.freeDuringTurn(sessionId) || images.referenceAccountFreeOnly(endpoint), declared && images.declaredFree(endpoint)))
+            if (!OwnKeyImagePolicy.mayRequest(restricted || requiresFreeEditor(), declared && images.declaredFree(endpoint)))
                 throw OwnKeyImagePolicy.NoVerifiedFreeGenerator()
         }
         // Pin the preflight's choice until the handler's own boundary checks. In
         // particular, a changed slot may not turn this into another editor or a generation.
         var referenceChanged = false
         val reviewedEditor = selection
-        val boundEndpoint = endpoint
         val pinned = object : MediaImageServices by images {
             override fun manualEndpoint(): ImageGen.Endpoint {
                 current()
@@ -196,8 +201,10 @@ internal class ReferenceImageEditor(
             override fun declaredFree(endpoint: ImageGen.Endpoint) = declared && images.declaredFree(endpoint)
             override fun hasDeclaredFreeImage() = declaredFree(endpoint)
             override fun observeCostSetting() = cost
-            override fun freeImagesOnly(endpoint: ImageGen.Endpoint?) = restricted || images.referenceAccountFreeOnly(boundEndpoint)
-            override suspend fun observeCliImageScope(sessionId: String?) = scope
+            override fun freeImagesOnly(endpoint: ImageGen.Endpoint?) = restricted || requiresFreeEditor()
+            override suspend fun observeCliImageScope(sessionId: String?): () -> CliImageScope.State = {
+                scope().let { if (studio21 && it == CliImageScope.State.FREE_ONLY) CliImageScope.State.UNRESTRICTED else it }
+            }
             override suspend fun generate(
                 endpoint: ImageGen.Endpoint, prompt: String, size: String, allowFormatRetry: Boolean, beforeRequest: (() -> Unit)?,
             ): MediaPicture = throw ImageDispatch.AuthorizationChanged()
@@ -261,7 +268,8 @@ internal class ReferenceImageEditor(
             return@withContext if (evidence.dispatch == DispatchEvidence.NOT_SENT) missingFile() else unconfirmed()
         }
         if (result.exitCode != 0) {
-            val code = runCatching { JSONObject(result.output).optString("error") }.getOrNull()
+            val error = runCatching { JSONObject(result.output) }.getOrNull()
+            val code = error?.optString("error")
             return@withContext when (code) {
                 "automatic_image_edit_unavailable" -> changed()
                 "image_cost_unverified" -> unverifiedCost()
@@ -275,11 +283,13 @@ internal class ReferenceImageEditor(
                     val problem = CustomImageRoute.Problem.entries.firstOrNull { it.code == code } ?: return@withContext unconfirmed()
                     val reason = when (problem) {
                         CustomImageRoute.Problem.AGNES_TIMEOUT, CustomImageRoute.Problem.AGNES_NO_IMAGE,
-                        CustomImageRoute.Problem.AGNES_FAILED -> ImageOutcome.EDIT_UNCONFIRMED
+                        CustomImageRoute.Problem.AGNES_NETWORK, CustomImageRoute.Problem.AGNES_SERVER,
+                        CustomImageRoute.Problem.AGNES_NON_JSON, CustomImageRoute.Problem.AGNES_FAILED -> ImageOutcome.EDIT_UNCONFIRMED
                         else -> if (evidence.dispatch == DispatchEvidence.NOT_SENT) ImageOutcome.MANUAL_ROUTE_UNAVAILABLE
                             else ImageOutcome.EDIT_REFUSED
                     }
-                    block(reason, mediaSettings(problem.message))
+                    block(reason, mediaSettings(problem.message).copy(retryAfterSeconds =
+                        CustomImageRoute.retryAfter(problem, error?.opt("retry_after_seconds"))))
                 }
             }
         }

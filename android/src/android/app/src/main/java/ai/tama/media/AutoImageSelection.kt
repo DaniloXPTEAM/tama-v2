@@ -75,6 +75,7 @@ internal object AutoImageSelection {
             val agnes = AgnesImages.account(instance)
             val exactAgnes = AgnesImages.model(id) != null
             val scoped = agnes && allowAgnesConsent
+            val studio21 = scoped && AgnesImages.studio21(instance, id)
             val declaredCapability = agnes && exactAgnes && AgnesImages.supportsOperation(id, entry.model, referenceEditor)
             val capabilities = AutoModelStore.capabilities(context, identity, if (declaredCapability) setOf("image_gen")
                 else vendor?.models?.get(id)?.capabilities.orEmpty())
@@ -89,7 +90,9 @@ internal object AutoImageSelection {
             val accessBlock = if (!scoped) null else when {
                 key != null && !KeyDestinationGuard.permits(key, ProviderEndpoints.AGNES_BASE) -> AutoImageRouter.AccessBlock.DESTINATION
                 paymentRefused -> AutoImageRouter.AccessBlock.PAYMENT
-                freeOnly || ImageGen.freeImagesOnly(context, instance.id) -> AutoImageRouter.AccessBlock.FREE_ONLY
+                // The per-key list/chat filter is not an image permission. The
+                // Studio operation will ask for its own consent even with it on.
+                !studio21 && (freeOnly || ImageGen.freeImagesOnly(context, instance.id)) -> AutoImageRouter.AccessBlock.FREE_ONLY
                 else -> null
             }
             val price = if (paymentRefused) DiagnosticReport.PriceEvidence.PAYMENT_REQUIRED else DiagnosticReport.PriceEvidence.UNKNOWN
@@ -176,6 +179,12 @@ internal object AutoImageSelection {
         if (!parallel) return candidates
         val saved = ImageGen.savedChoice(context)
         if (saved != null) {
+            // The approved editor is separate from a non-Agnes generation slot.
+            // An explicit Agnes pin (even if invalid) must not be replaced.
+            if (referenceEditor && AgnesImages.model(saved.model) == null &&
+                repo.instance(saved.instanceId)?.let(AgnesImages::account) != true) {
+                return candidates.filter { AgnesImages.studio21(it.instance, it.model.model.id) }
+            }
             // Only a payment refusal of this exact pick can open a second,
             // already approved Agnes image on the same account. Never a paid sibling.
             val afterPayment = freeOnly && (saved.instanceId to saved.model) in excluded &&
@@ -184,6 +193,11 @@ internal object AutoImageSelection {
                 it.instance.id == saved.instanceId &&
                     (if (afterPayment) AgnesImages.route(it.instance) else it.model.model.id == saved.model)
             }
+        }
+        if (referenceEditor || allowAgnesConsent && ImageGen.agnesAccounts(context).isNotEmpty()) {
+            // Without an explicit historical 2.0 choice, keep the Studio ID even
+            // when it is unavailable; do not silently use another model.
+            return candidates.filter { AgnesImages.studio21(it.instance, it.model.model.id) }
         }
         return if (ImageGen.agnesAccounts(context).isNotEmpty()) candidates.filter { AgnesImages.account(it.instance) }
             else candidates

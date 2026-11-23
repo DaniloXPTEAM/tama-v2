@@ -7227,7 +7227,8 @@ class ChatViewModel(
                     is ReferenceImageEditor.Result.Saved -> ImageShortcutRunner.Reply(result.markdown, true)
                     is ReferenceImageEditor.Result.Blocked -> {
                         val route = context.getString(R.string.nm_image_route_line, result.route ?: context.getString(R.string.nm_image_no_route))
-                        val message = context.getString(R.string.nm_reference_edit_title) + " · $route " + context.getString(result.message)
+                        val failure = ai.tama.media.CustomImageRoute.withRetryHint(context, context.getString(result.message), result.retryAfterSeconds)
+                        val message = context.getString(R.string.nm_reference_edit_title) + " · $route " + failure
                         val link = result.settings?.let { "\n\n[${context.getString(R.string.nm_drawer_settings)}]($it)" }.orEmpty()
                         ImageShortcutRunner.Reply(message + link, false)
                     }
@@ -7277,6 +7278,7 @@ class ChatViewModel(
                 safeFailureMessages = if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test")
                     ai.tama.tools.ImageGenerationTool.failureMessages(context) else null,
                 aspectLabel = { ratio -> context.getString(R.string.nm_image_actual_aspect, ratio) },
+                retryHint = { message, seconds -> ai.tama.media.CustomImageRoute.withRetryHint(context, message, seconds) },
             ) { prompt ->
                 ai.tama.tools.ImageGenerationTool.execute(
                     JSONObject().put("prompt", prompt).toString(), sid, context, ownKeyChat = ownKeyChat,

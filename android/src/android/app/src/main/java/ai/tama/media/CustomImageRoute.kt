@@ -1,9 +1,10 @@
 package ai.tama.media
 
 import ai.tama.pricing.DocumentedFreeChat
+import android.content.Context
 import com.openminis.app.R
 
-/** Documentary evidence only. The image call still needs the normal cost and permission gates. */
+/** Known image destinations and locally authored failure labels. This is not an authorization. */
 internal object CustomImageRoute {
     fun agnes(base: String?): Boolean = ai.tama.providers.ProviderEndpoints.isAgnesBase(base)
     fun nvidia(base: String?): Boolean = base?.trimEnd('/') == DocumentedFreeChat.NVIDIA_BASE
@@ -24,6 +25,10 @@ internal object CustomImageRoute {
         AGNES_PAYMENT("agnes_image_payment", R.string.nm_agnes_image_payment),
         AGNES_AUTHENTICATION("agnes_image_authentication", R.string.nm_agnes_image_authentication),
         AGNES_ACCESS_DENIED("agnes_image_access_denied", R.string.nm_agnes_image_access_denied),
+        AGNES_MODEL_OPERATION("agnes_image_model_operation", R.string.nm_agnes_image_model_operation),
+        AGNES_NETWORK("agnes_image_network", R.string.nm_agnes_image_network),
+        AGNES_SERVER("agnes_image_server", R.string.nm_agnes_image_server),
+        AGNES_NON_JSON("agnes_image_non_json", R.string.nm_agnes_image_non_json),
         AGNES_TIMEOUT("agnes_image_timeout", R.string.nm_agnes_image_timeout),
         AGNES_NO_IMAGE("agnes_image_missing", R.string.nm_agnes_image_missing),
         AGNES_REFERENCE_SIZE("agnes_image_reference_size", R.string.nm_agnes_image_reference_size),
@@ -37,12 +42,25 @@ internal object CustomImageRoute {
         AgnesImageApi.Problem.PAYMENT -> Problem.AGNES_PAYMENT
         AgnesImageApi.Problem.AUTHENTICATION -> Problem.AGNES_AUTHENTICATION
         AgnesImageApi.Problem.ACCESS_DENIED -> Problem.AGNES_ACCESS_DENIED
+        AgnesImageApi.Problem.MODEL_OPERATION -> Problem.AGNES_MODEL_OPERATION
+        AgnesImageApi.Problem.NETWORK -> Problem.AGNES_NETWORK
+        AgnesImageApi.Problem.SERVER -> Problem.AGNES_SERVER
+        AgnesImageApi.Problem.NON_JSON -> Problem.AGNES_NON_JSON
         AgnesImageApi.Problem.TIMEOUT -> Problem.AGNES_TIMEOUT
         AgnesImageApi.Problem.NO_IMAGE -> Problem.AGNES_NO_IMAGE
         AgnesImageApi.Problem.REFERENCE_SIZE -> Problem.AGNES_REFERENCE_SIZE
         AgnesImageApi.Problem.REFERENCE_FORMAT -> Problem.AGNES_REFERENCE_FORMAT
         AgnesImageApi.Problem.FAILED -> Problem.AGNES_FAILED
     }
+
+    // Only these outcomes can communicate a wait; never copy a raw header or
+    // schedule another submission. The value must come from the local client.
+    fun retryAfter(problem: Problem?, value: Any?): Int? = (value as? Int)?.takeIf {
+        it > 0 && problem in setOf(Problem.AGNES_LIMIT, Problem.AGNES_QUEUE, Problem.AGNES_SERVER)
+    }
+
+    fun withRetryHint(context: Context, message: String, seconds: Int?): String =
+        message + (seconds?.takeIf { it > 0 }?.let { " " + context.getString(R.string.nm_agnes_image_retry_after, it) } ?: "")
 
     class Rejected : Exception()
 

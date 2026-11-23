@@ -42,6 +42,7 @@ internal interface MediaImageServices {
     fun chooseScopedGeneration(freeOnly: Boolean) = if (freeOnly) chooseDeclaredFree(emptySet()) else choose()
     fun revalidate(selection: AutoImageSelection.Selection): ImageGen.Endpoint?
     fun manualEndpoint(): ImageGen.Endpoint?
+    fun scopedManualEndpoint(): ImageGen.Endpoint? = manualEndpoint()
     fun agentEndpoint(): ImageGen.Endpoint?
     fun hasConfiguredImage(): Boolean = manualEndpoint() != null
     fun selectionProblem(): CustomImageRoute.Problem? = null
@@ -126,6 +127,11 @@ internal class AndroidMediaImageServices(private val context: Context) : MediaIm
     // permission dialog cannot compare equal merely because both endpoints
     // reference the same object.
     override fun manualEndpoint() = MediaModels.imageEndpoint(context)?.let { it.copy(instance = it.instance.copy()) }
+    override fun scopedManualEndpoint(): ImageGen.Endpoint? = manualEndpoint()?.takeUnless { endpoint ->
+        // An explicit 2.0 pin still works. Do not substitute 2.0 for a missing
+        // Studio 2.1 default in a native operation.
+        AgnesImages.route(endpoint.instance) && endpoint.model == AgnesImages.FLASH_20 && ImageGen.savedChoice(context) == null
+    }
     override fun agentEndpoint() = MediaModels.agentImageEndpoint(context)
     override fun hasConfiguredImage() = manualEndpoint() != null || AutoImageSelection.hasRegisteredImage(context)
     override fun selectionProblem() = ImageGen.selectionProblem(context)
@@ -136,6 +142,8 @@ internal class AndroidMediaImageServices(private val context: Context) : MediaIm
         val entry = AgnesImages.registeredEntry(entries)
         return when {
             !AgnesImages.route(endpoint.instance) -> CustomImageRoute.Problem.AGNES_UNAVAILABLE
+            AgnesImages.studio21(endpoint.instance, endpoint.model) && entry == null ->
+                CustomImageRoute.Problem.AGNES_IMAGE_NEEDS_ENTRY
             !AgnesImages.supportsOperation(endpoint.model, entry?.model, true) -> CustomImageRoute.Problem.AGNES_IMAGE_CAPABILITY_OFF
             entry != null && AutoModelStore.inspectImageReview(context, AutoModelStore.identity(entry, endpoint.instance)).second == false ->
                 CustomImageRoute.Problem.AGNES_IMAGE_CAPABILITY_OFF

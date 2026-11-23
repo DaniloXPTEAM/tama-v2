@@ -88,6 +88,7 @@ internal object ImageToolPresentation {
         fallback: String,
         neutralCharge: Boolean = false,
         explainCostRefusal: (() -> String)? = null,
+        retryHint: ((String, Int?) -> String)? = null,
     ): String {
         val parsed = runCatching { JSONObject(raw) }.getOrNull()
         val code = parsed?.optString("error", "").orEmpty()
@@ -108,7 +109,9 @@ internal object ImageToolPresentation {
             explainCostRefusal?.invoke()?.takeIf {
                 it == "no_confirmed_image_generator" || it == "no_verified_free_image_generator"
             } ?: safeCode else safeCode
-        val message = messages[explainedCode] ?: fallback
+        val retry = CustomImageRoute.retryAfter(routeProblem, parsed?.opt("retry_after_seconds"))
+        val baseMessage = messages[explainedCode] ?: fallback
+        val message = if (retry != null) retryHint?.invoke(baseMessage, retry) ?: baseMessage else baseMessage
         val settings = if (routeProblem != null) "minis://settings/media" else when (explainedCode) {
             "no_image_model", "media_model_change_blocked", "no_confirmed_image_generator",
             "no_verified_free_image_generator" -> "minis://settings/media"
@@ -123,6 +126,7 @@ internal object ImageToolPresentation {
         val instruction = ImageFailureInstruction.forCode(explainedCode, neutralCharge)
         return JSONObject().put("ok", false).put("error", explainedCode).put("message", message).apply {
             if (settings != null) put("settings", settings)
+            if (retry != null) put("retry_after_seconds", retry)
             put("tell_user", instruction)
         }.toString()
     }

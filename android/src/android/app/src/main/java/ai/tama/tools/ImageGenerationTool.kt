@@ -9,6 +9,7 @@ import com.openminis.app.data.model.AgentToolDefinition
 import com.openminis.app.data.model.AgentToolParam
 import com.openminis.app.sandbox.NativeOffloadResult
 import ai.tama.media.ImageDispatch
+import ai.tama.media.CustomImageRoute
 import ai.tama.media.ImageToolPresentation
 import io.github.nanomuse.media.MediaOffloadHandler
 import kotlinx.coroutines.Dispatchers
@@ -59,6 +60,7 @@ object ImageGenerationTool {
                 if (ownKeyChat) R.string.nm_image_detail_failed else R.string.nm_image_request_failed,
             ),
             neutralCharge = ownKeyChat,
+            retryHint = { message, seconds -> CustomImageRoute.withRetryHint(context, message, seconds) },
             explainCostRefusal = if (ownKeyChat && !io.github.nanomuse.avatar.ImageGen.isChosen(context))
                 ({ ai.tama.media.OwnKeyChatImage.costFailureCode(context) }) else null,
         ))

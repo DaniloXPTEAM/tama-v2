@@ -22,7 +22,7 @@ internal object AgnesQuickImageTest {
 
     sealed interface Result {
         data class Picture(val bytes: ByteArray) : Result
-        data class Blocked(val message: Int) : Result
+        data class Blocked(val message: Int, val retryAfterSeconds: Int? = null) : Result
     }
 
     suspend fun run(context: Context, repo: ProviderRepository, entry: ModelEntry, sessionId: String?): Result {
@@ -38,7 +38,8 @@ internal object AgnesQuickImageTest {
             AutoModelStore.inspectImageReview(context, identity).second == false)
             return Result.Blocked(R.string.nm_image_capability_missing)
         if (!instance.isEnabled || !AgnesImages.route(instance)) return Result.Blocked(R.string.nm_agnes_image_unavailable)
-        fun freeOnly() = ImageGen.freeImagesOnly(context, instance.id) || ImageGen.freeImagesOnly(context)
+        val studio21 = AgnesImages.studio21(instance, modelId)
+        fun freeOnly() = !studio21 && (ImageGen.freeImagesOnly(context, instance.id) || ImageGen.freeImagesOnly(context))
         if (freeOnly()) return Result.Blocked(R.string.nm_image_free_only_action)
         val key = repo.tamaOwnApiKey(instance) ?: return Result.Blocked(R.string.nm_image_key_missing)
         if (!KeyDestinationGuard.permits(key, ImageGen.baseUrlOf(instance))) return Result.Blocked(R.string.nm_key_destination_blocked)
@@ -71,7 +72,7 @@ internal object AgnesQuickImageTest {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: AgnesImageApi.Failure) {
-                Result.Blocked(CustomImageRoute.problem(e).message)
+                Result.Blocked(CustomImageRoute.problem(e).message, e.retryAfterSeconds)
             } catch (_: OwnKeyImagePolicy.NoVerifiedFreeGenerator) {
                 Result.Blocked(if (atPost) R.string.nm_image_request_failed else R.string.nm_image_free_only_action)
             } catch (_: ImageDispatch.AuthorizationChanged) {

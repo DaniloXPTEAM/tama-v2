@@ -16,6 +16,7 @@ internal object ImageShortcutRunner {
         settingsLabel: String,
         safeFailureMessages: Map<String, String>? = null,
         aspectLabel: ((String) -> String)? = null,
+        retryHint: ((String, Int?) -> String)? = null,
         execute: suspend (String) -> ToolExecutionResult,
     ): Reply {
         val result = try {
@@ -37,7 +38,7 @@ internal object ImageShortcutRunner {
         // Provider errors may echo the person's prompt or secrets. In the parallel
         // build even an unexpected error code receives only a locally authored text.
         val safeBody = if (safeFailureMessages == null) body else JSONObject(
-            ImageToolPresentation.sanitizedFailure(result.output, safeFailureMessages, failureMessage),
+            ImageToolPresentation.sanitizedFailure(result.output, safeFailureMessages, failureMessage, retryHint = retryHint),
         )
         val code = safeBody.optString("error", "")
         val message = if (code == "image_failed") failureMessage

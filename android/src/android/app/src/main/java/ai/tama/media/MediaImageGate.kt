@@ -57,7 +57,9 @@ internal class AndroidMediaImageGate(
         if (checkRisk(sid, command) is GateOutcome.Denied) return false
         val model = ProviderReach.redactedText(endpoint.model, listOf(endpoint.apiKey), 128)
         val provider = ProviderReach.redactedText(endpoint.label, listOf(endpoint.apiKey), 128)
-        val title = context.getString(actionTitle) + ": $model ($provider)"
+        val title = context.getString(actionTitle) + ": $model ($provider)" +
+            if (freshApproval && actionTitle == R.string.nm_reference_edit_title && AgnesImages.studio21(endpoint.instance, endpoint.model))
+                "\n" + context.getString(R.string.nm_agnes_reference_send_once, size) else ""
         // A session grant applies only to the shown model, provider, transport and
         // account generation, not to another potentially more expensive route.
         // The fingerprint contains no credential or raw endpoint and is kept in memory.

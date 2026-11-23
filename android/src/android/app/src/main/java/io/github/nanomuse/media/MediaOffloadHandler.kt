@@ -149,7 +149,8 @@ class MediaOffloadHandler internal constructor(
         }
         val automatic = images.automatic()
         // nanoMuse: the host socket has already bound a CLI request to its managed chat.
-        val freeAtStart = freeOnly || (parallel && CliImageScope.freeDuringTurn(sessionId))
+        val managedFreeAtStart = parallel && CliImageScope.freeDuringTurn(sessionId)
+        val freeAtStart = freeOnly || managedFreeAtStart
         val sessionScope = if (parallel && !freeAtStart && origin != ImageOrigin.NATIVE) try {
             images.observeCliImageScope(sessionId)
         } catch (e: CancellationException) {
@@ -157,15 +158,18 @@ class MediaOffloadHandler internal constructor(
         } catch (_: Exception) {
             { CliImageScope.State.CHANGED }
         } else null
-        fun requiresFreeImage(endpoint: ImageGen.Endpoint? = null): Boolean {
+        fun requiresFreeImage(endpoint: ImageGen.Endpoint? = null, studio21: Boolean = false): Boolean {
             if (!parallel) return false
             val scope = sessionScope?.invoke()
-            val free = freeAtStart || CliImageScope.freeDuringTurn(sessionId) || images.freeImagesOnly(endpoint) ||
-                scope == CliImageScope.State.FREE_ONLY
+            // Chat/import filters do not grant or deny the consented Studio
+            // operation. Keep the explicit managed-turn restriction intact.
+            val free = managedFreeAtStart || CliImageScope.freeDuringTurn(sessionId) ||
+                !studio21 && (freeAtStart || images.freeImagesOnly(endpoint) || scope == CliImageScope.State.FREE_ONLY)
             if (scope == CliImageScope.State.CHANGED && !free) throw ImageDispatch.AuthorizationChanged()
             return free
         }
         val size = requestedSize ?: "1024x1024"
+        val manualEndpoint = if (scopedNative) images::scopedManualEndpoint else images::manualEndpoint
         val paymentRefused = mutableSetOf<Pair<String, String>>()
         // Once a preflight has passed, conservatively assume submission might have
         // happened. The same callback can later be invoked for a result download.
@@ -187,22 +191,25 @@ class MediaOffloadHandler internal constructor(
             var selection: AutoImageSelection.Selection? = null
             val fallback = paymentRefused.isNotEmpty()
             var consent: AgnesImageConsent? = null
-            fun usesConsent(endpoint: ImageGen.Endpoint) = !fallback &&
-                (scopedLane || scopedNative && AgnesImages.route(endpoint.instance))
+            fun usesConsent(endpoint: ImageGen.Endpoint) = !fallback && (scopedLane || scopedNative) &&
+                AgnesImages.route(endpoint.instance) && AgnesImages.model(endpoint.model) != null
+            fun studio21(endpoint: ImageGen.Endpoint) = usesConsent(endpoint) && AgnesImages.studio21(endpoint.instance, endpoint.model)
             fun costStillAllowed(endpoint: ImageGen.Endpoint) = usesConsent(endpoint) || images.declaredFree(endpoint) || costStillCurrent()
             fun automaticCostStillAllowed(endpoint: ImageGen.Endpoint) =
                 usesConsent(endpoint) || images.declaredFree(endpoint) || images.automaticCostAllowed()
             fun requireImageScope(endpoint: ImageGen.Endpoint) {
-                if (!OwnKeyImagePolicy.mayRequest(fallback || requiresFreeImage(endpoint), images.declaredFree(endpoint)))
+                if (!OwnKeyImagePolicy.mayRequest(fallback || requiresFreeImage(endpoint, studio21(endpoint)), images.declaredFree(endpoint)))
                     throw OwnKeyImagePolicy.NoVerifiedFreeGenerator()
                 if (sessionScope?.invoke() == CliImageScope.State.CHANGED) throw ImageDispatch.AuthorizationChanged()
             }
             val outcome = try {
-                // nanoMuse: no endpoint selection or permission prompt before the scope checks.
+                // Resolve a potential Studio route before an inherited cost
+                // veto; its exact destination/model are checked below. Other
+                // routes keep the original preflight and per-endpoint checks.
                 attempt?.requireActive()
                 val restricted = requiresFreeImage() || fallback
                 val hasDeclaredFree = parallel && images.hasDeclaredFreeImage()
-                if (restricted && !hasDeclaredFree) {
+                if (restricted && !hasDeclaredFree && (!scopedNative || fallback)) {
                     if (fallback) return imageRouteError(CustomImageRoute.Problem.AGNES_PAYMENT)
                     val problem = images.selectionProblem()
                     return when (problem) {
@@ -222,15 +229,15 @@ class MediaOffloadHandler internal constructor(
                     automaticNow = images::automatic,
                     select = {
                         when {
-                            fallback || restricted -> images.chooseDeclaredFree(paymentRefused)
+                            fallback || restricted && hasDeclaredFree -> images.chooseDeclaredFree(paymentRefused)
                             scopedLane -> images.choose() // pinned by the reference editor
-                            scopedNative -> images.chooseScopedGeneration(freeOnly = false)
-                            !costStillCurrent() -> images.chooseDeclaredFree(paymentRefused)
+                            scopedNative -> images.chooseScopedGeneration(freeOnly = restricted)
+                            restricted || !costStillCurrent() -> images.chooseDeclaredFree(paymentRefused)
                             else -> images.choose()
                         }.also { selection = it }
                     },
                     revalidate = images::revalidate,
-                    manualEndpoint = images::manualEndpoint,
+                    manualEndpoint = manualEndpoint,
                     referenceEditor = if (origin == ImageOrigin.CHAT_REFERENCE) { endpoint: ImageGen.Endpoint ->
                         AgnesImages.route(endpoint.instance) && AgnesImages.model(endpoint.model) != null && endpoint.apiKey.isNotBlank()
                     } else null,
@@ -255,7 +262,8 @@ class MediaOffloadHandler internal constructor(
                         }
                         if (automatic && !automaticCostStillAllowed(endpoint)) throw ImageDispatch.AuthorizationChanged()
                         if (usesConsent(endpoint)) {
-                            consent = AgnesImageConsent.request(imageGate, endpoint, prompt, size, sessionId,
+                            val approvedSize = if (studio21(endpoint)) AgnesImages.studioSize(requestedSize, prompt) else size
+                            consent = AgnesImageConsent.request(imageGate, endpoint, prompt, approvedSize, sessionId,
                                 if (scopedLane) AgnesImageConsent.Operation.EDIT else AgnesImageConsent.Operation.GENERATE) {
                                 attempt?.requireActive()
                                 requireImageScope(endpoint)
@@ -274,7 +282,11 @@ class MediaOffloadHandler internal constructor(
                         // The local composer hands over exactly the stored bytes. CLI paths
                         // still require Manual; DashScope can substitute an edit model.
                         val agnes = parallel && AgnesImages.route(endpoint.instance)
-                        val sendSize = if (agnes && requestedSize == null) AgnesImages.sizeFromPrompt(prompt) ?: size else size
+                        val sendSize = when {
+                            studio21(endpoint) -> AgnesImages.studioSize(requestedSize, prompt)
+                            agnes && requestedSize == null -> AgnesImages.sizeFromPrompt(prompt) ?: size
+                            else -> size
+                        }
                         val references = when {
                             chatReference != null -> listOf(chatReference)
                             agnes -> referencePaths.map { path -> loadAgnesReference(path, sessionId) }
@@ -296,7 +308,7 @@ class MediaOffloadHandler internal constructor(
                             val unchanged = try {
                                 if (automatic != images.automatic() || (automatic && !automaticCostStillAllowed(endpoint))) false
                                 else {
-                                    val current = if (automatic) selection?.let(images::revalidate) else images.manualEndpoint()
+                                    val current = if (automatic) selection?.let(images::revalidate) else manualEndpoint()
                                     current == endpoint && automatic == images.automatic()
                                 }
                             } catch (e: CancellationException) {
@@ -364,7 +376,7 @@ class MediaOffloadHandler internal constructor(
                 if (e.problem == AgnesImageApi.Problem.PAYMENT && consent == null && origin != ImageOrigin.CHAT_REFERENCE && automatic && images.automatic() &&
                     endpoint != null && AgnesImages.route(endpoint.instance) && permissionStillCurrent() &&
                     paymentRefused.add(endpoint.instanceId to endpoint.model)) continue
-                return imageRouteError(CustomImageRoute.problem(e))
+                return imageRouteError(CustomImageRoute.problem(e), e.retryAfterSeconds)
             } catch (_: CustomImageRoute.Rejected) {
                 return imageRouteError(CustomImageRoute.Problem.ENDPOINT_REJECTED)
             } catch (e: CancellationException) {
@@ -448,12 +460,14 @@ class MediaOffloadHandler internal constructor(
     private fun safeAttribution(value: String, apiKey: String): String =
         io.github.nanomuse.net.ProviderReach.redactedText(value, listOf(apiKey), 128)
 
-    private fun imageRouteError(problem: CustomImageRoute.Problem): NativeOffloadResult = NativeOffloadResult(
+    private fun imageRouteError(problem: CustomImageRoute.Problem, retryAfterSeconds: Int? = null): NativeOffloadResult = NativeOffloadResult(
         if (problem == CustomImageRoute.Problem.ENDPOINT_REJECTED ||
             (problem.code.startsWith("agnes_image_") && problem != CustomImageRoute.Problem.AGNES_UNAVAILABLE)) 1 else 3,
-        JSONObject().put("ok", false).put("error", problem.code).put("message", context.getString(problem.message))
+        JSONObject().put("ok", false).put("error", problem.code)
+            .put("message", CustomImageRoute.withRetryHint(context, context.getString(problem.message), retryAfterSeconds))
             .put("settings", MediaModels.DEEP_LINK)
-            .put("tell_user", ImageFailureInstruction.forCode(problem.code)).toString(2) + "\n",
+            .put("tell_user", ImageFailureInstruction.forCode(problem.code))
+            .put("retry_after_seconds", CustomImageRoute.retryAfter(problem, retryAfterSeconds)).toString(2) + "\n",
     )
 
     private fun noFreeImage(): NativeOffloadResult = automaticImageError(

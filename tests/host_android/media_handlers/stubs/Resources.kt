@@ -19,6 +19,12 @@ object R { object string {
     const val nm_agnes_image_missing = 205
     const val nm_agnes_image_reference_size = 206
     const val nm_agnes_image_reference_format = 207
+    const val nm_agnes_reference_send_once = 6185
+    const val nm_agnes_image_retry_after = 6184
+    const val nm_agnes_image_non_json = 6183
+    const val nm_agnes_image_server = 6182
+    const val nm_agnes_image_network = 6181
+    const val nm_agnes_image_model_operation = 6180
 
  const val nm_auto_image_missing=1
  const val nm_auto_image_changed=2

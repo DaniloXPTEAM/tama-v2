@@ -132,12 +132,13 @@ object ImageGen {
         return repo.config.value.instances.any { it.isEnabled && repo.tamaFreeChatOnly(it) } && eligibleInstances(context).isEmpty()
     }
 
-    internal fun agnesEndpointCurrent(context: Context, ep: Endpoint, hasReference: Boolean): Boolean {
+    internal fun agnesEndpointCurrent(context: Context, ep: Endpoint, hasReference: Boolean, requireEntry: Boolean = false): Boolean {
         if (!AgnesImages.route(ep.instance) || AgnesImages.model(ep.model) == null || ep.apiKey.isBlank()) return false
         val repo = (context.applicationContext as? MinisApp)?.providerRepositoryOrNull ?: return false
         val live = repo.config.value.instances.singleOrNull { it.id == ep.instanceId } ?: return false
         val matches = repo.entriesFor(live.id).filter { it.baseModel.id == ep.model }
         val entry = AgnesImages.registeredEntry(matches)
+        if (requireEntry && entry == null) return false
         if (!AgnesImages.supportsOperation(ep.model, entry?.model, hasReference)) return false
         if (entry != null && AutoModelStore.inspectImageReview(context, AutoModelStore.identity(entry, live)).second == false) return false
         return live.isEnabled && AgnesImages.route(live) &&
@@ -555,11 +556,13 @@ object ImageGen {
         val repo = (context.applicationContext as? MinisApp)?.providerRepositoryOrNull ?: throw ImageDispatch.AuthorizationChanged()
         val snapshot = repo.nmOAuthKeySnapshot(ep.instanceId)
         val hasReference = references.isNotEmpty()
+        val studio21 = consent != null && AgnesImages.studio21(ep.instance, ep.model)
+        if (studio21) checkNotNull(consent).requirePayload(prompt, size)
         fun requireCurrent() {
             if (repo.tamaPaymentRefused(ep.instanceId, ep.model)) throw AgnesImageApi.Failure(AgnesImageApi.Problem.PAYMENT)
-            if (snapshot.key != ep.apiKey || !repo.nmOAuthKeyStillCurrent(snapshot) || !agnesEndpointCurrent(context, ep, hasReference))
-                throw ImageDispatch.AuthorizationChanged()
-            requireImageCostScope(context, ep, exactAccountOnly = consent != null)
+            if (snapshot.key != ep.apiKey || !repo.nmOAuthKeyStillCurrent(snapshot) ||
+                !agnesEndpointCurrent(context, ep, hasReference, requireEntry = studio21)) throw ImageDispatch.AuthorizationChanged()
+            if (!studio21) requireImageCostScope(context, ep, exactAccountOnly = consent != null)
             if (consent == null) ai.tama.pricing.ModelCostGuard.requireAllowed()
             else consent.requireCurrent(ep, hasReference)
         }

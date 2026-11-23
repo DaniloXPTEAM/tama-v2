@@ -16,6 +16,7 @@ internal object AgnesImages {
     const val DEFAULT = "agnes-image-2.1-flash"
     const val FLASH_20 = "agnes-image-2.0-flash"
     const val MAX_REFERENCE_BYTES = 10_000_000
+    const val STUDIO_REFERENCE_BYTES = 10 * 1024 * 1024
 
     data class Model(val id: String, val generation: String) {
         fun metadata() = LLMModel(id, "Agnes Image $generation Flash", "Agnes",
@@ -47,6 +48,9 @@ internal object AgnesImages {
     fun route(instance: ProviderInstance): Boolean = account(instance) &&
         instance.imageEndpointMode != ImageEndpointMode.chatCompletions
 
+    /** Only this exact Test account, destination and ID opt into the Studio policy. */
+    fun studio21(instance: ProviderInstance, id: String): Boolean = id == DEFAULT && route(instance)
+
     fun model(id: String): Model? = models.firstOrNull { it.id == id }
 
     // An old custom entry may have no modalities, or end up pinned in a chat.
@@ -73,6 +77,14 @@ internal object AgnesImages {
     // prompt when no explicit size was supplied by the tool or CLI.
     fun sizeFromPrompt(prompt: String): String? = aspect.find(prompt)?.destructured
         ?.let { (w, h) -> requestSize("${w}x$h") }
+
+    private val dimensions = Regex("""(?<![\d])([1-9]\d{2,3})\s*[x×]\s*([1-9]\d{2,3})(?![\d])""", RegexOption.IGNORE_CASE)
+
+    /** Studio v4 only offers the five presets above. Keep the caption intact;
+     * report the actual preset rather than claiming a requested 2K was sent. */
+    fun studioSize(requested: String?, prompt: String): String = requested?.let(::requestSize)
+        ?: dimensions.find(prompt)?.destructured?.let { (w, h) -> requestSize("${w}x$h") }
+        ?: sizeFromPrompt(prompt) ?: "1024x1024"
 
     fun aspectRatio(width: Int, height: Int): String {
         require(width > 0 && height > 0)

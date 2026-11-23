@@ -1637,6 +1637,12 @@
     <string name="nm_agnes_key_format">Enter just the Agnes API key, without Bearer or spaces. No test request was sent.</string>
     <string name="nm_agnes_image_authentication">Agnes rejected the key on the image request (401). Check the key saved for this Agnes account.</string>
     <string name="nm_agnes_image_access_denied">Agnes denied access to image generation (403). The key check does not verify this permission.</string>
+    <string name="nm_agnes_image_model_operation">Agnes did not accept this image model, endpoint or operation. Check the exact model ID and the image settings. The request was not repeated.</string>
+    <string name="nm_agnes_image_network">The connection to Agnes failed. The result is unconfirmed and the request was not repeated.</string>
+    <string name="nm_agnes_image_server">The Agnes server reported a failure. The result is unconfirmed and the request was not repeated.</string>
+    <string name="nm_agnes_image_non_json">Agnes did not return an Images API response. The result is unconfirmed and the request was not repeated.</string>
+    <string name="nm_agnes_image_retry_after">Agnes indicates a wait of %1$d seconds.</string>
+    <string name="nm_agnes_reference_send_once">Send the original photo to Agnes once. Requested size: %1$s.</string>
     <string name="nm_agnes_review_image">Review automatic image permission</string>
     <string name="nm_agnes_review_image_help">In Automatic mode, allow automatic image generation for this exact model and tap Save. Choosing a model or changing a group does not grant permission.</string>
     <string name="nm_vision_group_not_image_generation">The Vision Group reads images. Group fallback does not configure image generation; use Settings → Models → Make pictures instead.</string>

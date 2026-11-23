@@ -4,6 +4,10 @@ import ai.tama.media.AgnesImages
 import ai.tama.pricing.ModelCostGuard
 import ai.tama.providers.ProviderEndpoints
 import ai.tama.router.AutoModelStore
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -56,19 +60,20 @@ class AgnesQuickTestInstrumentedTest {
             LocalOpenAiFixture().use { server ->
                 ImageGen.nmAgnesWireFixture = server.agnesClient()
                 server.replyImage(ReferenceEmulatorEvidence.portrait(ReferenceEmulatorEvidence.blueShirt))
+                var selectedEntry by mutableStateOf(entry)
                 compose.setContent {
-                    MinisTheme { ModelEntryDetailScreen(account.id, entry.id, repo, onBack = {}) }
+                    MinisTheme { key(selectedEntry.id) { ModelEntryDetailScreen(account.id, selectedEntry.id, repo, onBack = {}) } }
                 }
                 fun open() = compose.onNodeWithText(context.getString(R.string.quicktest_button)).performScrollTo().performClick()
                 fun close() = compose.onNodeWithText(context.getString(R.string.quicktest_done)).performClick()
                 fun begin() = compose.onNodeWithText(context.getString(R.string.nm_quick_image_run)).assertIsDisplayed().performClick()
                 fun again() = compose.onNodeWithContentDescription(context.getString(R.string.quicktest_run_again)).assertIsDisplayed().performClick()
-                fun waitDialog(): OffloadPermissionManager.PermissionRequest {
+                fun waitDialog(expectedModel: String = AgnesImages.FLASH_20): OffloadPermissionManager.PermissionRequest {
                     compose.waitUntil(15_000) { permissions.pendingRequest.value != null }
                     return checkNotNull(permissions.pendingRequest.value).also {
                         assertTrue(it.oneTimeOnly)
-                        assertTrue(it.toolTitle.contains(AgnesImages.FLASH_20))
-                        assertFalse(it.toolTitle.contains(AgnesImages.DEFAULT))
+                        assertTrue(it.toolTitle.contains(expectedModel))
+                        assertTrue(AgnesImages.models.none { model -> model.id != expectedModel && it.toolTitle.contains(model.id) })
                         compose.onNodeWithText(it.toolTitle).assertIsDisplayed()
                     }
                 }
@@ -144,6 +149,35 @@ class AgnesQuickTestInstrumentedTest {
                     assertNull(permissions.pendingRequest.value)
                     assertFalse(ModelCostGuard.permits())
                     assertFalse(AutoModelStore.allowUnverifiedAutomaticCost(context))
+                }
+                evidence.step("QUICK_STUDIO_21_CHAT_FILTER_STAYS_ON") {
+                    close()
+                    assertTrue(repo.setTamaImportFreeOnly(account.id, true))
+                    val studio = repo.entriesFor(account.id).single { it.model.id == AgnesImages.DEFAULT }
+                    ImageGen.save(context, account.id, AgnesImages.FLASH_20)
+                    compose.runOnIdle { selectedEntry = studio }
+                    server.replyImage(ReferenceEmulatorEvidence.portrait(ReferenceEmulatorEvidence.blueShirt))
+                    open()
+                    assertNull(permissions.pendingRequest.value)
+                    assertEquals(2, server.imagePosts.size)
+                    begin()
+                    waitDialog(expectedModel = AgnesImages.DEFAULT)
+                    assertEquals(2, server.imagePosts.size)
+                    allow()
+                    compose.waitUntil(15_000) {
+                        val shot = instrumentation.uiAutomation.takeScreenshot() ?: return@waitUntil false
+                        try { server.imagePosts.size == 3 && ReferenceEmulatorEvidence.visibleColor(shot, ReferenceEmulatorEvidence.blueShirt) }
+                        finally { shot.recycle() }
+                    }
+                    val post = server.imagePosts.last()
+                    assertEquals(AgnesImages.DEFAULT, post.body.getString("model"))
+                    assertEquals(setOf("model", "prompt", "size", "n"), post.body.keys().asSequence().toSet())
+                    assertEquals(1, post.body.getInt("n"))
+                    assertEquals(AgnesImages.FLASH_20, ImageGen.savedChoice(context)?.model)
+                    assertTrue(repo.tamaFreeChatOnly(checkNotNull(repo.instance(account.id))))
+                    assertFalse(ModelCostGuard.permits())
+                    assertNull(permissions.pendingRequest.value)
+                    assertEquals(List(3) { "POST /v1/images/generations" }, server.requests.toList())
                 }
             }
         } finally {

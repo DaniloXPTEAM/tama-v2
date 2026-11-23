@@ -25,6 +25,11 @@ internal object ReferenceEditIntent {
         "mostra|mostre|make|put|place|show|pose)\\s+$ARTICLES$SUBJECT\\s+" +
         "(?:em\\s+pe|sentad[ao]|deitad[ao]|ajoelhad[ao]|andando|caminhando|correndo|posando|dancando|virad[ao]|" +
         "vestindo|usando|com|numa?|em|no|na|in|at|standing|sitting|walking|wearing|on)\\b")
+    private const val FULL_BODY = "(?:de corpo inteiro|em corpo inteiro|dos pes a cabeca|full[- ]body|full[- ]length|head to toe)"
+    private val reframing = Regex(CLAUSE + REQUEST + "(?:quero(?: ver)?|gostaria de(?: ver)?|mostre|mostra|faca|i want(?: to see)?|show|make)\\s+" +
+        "$ARTICLES$SUBJECT\\s+$FULL_BODY\\b")
+    private val sameSubject = Regex("^(?:a mesma|o mesmo|essa|esta|esse|este|the same|this)\\s+$SUBJECT\\s+" +
+        "(?:andando|caminhando|em pe|sentad[ao]|$FULL_BODY|walking|standing|sitting)\\b")
     private val desired = Regex(CLAUSE + REQUEST + "(?:quero|gostaria de|preciso de|i want|i would like)\\s+" +
         "(?:uma?\\s+|an?\\s+)?(?:outr[ao]|nov[ao]|diferente|another|different|new)\\s+" +
         "$ATTRIBUTE\\b")
@@ -61,7 +66,8 @@ internal object ReferenceEditIntent {
         // Independent generation remains a different operation. Combining the
         // existing reference hint with a composition request is a single edit.
         val transforms = editObject.containsMatchIn(normalized) || restyle.containsMatchIn(normalized) ||
-            poseOrScene.containsMatchIn(normalized) || desired.containsMatchIn(normalized)
+            poseOrScene.containsMatchIn(normalized) || desired.containsMatchIn(normalized) ||
+            reframing.containsMatchIn(normalized) || (hasImage && sameSubject.containsMatchIn(normalized))
         val generationClauses = otherGeneration.findAll(normalized).count()
         if (newImage || generationClauses != 0) {
             // A single new composition can use the reference, but not an edit

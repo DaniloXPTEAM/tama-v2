@@ -76,7 +76,7 @@ class ReferenceEditJourneyInstrumentedTest {
         val photo = Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==")
         val blue = Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAD0lEQVR4nGNgYPgPQzAWADXeBfvilmCeAAAAAElFTkSuQmCC")
         val localPhoto = File.createTempFile("ref-fixture-", ".png", context.cacheDir).apply { writeBytes(photo) }
-        val caption = "enviando de novo a imagens e referência. mantenha a mesma modelo só mude a roupa dela"
+        val caption = "Quero esta personagem de corpo inteiro. Mantenha a identidade e altere o cenário, em 576×1024."
         val agnes = ProviderInstance(UUID.randomUUID().toString(), "Agnes fixture", ProviderType.openAI,
             ProviderCredential.apiKey, customBaseURL = ProviderEndpoints.AGNES_BASE)
         val approvals = OffloadPermissionManager
@@ -154,7 +154,11 @@ class ReferenceEditJourneyInstrumentedTest {
                     assertEquals("Bearer fixture-agnes-key", posted.authorization)
                     assertEquals(AgnesImages.DEFAULT, posted.body.getString("model"))
                     assertEquals(caption, posted.body.getString("prompt"))
-                    val reference = posted.body.getJSONObject("extra_body").getJSONArray("image").getString(0)
+                    assertEquals("576x1024", posted.body.getString("size"))
+                    val extra = posted.body.getJSONObject("extra_body")
+                    assertEquals(setOf("response_format"), extra.keys().asSequence().toSet())
+                    assertEquals("url", extra.getString("response_format"))
+                    val reference = posted.body.getJSONArray("image").getString(0)
                     assertArrayEquals(photo, Base64.getDecoder().decode(reference.substringAfter(',')))
                     val user = checkNotNull(vm?.messages?.value?.firstOrNull { it.isLocalReferenceEdit })
                     assertArrayEquals(photo, File(checkNotNull(user.imageUris.single().path)).readBytes())

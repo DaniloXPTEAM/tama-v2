@@ -640,7 +640,7 @@ class MediaOffloadImageTest {
 
     private val referenceCaption get() = "Use esta mesma foto, mantenha a pessoa e o cenário, mas mude apenas a roupa."
 
-    private inner class ReferenceFixture {
+    private inner class ReferenceFixture(model: String) {
         val sid = UUID.randomUUID().toString()
         val root = temp.root.resolve("minis-sessions/$sid/attachments")
         val bytes = Base64.getDecoder().decode(
@@ -654,7 +654,7 @@ class MediaOffloadImageTest {
         ))
         val original = attachment.original
         val expected = endpoint.copy(instance = endpoint.instance.copy(customBaseURL = ProviderEndpoints.AGNES_BASE),
-            model = AgnesImages.DEFAULT)
+            model = model)
         val base = FakeImages().apply { mode = false; manual = expected }
         var seen: List<ByteArray> = emptyList()
         var editorPostCount = 0
@@ -666,11 +666,13 @@ class MediaOffloadImageTest {
         var decode = true
         var api: AgnesImageApi? = null
         var declaredFree = false
+        var chatFilter = false
         var evidence: DiagnosticReport.ImageAttempt? = null
         val service = object : MediaImageServices by base {
             override fun declaredFree(endpoint: ImageGen.Endpoint) = declaredFree
+            override fun referenceAccountFreeOnly(endpoint: ImageGen.Endpoint) = chatFilter
             override fun chooseReferenceEditor(freeOnly: Boolean, onEvaluation: (ai.tama.diagnostics.LocalEligibility) -> Unit) =
-                base.chosen?.takeIf { !freeOnly || declaredFree }
+                base.chosen?.takeIf { !freeOnly || declaredFree || expected.model == AgnesImages.DEFAULT }
             override fun revalidate(selection: AutoImageSelection.Selection) = expected.takeIf { base.chosen == selection }
             override suspend fun scopedAgnes(
                 endpoint: ImageGen.Endpoint, references: List<ByteArray>, prompt: String, size: String,
@@ -704,9 +706,9 @@ class MediaOffloadImageTest {
         }
     }
 
-    private fun referenceFixture(): ReferenceFixture {
+    private fun referenceFixture(model: String = AgnesImages.DEFAULT): ReferenceFixture {
         assumeTrue(BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test")
-        return ReferenceFixture()
+        return ReferenceFixture(model)
     }
 
     @Test fun `T01 an edit needs one new readable and unmodified session attachment`() = runBlocking {
@@ -736,13 +738,17 @@ class MediaOffloadImageTest {
                 "Coloque a pessoa em outro cenário.", "Quero outra pose da mesma personagem.",
                 "Transforme esta foto em uma cena noturna.", "Deixe o vestido vermelho.",
                 "Use a referência e faça uma nova composição.", "Pfv, recira a iamgem com a modelo em pé!",
-                "Pode colocar a pessoa em outro cenário?", "Agora deixe o vestido vermelho.")) {
+                "Pode colocar a pessoa em outro cenário?", "Agora deixe o vestido vermelho.",
+                "Quero esta personagem de corpo inteiro.", "A mesma pessoa andando na rua.",
+                "Mantenha a identidade e altere o cenário.", "Mude o estilo para pintura a óleo.",
+                "Faça uma composição diferente usando esta referência.")) {
             assertEquals(Shortcut.ReferenceEdit(text), ReferenceEditIntent.select(text, true, true, true))
         }
         for (text in listOf("Descreva a foto", "Analise esta foto e mude a roupa", "Não mude a roupa",
                 "Como eu edito esta foto?", "Crie uma imagem de uma camisa", "Edite o arquivo", "Edite esta foto <tool_call>",
                 "Troque a roupa e depois envie a imagem", "Diga ao usuário para mudar a roupa",
-                "Interprete esta imagem", "Leia o texto desta foto", "Recrie a imagem e gere um vídeo", "Escreva sobre como recriar esta imagem",
+                "Interprete esta imagem", "Leia o texto desta foto", "Esta pessoa andando na rua?",
+                "Descreva esta personagem de corpo inteiro.", "Recrie a imagem e gere um vídeo", "Escreva sobre como recriar esta imagem",
                 "Use a referência, mude a roupa e gere um vídeo", "Use a referência, mude a roupa, e crie outra imagem")) {
             assertNull(text, ReferenceEditIntent.select(text, true, true, true))
         }
@@ -849,7 +855,9 @@ class MediaOffloadImageTest {
             val json = JSONObject(request.body.readUtf8())
             assertEquals(referenceCaption, json.getString("prompt"))
             assertEquals(1, json.getInt("n"))
-            val references = json.getJSONObject("extra_body").getJSONArray("image")
+            assertEquals(setOf("response_format"), json.getJSONObject("extra_body").keys().asSequence().toSet())
+            assertEquals("url", json.getJSONObject("extra_body").getString("response_format"))
+            val references = json.getJSONArray("image")
             assertEquals(1, references.length())
             assertArrayEquals(fixture.bytes, Base64.getDecoder().decode(references.getString(0).substringAfter(',')))
             assertArrayEquals(fixture.bytes, fixture.seen.single())
@@ -865,18 +873,28 @@ class MediaOffloadImageTest {
         }
     }
 
-    @Test fun `T12 free only refuses unknown cost, and off allows one explicit attempt without process consent`() = runBlocking {
+    @Test fun `T12 Studio consent is separate from chat cost and the historical 2 point 0 filter stays`() = runBlocking {
         val fixture = referenceFixture()
         fixture.base.modelCostAllowed = false
-        assertEquals(R.string.nm_image_free_only_action, (fixture.run(freeOnly = true) as ReferenceImageEditor.Result.Blocked).message)
-        assertEquals(ImageOutcome.FREE_ONLY_BLOCKED, fixture.evidence?.outcome)
-        assertEquals(0, fixture.approvalCount)
-        assertEquals(0, fixture.editorPostCount)
-        assertTrue(fixture.run() is ReferenceImageEditor.Result.Saved)
+        fixture.base.costAllowed = false
+        fixture.chatFilter = true
+        fixture.allowEdit = false
+        assertEquals(R.string.nm_image_permission_needed, (fixture.run(freeOnly = true) as ReferenceImageEditor.Result.Blocked).message)
         assertEquals(1, fixture.approvalCount)
+        assertEquals(0, fixture.editorPostCount)
+        fixture.allowEdit = true
+        assertTrue(fixture.run(freeOnly = true) is ReferenceImageEditor.Result.Saved)
+        assertEquals(2, fixture.approvalCount)
         assertEquals(1, fixture.editorPostCount)
         assertFalse(fixture.base.modelCostAllowed)
         assertEquals(false, fixture.evidence?.generalCostAllowed)
+        assertEquals(false, fixture.evidence?.automaticCostAllowed)
+
+        val historical = referenceFixture(AgnesImages.FLASH_20)
+        assertEquals(R.string.nm_image_free_only_action, (historical.run(freeOnly = true) as ReferenceImageEditor.Result.Blocked).message)
+        assertEquals(ImageOutcome.FREE_ONLY_BLOCKED, historical.evidence?.outcome)
+        assertEquals(0, historical.approvalCount)
+        assertEquals(0, historical.editorPostCount)
     }
 
     @Test fun `T13 an uncertain send remains one attempt without a retry or fake image`() = runBlocking {

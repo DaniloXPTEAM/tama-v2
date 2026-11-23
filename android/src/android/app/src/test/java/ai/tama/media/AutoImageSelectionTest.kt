@@ -125,7 +125,8 @@ class AutoImageSelectionTest {
             assertEquals(agnes.id, endpoint.instanceId)
             assertEquals(AgnesImages.DEFAULT, endpoint.model)
             assertTrue(ImageGen.agnesEndpointCurrent(f.context, endpoint, hasReference = false))
-            assertNull(AutoImageSelection.choose(f.context, freeOnly = true, allowAgnesConsent = true))
+            assertEquals(AgnesImages.DEFAULT, AutoImageSelection.choose(f.context, freeOnly = true, allowAgnesConsent = true)?.modelId)
+            assertNull(AutoImageSelection.choose(f.context, freeOnly = true)) // The CLI does not get Studio consent.
 
             // A saved intentional choice is not overwritten by installing the provider.
             ImageGen.save(f.context, paid.providerId, paid.modelId)
@@ -201,9 +202,6 @@ class AutoImageSelectionTest {
             AutoModelStore.setAllowUnverifiedAutomaticCost(f.reopened(), false)
             ModelCostGuard.setAllowedForCurrentProcess(false)
             freeOnlyForChat = true
-            assertFalse(tool(prompt).success)
-            assertTrue(sent.isEmpty() && permits.isEmpty())
-            freeOnlyForChat = false
             val manual = tool(prompt)
             assertTrue(manual.success)
             assertEquals(AgnesImages.DEFAULT, JSONObject(manual.output).getString("model"))
@@ -320,11 +318,6 @@ class AutoImageSelectionTest {
 
                 assertTrue(AutoModelStore.saveReview(f.context, AutoModelStore.review(f.context, identity),
                     chat = false, image = true, edits = emptyMap()))
-                assertTrue(send(freeOnly = true) is ReferenceImageEditor.Result.Blocked)
-                assertEquals(DiagnosticReport.ImageOutcome.FREE_ONLY_BLOCKED, evidence?.outcome)
-                assertEquals(DiagnosticReport.EligibilityGate.FREE_ONLY_BLOCKED, row().gate)
-                assertNull(manager.pendingRequest.value)
-                assertEquals(0, server.requestCount)
                 Mockito.`when`(f.repo.tamaPaymentRefused(agnes.id, AgnesImages.DEFAULT)).thenReturn(true)
                 assertTrue(send() is ReferenceImageEditor.Result.Blocked)
                 assertNull(selection().selectedSlot)
@@ -335,7 +328,7 @@ class AutoImageSelectionTest {
                 assertEquals(0, server.requestCount)
                 Mockito.`when`(f.repo.tamaPaymentRefused(agnes.id, AgnesImages.DEFAULT)).thenReturn(false)
 
-                val deniedEdit = async { send() }
+                val deniedEdit = async { send(freeOnly = true) }
                 val denialDialog = withTimeout(5_000) { manager.pendingRequest.filterNotNull().first() }
                 assertTrue(denialDialog.oneTimeOnly)
                 manager.respondToRequest(denialDialog.requestId, OffloadPermissionManager.Response.DENY_SESSION)
@@ -346,7 +339,7 @@ class AutoImageSelectionTest {
                 assertEquals(0, server.requestCount)
                 manager.clearSessionGrants(sid) // The next independent case starts without the test's session denial.
 
-                val work = async { send() }
+                val work = async { send(freeOnly = true) }
                 val dialog = withTimeout(5_000) { manager.pendingRequest.filterNotNull().first() }
                 assertNotEquals(denialDialog.requestId, dialog.requestId)
                 assertEquals(sid, dialog.sessionId)
@@ -362,10 +355,12 @@ class AutoImageSelectionTest {
                 assertEquals("/v1/images/generations", wire.path)
                 assertEquals("Bearer fixture-agnes-key", wire.getHeader("Authorization"))
                 val body = JSONObject(wire.body.readUtf8())
-                assertEquals(setOf("model", "prompt", "size", "n", "extra_body"), body.keys().asSequence().toSet())
+                assertEquals(setOf("model", "prompt", "size", "n", "image", "extra_body"), body.keys().asSequence().toSet())
+                assertEquals(setOf("response_format"), body.getJSONObject("extra_body").keys().asSequence().toSet())
+                assertEquals("url", body.getJSONObject("extra_body").getString("response_format"))
                 assertEquals(caption, body.getString("prompt"))
                 assertEquals(AgnesImages.DEFAULT, body.getString("model"))
-                assertArrayEquals(photo, Base64.getDecoder().decode(body.getJSONObject("extra_body").getJSONArray("image").getString(0).substringAfter(',')))
+                assertArrayEquals(photo, Base64.getDecoder().decode(body.getJSONArray("image").getString(0).substringAfter(',')))
                 assertTrue(result.markdown.startsWith("![](minis://attachments/"))
                 val url = result.markdown.substringAfter("](").substringBefore(')')
                 val displayFile = requireNotNull(resolveMdMediaFile(f.context, url, sid))
@@ -426,8 +421,8 @@ class AutoImageSelectionTest {
         assertTrue(AutoModelStore.saveReview(reopened, AutoModelStore.review(reopened, identity),
             chat = false, image = true, edits = mapOf(Need.IMAGE_GENERATION to true)))
         assertNull(requireNotNull(AutoImageSelection.agnesSetup(f.reopened())).problem)
-        assertNull(AutoImageSelection.choose(f.reopened(), freeOnly = true, allowAgnesConsent = true))
-        val chosen = requireNotNull(AutoImageSelection.choose(f.reopened(), allowAgnesConsent = true))
+        Mockito.`when`(f.repo.tamaFreeChatOnly(agnes)).thenReturn(true)
+        val chosen = requireNotNull(AutoImageSelection.choose(f.reopened(), freeOnly = true, allowAgnesConsent = true))
         assertEquals(identity, chosen.identity)
         assertEquals(image.model.id, AutoImageSelection.endpointIfStillAllowed(f.reopened(), chosen)?.model)
         assertTrue(AutoModelStore.approved(reopened, chatIdentity))
@@ -465,6 +460,32 @@ class AutoImageSelectionTest {
         assertEquals(CustomImageRoute.Problem.AGNES_IMAGE_AMBIGUOUS, ImageGen.selectionProblem(f.context))
         assertNull(AutoImageSelection.choose(f.context))
         assertNull(AutoImageSelection.prepareAgnesReview(f.context, missing))
+    }
+
+    @Test fun `Auto reference uses only the approved Studio editor without changing the unrelated generation pin`() {
+        assumeTrue(BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test")
+        val f = fixture()
+        val (agnes, entries) = f.addAgnes()
+        val studio = AutoModelStore.identity(entries[0], agnes)
+        val historical = AutoModelStore.identity(entries[1], agnes)
+        AutoModelStore.setImageApproved(f.context, historical, true)
+        AutoModelStore.setAllowUnverifiedAutomaticCost(f.context, false)
+        val pin = f.identity
+        ImageGen.save(f.context, pin.providerId, pin.modelId)
+        assertNull(AutoImageSelection.choose(f.context, referenceEditor = true))
+        assertNull(AutoImageSelection.choose(f.context, allowAgnesConsent = true))
+        AutoModelStore.setImageApproved(f.context, studio, true)
+        val edit = requireNotNull(AutoImageSelection.choose(f.context, freeOnly = true, referenceEditor = true))
+        assertEquals(studio, edit.identity)
+        assertEquals(AgnesImages.DEFAULT, AutoImageSelection.endpointIfStillAllowed(f.context, edit)?.model)
+        assertEquals(pin.modelId, ImageGen.savedChoice(f.context)?.model)
+        AutoModelStore.setImageApproved(f.context, studio, false)
+        assertNull(AutoImageSelection.endpointIfStillAllowed(f.context, edit))
+        assertNull(AutoImageSelection.choose(f.context, referenceEditor = true))
+        // Both for editing and generating, an unset slot must not fall through to 2.0.
+        ImageGen.clear(f.context)
+        assertNull(AutoImageSelection.choose(f.context, referenceEditor = true))
+        assertNull(AutoImageSelection.choose(f.context, allowAgnesConsent = true))
     }
 
     @Test fun `a paid refusal does not replace the pinned Agnes model with another unknown price`() {

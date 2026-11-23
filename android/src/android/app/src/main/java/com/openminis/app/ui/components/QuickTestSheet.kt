@@ -501,7 +501,9 @@ internal suspend fun performTest(
         if (AgnesImages.imageOnlyInTest(entry.model.id) || saved?.let(AgnesImages::account) == true) {
             return@withContext when (val result = AgnesQuickImageTest.run(context, providerRepository, entry, imageTestSessionId)) {
                 is AgnesQuickImageTest.Result.Picture -> QuickTestState.ImageReply(result.bytes)
-                is AgnesQuickImageTest.Result.Blocked -> QuickTestState.Failure(context.getString(result.message))
+                is AgnesQuickImageTest.Result.Blocked -> QuickTestState.Failure(
+                    ai.tama.media.CustomImageRoute.withRetryHint(context, context.getString(result.message), result.retryAfterSeconds),
+                )
             }
         }
         val imageGen = io.github.nanomuse.avatar.ImageGen

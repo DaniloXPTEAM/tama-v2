@@ -1,11 +1,8 @@
 package io.github.nanomuse.isolated
 
 import ai.tama.media.AgnesImages
-import ai.tama.media.AndroidMediaImageServices
 import ai.tama.media.ImageShortcutRunner
 import ai.tama.media.ImageToolStream
-import ai.tama.media.MediaImageServices
-import ai.tama.media.MediaPicture
 import ai.tama.pricing.DocumentedChatDispatch
 import ai.tama.pricing.DocumentedFreeChat
 import ai.tama.pricing.ModelCostGuard
@@ -14,6 +11,7 @@ import ai.tama.router.AutoModelStore
 import ai.tama.router.ImageShortcutContext
 import ai.tama.router.ImageShortcutEligibility
 import ai.tama.tools.ImageGenerationTool
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
@@ -50,13 +48,10 @@ import com.openminis.app.ui.chat.StreamingMarkdownText
 import com.openminis.app.ui.chat.resolveMdMediaFile
 import com.openminis.app.ui.theme.MinisTheme
 import io.github.nanomuse.avatar.ImageGen
-import io.github.nanomuse.media.MediaOffloadHandler
 import java.io.File
-import java.io.OutputStream
 import java.net.Proxy
 import java.util.UUID
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.flowOn
@@ -185,39 +180,20 @@ class ReferenceRegressionInstrumentedTest {
         val sid = UUID.randomUUID().toString()
         val instance = ProviderInstance(UUID.randomUUID().toString(), "Agnes fixture", ProviderType.openAI,
             ProviderCredential.apiKey, customBaseURL = ProviderEndpoints.AGNES_BASE)
-        val submissions = AtomicInteger(0)
+        val server = LocalOpenAiFixture()
         val image = ReferenceEmulatorEvidence.portrait(ReferenceEmulatorEvidence.blueShirt)
         var markdown by mutableStateOf("")
         try {
+            ImageGen.nmAgnesWireFixture = server.agnesClient()
+            server.replyImage(image)
             assertTrue(providers.addApiKeyInstanceChecked(instance, "fixture-image-key"))
+            assertTrue(providers.setTamaImportFreeOnly(instance.id, true))
             val entry = providers.entriesFor(instance.id).single { it.model.id == AgnesImages.DEFAULT }
             AutoModelStore.setImageApproved(context, AutoModelStore.identity(entry, instance), true)
             AutoModelStore.setEnabled(context, true)
             permission.setLevel("image_generation", OffloadPermissionManager.PermissionLevel.ASK_ONCE)
-            val shortcut = checkNotNull(ImageShortcutEligibility.select("Gere uma imagem de uma pessoa perto da janela.",
+            val shortcut = checkNotNull(ImageShortcutEligibility.select("Gere uma imagem de uma pessoa perto da janela em 9:16.",
                 ImageShortcutContext(person = true, parallelTest = true)))
-            val services = object : MediaImageServices by AndroidMediaImageServices(context) {
-                override suspend fun scopedAgnes(endpoint: ImageGen.Endpoint, references: List<ByteArray>, prompt: String,
-                    size: String, consent: ai.tama.media.AgnesImageConsent, beforeRequest: (() -> Unit)?): MediaPicture {
-                    assertTrue(references.isEmpty())
-                    consent.beforePost(endpoint, hasReference = false)
-                    return generate(endpoint, prompt, size, false, beforeRequest)
-                }
-                override suspend fun generate(endpoint: ImageGen.Endpoint, prompt: String, size: String,
-                    allowFormatRetry: Boolean, beforeRequest: (() -> Unit)?): MediaPicture {
-                    assertEquals(instance.id, endpoint.instanceId)
-                    assertEquals(AgnesImages.DEFAULT, endpoint.model)
-                    assertEquals(shortcut.prompt, prompt)
-                    assertFalse(allowFormatRetry)
-                    checkNotNull(beforeRequest).invoke()
-                    submissions.incrementAndGet()
-                    return object : MediaPicture {
-                        override fun writeTo(output: OutputStream): Boolean { output.write(image); return true }
-                    }
-                }
-                override suspend fun editAgnes(endpoint: ImageGen.Endpoint, references: List<ByteArray>, prompt: String,
-                    size: String, beforeRequest: (() -> Unit)?): MediaPicture = error("Generation must not edit")
-            }
             compose.setContent {
                 MinisTheme {
                     Box(Modifier.fillMaxSize()) {
@@ -232,23 +208,31 @@ class ReferenceRegressionInstrumentedTest {
             val reply = runBlocking {
                 val work = async(Dispatchers.IO) {
                     ImageShortcutRunner.run(shortcut.prompt, "Fixture refused", "Settings") { text ->
-                        ImageGenerationTool.execute(JSONObject().put("prompt", text).toString(), "Fixture", attachments) { prompt, size ->
-                            MediaOffloadHandler(context, services).generateImage(prompt, size, sid)
-                        }
+                        ImageGenerationTool.execute(JSONObject().put("prompt", text).toString(), sid, context, freeOnly = true)
                     }
                 }
                 try {
                     compose.waitUntil(15_000) { permission.pendingRequest.value?.sessionId == sid }
-                    assertEquals(0, submissions.get())
+                    assertTrue(server.requests.isEmpty())
                     compose.onNodeWithText(context.getString(R.string.offload_perm_allow_once)).performClick()
                     withTimeout(15_000) { work.await() }
                 } finally { work.cancel() }
             }
             assertTrue(reply.success)
-            assertEquals(1, submissions.get())
+            assertEquals(listOf("POST /v1/images/generations"), server.requests.toList())
+            val post = server.imagePosts.single()
+            assertEquals("Bearer fixture-image-key", post.authorization)
+            assertEquals(setOf("model", "prompt", "size", "n"), post.body.keys().asSequence().toSet())
+            assertEquals(AgnesImages.DEFAULT, post.body.getString("model"))
+            assertEquals(shortcut.prompt, post.body.getString("prompt"))
+            assertEquals("576x1024", post.body.getString("size"))
+            assertEquals(1, post.body.getInt("n"))
             assertEquals(1, attachments.listFiles()?.size)
             val url = reply.text.substringAfter("](").substringBefore(')')
-            assertArrayEquals(image, checkNotNull(resolveMdMediaFile(context, url, sid)).readBytes())
+            val saved = checkNotNull(resolveMdMediaFile(context, url, sid))
+            val actual = checkNotNull(BitmapFactory.decodeFile(saved.path))
+            val expected = checkNotNull(BitmapFactory.decodeByteArray(image, 0, image.size))
+            try { assertTrue(actual.sameAs(expected)) } finally { actual.recycle(); expected.recycle() }
             compose.runOnIdle { markdown = reply.text }
             val window = InstrumentationRegistry.getInstrumentation().uiAutomation
             val evidence = ReferenceEmulatorEvidence(context)
@@ -265,7 +249,11 @@ class ReferenceRegressionInstrumentedTest {
                 }
             }
             assertFalse(ModelCostGuard.permits())
+            assertFalse(AutoModelStore.allowUnverifiedAutomaticCost(context))
+            assertTrue(providers.tamaFreeChatOnly(checkNotNull(providers.instance(instance.id))))
         } finally {
+            ImageGen.nmAgnesWireFixture = null
+            server.close()
             permission.clearSessionGrants(sid)
             permission.setLevel("image_generation", previousLevel)
             AutoModelStore.setEnabled(context, mode)

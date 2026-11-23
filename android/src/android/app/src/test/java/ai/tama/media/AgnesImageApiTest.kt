@@ -118,31 +118,66 @@ class AgnesImageApiTest {
         Unit
     }
 
-    @Test fun `each scoped editor sends its exact ID and one documented image field without a schema retry`() = runBlocking {
+    @Test fun `Studio alternate and historical documented bodies use exact IDs and one POST`() = runBlocking {
         val reference = png()
+        val caption = "Mantenha a pessoa e o cenário.\nMude apenas a roupa, em 9:16."
         for (model in listOf(AgnesImages.FLASH_20, AgnesImages.DEFAULT)) {
+            val studio = model == AgnesImages.DEFAULT
             assertTrue(AgnesImages.supportsOperation(model, AgnesImages.model(model)?.metadata(), true))
             MockWebServer().use { server ->
                 server.enqueue(MockResponse().setResponseCode(422).setBody("""{"error":{"message":"unknown field: image"}}"""))
-                server.enqueue(image()) // a forbidden retry could appear to succeed
+                server.enqueue(image()) // A forbidden format replay could appear to succeed.
                 var posts = 0
-                try {
-                    client(server).request(key, model, prompt, "1024x1024", listOf(reference), beforePost = { posts++ }) {}
-                    fail("The first schema rejection must be returned")
-                } catch (e: AgnesImageApi.Failure) { assertEquals(AgnesImageApi.Problem.FAILED, e.problem) }
+                val error = runCatching {
+                    client(server).request(key, model, caption, "576x1024", listOf(reference), beforePost = { posts++ }) {}
+                }.exceptionOrNull() as AgnesImageApi.Failure
+                assertEquals(if (studio) AgnesImageApi.Problem.MODEL_OPERATION else AgnesImageApi.Problem.FAILED, error.problem)
+                assertEquals(422, error.httpStatus)
                 val request = next(server)
                 val body = JSONObject(request.body.readUtf8())
                 assertEquals("POST", request.method)
                 assertEquals("/v1/images/generations", request.path)
+                assertEquals("Bearer $key", request.getHeader("Authorization"))
+                if (studio) assertEquals("application/json", request.getHeader("Content-Type"))
+                val expectedFields = setOf("model", "prompt", "size", "n", "extra_body") + if (studio) setOf("image") else emptySet()
+                assertEquals(expectedFields, body.keys().asSequence().toSet())
                 assertEquals(model, body.getString("model"))
+                assertEquals(caption, body.getString("prompt"))
+                assertEquals("576x1024", body.getString("size"))
                 assertEquals(1, body.getInt("n"))
-                assertArrayEquals(reference, Base64.getDecoder().decode(
-                    body.getJSONObject("extra_body").getJSONArray("image").getString(0).substringAfter(','),
-                ))
+                val extra = body.getJSONObject("extra_body")
+                assertEquals("url", extra.getString("response_format"))
+                assertEquals(studio, !extra.has("image"))
+                val refs = (if (studio) body else extra).getJSONArray("image")
+                assertEquals(1, refs.length())
+                assertEquals("data:image/png;base64,${b64(reference)}", refs.getString(0))
                 assertEquals(1, posts)
                 assertEquals(1, server.requestCount)
             }
         }
+        Unit
+    }
+
+    @Test fun `Studio generation selects base64 from the first image item without fetching its URL`() = runBlocking {
+        MockWebServer().use { server ->
+            val expected = png(48, 64)
+            server.enqueue(MockResponse().setBody("""{"data":[{}],"images":[{"url":"https://cdn.example.test/picture.png","b64_json":"data:image/png;base64,${b64(expected)}"}]}"""))
+            val api = client(server)
+            val size = AgnesImages.studioSize(null, "$prompt, 768 × 1024")
+            assertEquals("768x1024", size)
+            assertEquals("1024x1024", AgnesImages.studioSize("2048x2048", prompt))
+            val bytes = api.request(key, AgnesImages.DEFAULT, prompt, size, beforePost = {}) {}
+            assertArrayEquals(expected, bytes)
+            assertEquals("3:4", ratio(bytes))
+            val body = JSONObject(next(server).body.readUtf8())
+            assertEquals(setOf("model", "prompt", "size", "n"), body.keys().asSequence().toSet())
+            assertEquals(AgnesImages.DEFAULT, body.getString("model"))
+            assertEquals(prompt, body.getString("prompt"))
+            assertEquals(size, body.getString("size"))
+            assertEquals(1, body.getInt("n"))
+            assertEquals(1, server.requestCount)
+        }
+        Unit
     }
 
     @Test fun `URL result has one unauthenticated GET and reports the delivered ratio`() = runBlocking {
@@ -151,7 +186,7 @@ class AgnesImageApiTest {
             server.enqueue(MockResponse().setBody("""{"data":[{"url":"https://cdn.example.test/picture.png"},{"b64_json":"ignored"}]}"""))
             server.enqueue(MockResponse().setBody(Buffer().write(picture)))
             var checks = 0
-            val bytes = client(server).request(key, AgnesImages.DEFAULT, prompt, "1024x1024") { checks++ }
+            val bytes = client(server).request(key, AgnesImages.DEFAULT, prompt, "1024x1024", beforePost = {}) { checks++ }
             assertArrayEquals(picture, bytes)
             assertEquals("4:3", ratio(bytes))
             assertEquals("POST", next(server).method)
@@ -237,6 +272,56 @@ class AgnesImageApiTest {
             assertEquals(cases.size, server.requestCount)
         }
         Unit
+    }
+
+    @Test fun `Studio failures separate status from billing and an advertised wait never replays`() = runBlocking {
+        data class Case(val status: Int, val json: String, val problem: AgnesImageApi.Problem, val header: String = "0", val wait: Int? = null)
+        val secret = "fixture-private-prompt"
+        val cases = listOf(
+            Case(429, """{"error":{"message":"Insufficient credits: $secret"}}""", AgnesImageApi.Problem.LIMIT, "83", 83),
+            Case(429, "{}", AgnesImageApi.Problem.LIMIT, "not a date: $secret"),
+            Case(402, "{}", AgnesImageApi.Problem.PAYMENT, "60"),
+            Case(503, """{"error":{"message":"busy"}}""", AgnesImageApi.Problem.SERVER, "0", 0),
+            Case(503, """{"error":{"message":"Queue is full"}}""", AgnesImageApi.Problem.QUEUE, "4", 4),
+            Case(500, "<html>$secret</html>", AgnesImageApi.Problem.SERVER, "6", 6),
+            Case(401, "<html>$secret</html>", AgnesImageApi.Problem.AUTHENTICATION),
+            Case(403, "{}", AgnesImageApi.Problem.ACCESS_DENIED),
+            Case(404, """{"error":{"code":"model_not_found"}}""", AgnesImageApi.Problem.MODEL_OPERATION),
+            Case(200, "<html>$secret</html>", AgnesImageApi.Problem.NON_JSON),
+            Case(200, """{"data":[],"images":[]}""", AgnesImageApi.Problem.NO_IMAGE),
+        )
+        MockWebServer().use { server ->
+            val api = client(server, 4_000)
+            for ((index, case) in cases.withIndex()) {
+                server.enqueue(MockResponse().setResponseCode(case.status).setHeader("Retry-After", case.header).setBody(case.json))
+                val error = runCatching {
+                    api.request(key, AgnesImages.DEFAULT, "Edit", "576x1024", listOf(png()), beforePost = {}) {}
+                }.exceptionOrNull() as AgnesImageApi.Failure
+                assertEquals(case.problem, error.problem)
+                assertEquals(case.status, error.httpStatus)
+                assertEquals(case.wait, error.retryAfterSeconds)
+                assertFalse(error.toString().contains(secret))
+                assertFalse(error.toString().contains(key))
+                assertEquals("POST", next(server).method)
+                assertEquals(index + 1, server.requestCount)
+            }
+        }
+        Unit
+    }
+
+    @Test fun `Studio network failure is not a server or payment refusal and does not replay`() = runBlocking {
+        var attempts = 0
+        val http = OkHttpClient.Builder().addInterceptor {
+            attempts++
+            throw java.net.SocketException("fixture sensitive network details")
+        }.build()
+        val error = runCatching {
+            AgnesImageApi(http).request(key, AgnesImages.DEFAULT, prompt, "1024x1024", beforePost = {}) {}
+        }.exceptionOrNull() as AgnesImageApi.Failure
+        assertEquals(AgnesImageApi.Problem.NETWORK, error.problem)
+        assertNull(error.httpStatus)
+        assertEquals(1, attempts)
+        assertEquals("NETWORK", error.message)
     }
 
     @Test fun `oversize and unsupported references fail before transport`() = runBlocking {

@@ -117,6 +117,8 @@ class ReferenceEditScreenInstrumentedTest {
                 try {
                     assertTrue(providers.addApiKeyInstanceChecked(text, "fixture-text-key"))
                     assertTrue(providers.addApiKeyInstanceChecked(editor, "fixture-editor-key"))
+                    assertTrue(providers.setTamaImportFreeOnly(editor.id, true))
+                    assertTrue(providers.tamaFreeChatOnly(checkNotNull(providers.instance(editor.id))))
                     fun registerTextModel(model: LLMModel): ModelEntry {
                         val draft = ModelEntry(text.id, model)
                         providers.addEntry(draft)
@@ -237,6 +239,7 @@ class ReferenceEditScreenInstrumentedTest {
                         assertTrue(request.toolTitle.contains(context.getString(R.string.nm_reference_edit_title)))
                         assertTrue(request.toolTitle.contains(AgnesImages.DEFAULT))
                         assertTrue(request.toolTitle.contains(editor.label))
+                        assertTrue(request.toolTitle.contains(context.getString(R.string.nm_agnes_reference_send_once, "1024x1024")))
                         assertEquals(0, server.imagePosts.size)
                         assertEquals(0, server.posts.size)
                         compose.onNodeWithText(request.toolTitle).assertIsDisplayed()
@@ -263,7 +266,10 @@ class ReferenceEditScreenInstrumentedTest {
                         assertEquals(caption, request.body.getString("prompt"))
                         assertEquals(AgnesImages.DEFAULT, request.body.getString("model"))
                         assertEquals(1, request.body.getInt("n"))
-                        val images = request.body.getJSONObject("extra_body").getJSONArray("image")
+                        val extra = request.body.getJSONObject("extra_body")
+                        assertEquals(setOf("response_format"), extra.keys().asSequence().toSet())
+                        assertEquals("url", extra.getString("response_format"))
+                        val images = request.body.getJSONArray("image")
                         assertEquals(1, images.length())
                         assertArrayEquals(original, Base64.getDecoder().decode(images.getString(0).substringAfter(',')))
                         assertEquals(1, server.requests.count { it == "POST /v1/images/generations" })
