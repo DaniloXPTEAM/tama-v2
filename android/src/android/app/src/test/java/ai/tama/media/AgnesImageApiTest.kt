@@ -280,6 +280,7 @@ class AgnesImageApiTest {
         val cases = listOf(
             Case(429, """{"error":{"message":"Insufficient credits: $secret"}}""", AgnesImageApi.Problem.LIMIT, "83", 83),
             Case(429, "{}", AgnesImageApi.Problem.LIMIT, "not a date: $secret"),
+            Case(403, """{"error":{"code":"quota_exceeded"}}""", AgnesImageApi.Problem.LIMIT, "23", 23),
             Case(402, "{}", AgnesImageApi.Problem.PAYMENT, "60"),
             Case(503, """{"error":{"message":"busy"}}""", AgnesImageApi.Problem.SERVER, "0", 0),
             Case(503, """{"error":{"message":"Queue is full"}}""", AgnesImageApi.Problem.QUEUE, "4", 4),
@@ -351,6 +352,30 @@ class AgnesImageApiTest {
             call.cancelAndJoin()
             assertTrue(call.isCancelled)
             assertEquals(2, server.requestCount)
+        }
+        Unit
+    }
+
+    @Test fun `Studio rechecks revocation after enqueue but before posting the reference`() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(image())
+            var allowed = true
+            var posts = 0
+            val refusal = IllegalStateException("fixture revocation")
+            val http = OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                assertEquals("${ProviderEndpoints.AGNES_BASE}/images/generations", request.url.toString())
+                allowed = false // Model an approval revoked while this call was waiting for transport.
+                chain.proceed(request.newBuilder().url(server.url(request.url.encodedPath)).build())
+            }.build()
+            val error = runCatching {
+                AgnesImageApi(http).request(key, AgnesImages.DEFAULT, "Edit", "576x1024", listOf(png()), beforePost = { posts++ }) {
+                    if (!allowed) throw refusal
+                }
+            }.exceptionOrNull()
+            assertTrue(error === refusal || (error is IllegalStateException && error.cause === refusal))
+            assertEquals(0, posts)
+            assertEquals(0, server.requestCount)
         }
         Unit
     }

@@ -26,7 +26,19 @@ import org.json.JSONObject
 
 /** One synchronous-result Images request, not chat completions, multipart edits or a polling job. */
 internal class AgnesImageApi(http: OkHttpClient, private val timeoutMs: Long = 120_000) {
-    private val client = http.singleUseImageClient().newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+    private class BeforeStudioPost(val check: () -> Unit)
+    private class PreflightRefused(val reason: Exception) : IOException("Agnes preflight refused")
+
+    private val client = http.singleUseImageClient().newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+        .addNetworkInterceptor { chain ->
+            // Check after OkHttp's queue and connection setup, before any POST
+            // headers or body reach the service. Interceptors must report an
+            // IOException on OkHttp's async worker, even for a local refusal.
+            val request = chain.request()
+            try { request.tag(BeforeStudioPost::class.java)?.check?.invoke() }
+            catch (e: Exception) { throw PreflightRefused(e) }
+            chain.proceed(request)
+        }.build()
 
     enum class Problem {
         QUEUE, LIMIT, PAYMENT, AUTHENTICATION, ACCESS_DENIED, MODEL_OPERATION, NETWORK, SERVER, NON_JSON,
@@ -70,13 +82,22 @@ internal class AgnesImageApi(http: OkHttpClient, private val timeoutMs: Long = 1
             val contentType = "application/json".toMediaType()
             val body = if (studio21) json.toString().toByteArray(Charsets.UTF_8).toRequestBody(contentType)
                 else json.toString().toRequestBody(contentType)
-            val request = Request.Builder().url("${ProviderEndpoints.AGNES_BASE}/images/generations")
-                .header("Authorization", "Bearer $key")
-                .post(body.singleUseImageBody()).build()
-            return exchange(request, studio21, {
+            val preflight = {
                 beforeRequest()
                 beforePost?.invoke()
-            }) { response ->
+                Unit
+            }
+            val owner = currentCoroutineContext()
+            val request = Request.Builder().url("${ProviderEndpoints.AGNES_BASE}/images/generations")
+                .header("Authorization", "Bearer $key")
+                .post(body.singleUseImageBody()).apply {
+                    if (studio21) tag(BeforeStudioPost::class.java, BeforeStudioPost {
+                        owner.ensureActive()
+                        preflight()
+                        owner.ensureActive()
+                    })
+                }.build()
+            return exchange(request, studio21, { if (!studio21) preflight() }) { response ->
                 val text = response.body?.string().orEmpty()
                 Reply(response.code, runCatching { JSONObject(text) }.getOrNull(),
                     if (studio21) ProviderReach.retryAfterSeconds(response.header("Retry-After")) else null)
@@ -124,7 +145,9 @@ internal class AgnesImageApi(http: OkHttpClient, private val timeoutMs: Long = 1
             continuation.invokeOnCancellation { call.cancel() }
             if (!continuation.isActive) return@suspendCancellableCoroutine
             call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) = continuation.resumeWith(Result.failure(networkFailure(e, studio21)))
+                override fun onFailure(call: Call, e: IOException) = continuation.resumeWith(Result.failure(
+                    if (e is PreflightRefused) e.reason else networkFailure(e, studio21),
+                ))
                 override fun onResponse(call: Call, response: Response) {
                     continuation.resumeWith(runCatching { response.use(read) }.recoverCatching {
                         throw if (it is IOException && it !is Failure) networkFailure(it, studio21) else it
@@ -164,7 +187,8 @@ internal class AgnesImageApi(http: OkHttpClient, private val timeoutMs: Long = 1
         if (studio21 && status in 500..599) return Problem.SERVER
         val unsuccessful = failed || noImage
         if (paymentRequired(status, error, if (studio21) unsuccessful else noImage)) return Problem.PAYMENT
-        if ((noImage || studio21 && failed) && limit.containsMatchIn(error.message)) return Problem.LIMIT
+        if ((noImage || studio21 && failed) && (limit.containsMatchIn(error.message) ||
+                studio21 && error.codes.any { it in limitErrors })) return Problem.LIMIT
         if (studio21 && status in setOf(400, 403, 404, 405, 415, 422) &&
             (status in setOf(404, 405, 415) || schemaRefusal(status, error) || incompatible.containsMatchIn(error.message) ||
                 error.codes.any { it in operationErrors })) return Problem.MODEL_OPERATION
@@ -199,7 +223,8 @@ internal class AgnesImageApi(http: OkHttpClient, private val timeoutMs: Long = 1
     private companion object {
         val queue = Regex("(?i)\\b(?:queue (?:is )?full|fila cheia)\\b")
         val incompatible = Regex("""(?i)\b(?:unsupported (?:image )?model|model (?:not found|not supported|does not support)|(?:image (?:editing|generation)|operation) (?:is )?not supported)\b""")
-        val operationErrors = setOf("model_not_found", "invalid_model", "unsupported_model", "unsupported_operation", "invalid_image_size")
+        val limitErrors = setOf("rate_limit_exceeded", "quota_exceeded", "usage_limit_exceeded", "too_many_requests")
+        val operationErrors = setOf("model_not_found", "model_not_supported", "invalid_model", "unsupported_model", "unsupported_operation", "invalid_image_size")
         val limit = Regex("(?i)\\b(?:rate limit|too many requests|quota|usage limit|limite de uso)\\b")
         val explicitPayment = Regex("(?i)^(?:insufficient balance|(?:this )?model (?:is paid|requires a paid plan)|saldo insuficiente|cr[eé]ditos? insuficientes?|pagamento (?:necess[aá]rio|obrigat[oó]rio))\\b")
         val schema = Regex("""(?i)^(?:(?:unknown|unexpected|unrecognized|unsupported) (?:top-level )?(?:field|parameter)[: ]+['"`]?image['"`]?\b|(?:field |parameter )?['"`]?image['"`]?(?: field| parameter)? (?:is not (?:allowed|supported)|must be (?:inside|under) extra_body)\b|(?:missing|required)(?: field| parameter)?[: ]+['"`]?extra_body\.image\b)""")

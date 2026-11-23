@@ -9,7 +9,7 @@ open class Context {
         fun open(name: String) = java.io.File("android/src/android/app/src/main/assets", name).inputStream()
     }
     val filesDir = java.io.File(System.getProperty("java.io.tmpdir"), "tama-handler-host")
-    fun getString(id: Int): String = when (id) { 1 -> "automatic mode blocked"; 2 -> "model cost unverified"; else -> "unknown" }
+    fun getString(id: Int, vararg args: Any): String = when (id) { 1 -> "automatic mode blocked"; 2 -> "model cost unverified"; else -> "unknown" }
     private val stores = ConcurrentHashMap<String, SharedPreferences>()
     fun getSharedPreferences(name: String, mode: Int): SharedPreferences = stores.computeIfAbsent(name) { SharedPreferences() }
 }
