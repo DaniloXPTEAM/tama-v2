@@ -308,13 +308,15 @@ class AutoImageSelectionTest {
                 }
                 val titleContext = Mockito.mock(Context::class.java)
                 Mockito.`when`(titleContext.getString(com.openminis.app.R.string.nm_reference_edit_title)).thenReturn("Edit with a reference")
+                Mockito.`when`(titleContext.getString(com.openminis.app.R.string.nm_agnes_reference_send_once, "1024x1024"))
+                    .thenReturn("Send the original photo once. Requested size: 1024x1024.")
                 val gate = AndroidMediaImageGate(titleContext, checkRisk = { _, _ -> GateOutcome.Allowed() },
                     actionTitle = com.openminis.app.R.string.nm_reference_edit_title)
                 val editor = ReferenceImageEditor(f.context, services, gate, decodable = { true })
                 var evidence: DiagnosticReport.ImageAttempt? = null
                 var decision: LocalEligibility? = null
-                suspend fun send(freeOnly: Boolean = false) = editor.run(sid, request.prompt, 1, saved, freeOnly = freeOnly,
-                    DiagnosticReport.SelectedProfile.AUTO, onSelection = { decision = it }) { evidence = it }
+                suspend fun send(chatFreeOnly: Boolean = false) = editor.run(sid, request.prompt, 1, saved, chatFreeOnly = chatFreeOnly,
+                    profile = DiagnosticReport.SelectedProfile.AUTO, onSelection = { decision = it }) { evidence = it }
                 fun selection() = checkNotNull(evidence?.eligibility)
                 fun row() = checkNotNull(decision).let { current ->
                     val slot = current.labels.single { (_, label) -> label == "${AgnesImages.DEFAULT} (${agnes.label})" }.first
@@ -344,7 +346,7 @@ class AutoImageSelectionTest {
                 assertEquals(0, server.requestCount)
                 Mockito.`when`(f.repo.tamaPaymentRefused(agnes.id, AgnesImages.DEFAULT)).thenReturn(false)
 
-                val deniedEdit = async { send(freeOnly = true) }
+                val deniedEdit = async { send(chatFreeOnly = true) }
                 val denialDialog = withTimeout(5_000) { manager.pendingRequest.filterNotNull().first() }
                 assertTrue(denialDialog.oneTimeOnly)
                 manager.respondToRequest(denialDialog.requestId, OffloadPermissionManager.Response.DENY_SESSION)
@@ -355,13 +357,14 @@ class AutoImageSelectionTest {
                 assertEquals(0, server.requestCount)
                 manager.clearSessionGrants(sid) // The next independent case starts without the test's session denial.
 
-                val work = async { send(freeOnly = true) }
+                val work = async { send(chatFreeOnly = true) }
                 val dialog = withTimeout(5_000) { manager.pendingRequest.filterNotNull().first() }
                 assertNotEquals(denialDialog.requestId, dialog.requestId)
                 assertEquals(sid, dialog.sessionId)
                 assertTrue(dialog.oneTimeOnly)
                 assertTrue(dialog.toolTitle.contains("Edit with a reference"))
                 assertTrue(dialog.toolTitle.contains(AgnesImages.DEFAULT))
+                assertTrue(dialog.toolTitle.contains("Requested size: 1024x1024"))
                 assertEquals(0, server.requestCount)
                 server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"${Base64.getEncoder().encodeToString(edited)}"}]}"""))
                 manager.respondToRequest(dialog.requestId, OffloadPermissionManager.Response.ALLOW_ONCE)

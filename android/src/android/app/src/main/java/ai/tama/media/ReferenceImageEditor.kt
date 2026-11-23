@@ -43,6 +43,7 @@ internal class ReferenceImageEditor(
         ) : Result
     }
 
+    /** [chatFreeOnly] comes from the current chat. A managed free-only turn remains a separate veto. */
     suspend fun run(
         sessionId: String, prompt: String, attachedImageCount: Int, source: ReferenceEditAttachment.Saved?, chatFreeOnly: Boolean,
         profile: DiagnosticReport.SelectedProfile = DiagnosticReport.SelectedProfile.UNAVAILABLE,
