@@ -61,17 +61,31 @@ jobs:
           umask 077
           log="$RUNNER_TEMP/tama-emulator-build.log"
           build() {
-            if ./gradlew "${gradle_args[@]}" "$@" > "$log" 2>&1; then
-              rm -f "$log"
-            else
-              status=$?
+            local variant=$1 attempt status
+            shift
+            printf 'Assembling %s and its instrumentation.\n' "$variant"
+            for attempt in 1 2; do
+              if ./gradlew "${gradle_args[@]}" "$@" > "$log" 2>&1; then
+                rm -f "$log"
+                return 0
+              else
+                status=$?
+              fi
+              # A dependency fetch can fail before compilation. Retry only this
+              # build phase once, without logging URLs or raw Gradle output.
+              if [[ "$attempt" == 1 ]] && ! grep -Eq '^e: (file:|/)' "$log" &&
+                grep -Eqi 'Could not (download|GET|HEAD)|Connection timed out|UnknownHostException' "$log"; then
+                printf '::warning::Dependency fetch failed while assembling %s. Retrying once.\n' "$variant"
+                continue
+              fi
+              printf '::error title=Emulator build::Could not assemble %s or its instrumentation.\n' "$variant"
               python3 ../../../scripts/android/summarize-build-failure.py "$log" "$status" || true
               rm -f "$log"
               exit "$status"
-            fi
+            done
           }
-          build -PtamaTestInstrumentation=true :app:assembleTamaTest :app:assembleTamaTestAndroidTest
-          build :app:assembleDebug :app:assembleDebugAndroidTest
+          build Test -PtamaTestInstrumentation=true :app:assembleTamaTest :app:assembleTamaTestAndroidTest
+          build Normal :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Enable hardware acceleration on this disposable runner
         run: |
           test -c /dev/kvm
