@@ -130,7 +130,10 @@ run_test() {
         demo) opts=(-e tama_pip_demo true) ;;
         assistant-chat) opts=(-e tama_loopback_fenced true) ;;
         upgrade-before|upgrade-after) opts=(-e tama_upgrade_fixture true) ;;
-        world-profile-recorded|clips-ab-recorded|care-art-recorded|care-walk-recorded) opts=(-e tama_profile_recorded true) ;;
+        care-art-recorded|care-walk-recorded)
+            [[ ${record_origin:-} =~ ^[0-9]+$ ]] || return 1
+            opts=(-e tama_profile_recorded true -e tama_profile_capture_start_ms "$record_origin") ;;
+        world-profile-recorded|clips-ab-recorded) opts=(-e tama_profile_recorded true) ;;
     esac
     fence || exit 1
     guest shell 'input keyevent 224 && wm dismiss-keyguard' >/dev/null
@@ -262,8 +265,24 @@ if [[ $clips_only == true ]]; then
                 fail=1 # Run the independent recorded trial even if the first one fails.
             fi
             mkdir -- "$dir" || return 1
-            if ! run_test "$mode-recorded" "$visual#$method" 1; then
-                stop_recorder || true
+            local record_origin recorder trial_status=0 recorder_status=0
+            guest shell rm -f "$remote" || return 1
+            # Use the guest boot clock, shared with SystemClock.elapsedRealtime(). The packer
+            # trims only the launch lead-in, keeping continuous footage from the first cue.
+            record_origin=$(guest shell -T cat /proc/uptime | awk 'NR==1 && $1 ~ /^[0-9]+[.][0-9]+$/ {printf "%.0f", 1000*$1}')
+            [[ "$record_origin" =~ ^[0-9]+$ ]] || return 1
+            timeout 80 adb -s emulator-5554 shell screenrecord --size 540x960 --time-limit 65 --bit-rate 1800000 "$remote" > "$dir/recorder.log" 2>&1 &
+            recorder=$!
+            sleep 1.2
+            if kill -0 "$recorder" 2>/dev/null; then
+                run_test "$mode-recorded" "$visual#$method" 1 || trial_status=1
+                stop_recorder || trial_status=1
+            else
+                trial_status=1
+            fi
+            wait "$recorder" || recorder_status=$?
+            if (( trial_status != 0 || recorder_status != 0 )); then
+                printf '::error title=Pip care recorder::Android capture did not finish for %s (recorder status %s).\n' "$mode" "$recorder_status"
                 return 1
             fi
             fence || return 1

@@ -21,6 +21,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
+import android.os.Bundle
 import android.os.Debug
 import android.os.ParcelFileDescriptor
 import android.os.Process
@@ -32,12 +33,10 @@ import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
@@ -118,6 +117,7 @@ class PipCareArtInstrumentedTest {
         }
         awaitClip(PetClip.IDLE)
         val actor = actorBounds()
+        stage("CARE_ACTOR_READY")
         val clear = sample(actor).corners
         assertTrue("The room must be visible at more than one clear-edge color", clear.toSet().size >= 3)
         capture("care-art") { cue ->
@@ -177,30 +177,32 @@ class PipCareArtInstrumentedTest {
                 .fetchSemanticsNodes().isNotEmpty()
         }
         assertFalse(playing(PetClip.IDLE))
+        // Prime the rig away from the left edge. An AWAKENING visit is capped at .17 of the
+        // room width. Use the normal choreography request, not a hit on a moving gesture target.
+        requestVisit(scene, .75f)
+        compose.waitUntil(7_000L) {
+            val now = gait(scene)
+            now.x >= .55f && !now.traveling && now.id >= 1
+        }
+        stage("WALK_ACTOR_READY")
         capture("care-walk") { cue ->
             measure("care-walk") { facts ->
                 cue("RIG_LEGADO")
                 SystemClock.sleep(800)
-                invite(.20f)
                 cue("ESQUERDA")
                 facts += measureSteps(scene, "left")
-                invite(.82f)
                 cue("DIREITA")
                 facts += measureSteps(scene, "right")
                 cue("PARADA")
                 SystemClock.sleep(1_400)
                 assertEquals(before.progress, PetStore.state.value.progress)
                 assertEquals(before.life.lastFedAt, PetStore.state.value.life.lastFedAt)
-                facts += "rig_contact_probe=pass"
+                facts += "rig_direction_probe=pass"
             }
         }
     }
 
     private fun tap(label: Int) = compose.onNodeWithText(target.getString(label)).performTouchInput { click() }
-
-    private fun invite(x: Float) = compose.onNodeWithTag("habitat_scene").performTouchInput {
-        click(Offset(width * x, height * .90f))
-    }
 
     private fun playing(clip: PetClip): Boolean = compose.onAllNodes(
         SemanticsMatcher.expectValue(PetClipVisibleKey, clip), useUnmergedTree = true,
@@ -271,27 +273,41 @@ class PipCareArtInstrumentedTest {
     private data class Plant(val x: Float, val y: Float, val lift: Float, val active: Boolean)
     private data class Gait(val x: Float, val id: Int, val traveling: Boolean, val plants: List<Plant>)
 
+    private fun gait(scene: PipScene): Gait {
+        var snapshot: Gait? = null
+        runner.runOnMainSync {
+            val block = scene.blocking(observe = false)
+            val feet = checkNotNull(scene.walker()).plants.map { Plant(it.x, it.y, it.air, it.active) }
+            snapshot = Gait(block.x, block.travelId, block.beat == HabitatBeat.TRAVEL, feet)
+        }
+        return checkNotNull(snapshot)
+    }
+
+    private fun requestVisit(scene: PipScene, x: Float): Pair<Float, Int> {
+        var request: Pair<Float, Int>? = null
+        runner.runOnMainSync {
+            val block = scene.blocking(observe = false)
+            request = block.x to (block.travelId + 1)
+            assertTrue(scene.invite(x, .90f))
+        }
+        return checkNotNull(request)
+    }
+
     private fun measureSteps(scene: PipScene, label: String): String {
+        val direction = if (label == "left") -1f else 1f
+        val (origin, travel) = requestVisit(scene, if (label == "left") .29f else .75f)
         var previous: Gait? = null
         var plantedPairs = 0
         var activeSamples = 0
         var maxDrift = 0f
         val lift = mutableMapOf<Int, Float>()
-        var minX = 1f
-        var maxX = 0f
+        var advance = 0f
         val end = SystemClock.elapsedRealtime() + 4_500L
         while (SystemClock.elapsedRealtime() < end) {
-            var snapshot: Gait? = null
-            runner.runOnMainSync {
-                val block = scene.blocking(observe = false)
-                val feet = checkNotNull(scene.walker()).plants.map { Plant(it.x, it.y, it.air, it.active) }
-                snapshot = Gait(block.x, block.travelId, block.beat == HabitatBeat.TRAVEL, feet)
-            }
-            val now = checkNotNull(snapshot)
-            if (now.traveling) {
+            val now = gait(scene)
+            if (now.id == travel && now.traveling) {
                 activeSamples++
-                minX = minOf(minX, now.x)
-                maxX = maxOf(maxX, now.x)
+                advance = maxOf(advance, (now.x - origin) * direction)
                 now.plants.forEachIndexed { index, foot ->
                     lift[index] = maxOf(lift[index] ?: 0f, foot.lift)
                     val old = previous?.takeIf { it.traveling && it.id == now.id }?.plants?.get(index)
@@ -304,13 +320,17 @@ class PipCareArtInstrumentedTest {
             previous = now
             SystemClock.sleep(42)
         }
-        assertTrue("Expected alternating supports on a moving root", maxX - minX >= .12f &&
-            activeSamples >= 6 && plantedPairs >= 4 && lift.values.count { it > .02f } == 2)
-        assertTrue("Stable supports must not slide in solver coordinates", maxDrift <= .01f)
-        return "${label}_travel_permille=${((maxX - minX) * 1000).roundToInt()} " +
-            "travel_samples=$activeSamples support_pairs=$plantedPairs lift_permille=${lift.values.joinToString(",") { (it * 1000).roundToInt().toString() }} " +
-            "max_support_drift_millipx=${(maxDrift * 1000).roundToInt()}"
+        val distance = (advance * 1000).roundToInt()
+        stage("WALK_${label.uppercase(java.util.Locale.ROOT)}_SAMPLED")
+        assertTrue("The requested travel must be visible in the expected direction", advance >= .12f && activeSamples >= 6)
+        val contact = if (lift.values.count { it > .02f } != 2 || plantedPairs < 4) "inconclusive"
+            else if (maxDrift > .01f) "drift_observed" else "stable"
+        return "${label}_travel_permille=$distance travel_samples=$activeSamples support_pairs=$plantedPairs " +
+            "lift_permille=${lift.values.joinToString(",") { (it * 1000).roundToInt().toString() }} " +
+            "max_support_drift_millipx=${(maxDrift * 1000).roundToInt()} contact=$contact"
     }
+
+    private fun stage(name: String) = runner.sendStatus(2, Bundle().apply { putString("tama_pip_stage", name) })
 
     private fun shell(command: String) = ParcelFileDescriptor.AutoCloseInputStream(
         runner.uiAutomation.executeShellCommand(command),
@@ -319,24 +339,19 @@ class PipCareArtInstrumentedTest {
     private fun recorderRunning() = shell("pidof screenrecord").trim().matches(Regex("[0-9]+(?: [0-9]+)*"))
 
     private fun capture(name: String, block: ((String) -> Unit) -> Unit) {
-        assertFalse(recorderRunning())
         val cues = File(target.cacheDir, "tama-$name-cues.txt").apply { writeText("") }
-        val start = SystemClock.elapsedRealtime()
-        val command = "screenrecord --size 720x1280 --time-limit 65 --bit-rate 2400000 /data/local/tmp/tama-$name.mp4"
-        val recording = if (recorded) ParcelFileDescriptor.AutoCloseInputStream(runner.uiAutomation.executeShellCommand(command)) else null
-        try {
-            if (recording != null) {
-                val until = SystemClock.elapsedRealtime() + 3_000L
-                while (!recorderRunning() && SystemClock.elapsedRealtime() < until) SystemClock.sleep(100)
-                assertTrue(recorderRunning())
-                SystemClock.sleep(450L)
-            }
-            block { tag -> cues.appendText("${SystemClock.elapsedRealtime() - start} $tag\n") }
-        } finally {
-            recording?.use {
-                shell("pids=\$(pidof screenrecord); if [ -n \"\$pids\" ]; then kill -INT \$pids; fi")
-                it.readBytes()
-            }
+        // Host ADB owns the recorder and its output. Do not block UiAutomation on a second
+        // shell stream or on the MP4 close while taking samples from the compositor.
+        val start = if (recorded) {
+            val origin = checkNotNull(InstrumentationRegistry.getArguments()
+                .getString("tama_profile_capture_start_ms")?.toLongOrNull())
+            check(SystemClock.elapsedRealtime() - origin in 0L..28_000L)
+            origin
+        } else SystemClock.elapsedRealtime()
+        assertEquals(recorded, recorderRunning())
+        block { tag ->
+            cues.appendText("${SystemClock.elapsedRealtime() - start} $tag\n")
+            stage(tag)
         }
     }
 

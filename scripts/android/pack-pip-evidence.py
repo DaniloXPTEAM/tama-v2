@@ -236,7 +236,7 @@ def package(
 ) -> None:
     if care:
         name, labels = CARE_CAPTURES[care]
-        times = read_cues(raw, out, labels, f"{care}-cues.txt", first_limit_ms=3500)
+        times = read_cues(raw, out, labels, f"{care}-cues.txt", first_limit_ms=28_000)
         # Real-time Android actions and at least one visible final hold. This is not a storyboard.
         intervals = [b - a for a, b in zip(times, times[1:], strict=False)]
         minimum = (6300, 5400, 650, 5400) if care == "care-art" else (650, 4300, 4300)
@@ -270,7 +270,13 @@ def package(
     )
     if care:
         names = (name,)
-        cuts = ((0.0, (times[-1] + end_margin) / 1_000),)
+        # The external recorder starts before instrumentation. Drop launch UI, but retain a
+        # continuous cut and translate the cue offsets to that same timeline.
+        start_ms = max(0, times[0] - 450)
+        cuts = ((start_ms / 1_000, (times[-1] + end_margin - start_ms) / 1_000),)
+        (out / f"{care}-cues.txt").write_text(
+            "".join(f"{time - start_ms} {cue}\n" for time, cue in zip(times, labels, strict=True))
+        )
     elif world:
         names = WORLD_NAMES
         cuts = ((0.650, (times[-1] + end_margin) / 1_000 - 0.650),)
