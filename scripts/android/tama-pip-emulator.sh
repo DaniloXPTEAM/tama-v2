@@ -31,24 +31,52 @@ out="$RUNNER_TEMP/tama-pip-evidence"
 mkdir -- "$out"
 app=ai.tama.assistant.tamav2test
 apks=android/src/android/app/build/outputs/apk
+upgrade_only=${TAMA_WORLD_UPGRADE_ONLY:-false}
+if [[ $upgrade_only == true ]]; then
+    [[ ${TAMA_WORLD_REHEARSAL:-false} == true && ${TAMA_WORLD_UI_ONLY:-false} != true && ${TAMA_WORLD_PROFILE_ONLY:-false} != true ]]
+fi
+aapt="$ANDROID_HOME/build-tools/35.0.0/aapt"
+apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+cert_sha() { "$apksigner" verify --print-certs "$1" | awk '/^Signer #1 certificate SHA-256 digest:/ {print $NF}'; }
+native_abi() { unzip -Z1 "$1" | awk -F/ '$1 == "lib" && $NF ~ /[.]so$/ {print $2}' | sort -u | paste -sd, -; }
 for pair in "tamaTest:$app" "androidTest/tamaTest:$app.test"; do
     path=${pair%%:*}; expected=${pair##*:}
     mapfile -t files < <(find "$apks/$path" -maxdepth 1 -type f -name '*.apk')
     [[ ${#files[@]} == 1 ]]
     apk=${files[0]}
-    package=$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+    badging=$("$aapt" dump badging "$apk")
+    package=$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<< "$badging")
     [[ "$package" == "$expected" ]]
-    "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$apk"
+    "$apksigner" verify "$apk"
     if [[ ${TAMA_WORLD_REHEARSAL:-false} == true ]]; then
-        cert=$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk" | awk '/^Signer #1 certificate SHA-256 digest:/ {print $NF}')
+        cert=$(cert_sha "$apk")
         [[ "$cert" =~ ^[a-fA-F0-9]{64}$ ]]
         apk_digest=$(sha256sum "$apk" | cut -d ' ' -f 1)
-        abis=$(unzip -Z1 "$apk" | awk -F/ '$1 == "lib" && $NF ~ /[.]so$/ {print $2}' | sort -u | paste -sd, -)
+        abis=$(native_abi "$apk")
         if [[ "$expected" == "$app" ]]; then [[ "$abis" == x86_64 ]]; fi
         printf 'package=%s abi=%s apk_sha256=%s signer_sha256=%s
 ' "$package" "${abis:-no_native_libs}" "$apk_digest" "$cert" >> "$out/world-apk.txt"
     fi
-    guest install "$apk" > "$raw/install.log" 2>&1
+    installed_apk=$apk
+    if [[ $upgrade_only == true && $expected == "$app" ]]; then
+        legacy="$RUNNER_TEMP/tama-pip-legacy.apk"
+        [[ $(native_abi "$legacy") == x86_64 && $(cert_sha "$legacy") == "$cert" ]]
+        legacy_facts=$("$aapt" dump badging "$legacy")
+        legacy_package=$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<< "$legacy_facts")
+        legacy_code=$(sed -n "s/^package: .* versionCode='\([0-9]\{1,9\}\)'.*/\1/p" <<< "$legacy_facts")
+        current_code=$(sed -n "s/^package: .* versionCode='\([0-9]\{1,9\}\)'.*/\1/p" <<< "$badging")
+        [[ "$legacy_package" == "$app" && -n "$legacy_code" && -n "$current_code" && $current_code -ge $legacy_code ]]
+        legacy_hash=$(sha256sum "$legacy" | cut -d ' ' -f 1)
+        [[ "$legacy_hash" != "$apk_digest" ]]
+        printf 'legacy_source=91502d23600277152fab1ac395e6e0eb80b8ac26 package=%s abi=x86_64 apk_sha256=%s signer_sha256=%s old_version_code=%s new_version_code=%s\n' \
+            "$app" "$legacy_hash" "$cert" "$legacy_code" "$current_code" >> "$out/world-apk.txt"
+        replacement=$apk
+        replacement_cert=$cert
+        installed_apk=$legacy
+    elif [[ $upgrade_only == true ]]; then
+        [[ "$replacement_cert" == "$cert" && "$expected" == "$app.test" ]]
+    fi
+    guest install "$installed_apk" > "$raw/install.log" 2>&1
     grep -qx Success "$raw/install.log"
 done
 guest shell 'settings put system screen_off_timeout 2147483647 && svc power stayon true && input keyevent 224 && wm dismiss-keyguard' >/dev/null
@@ -60,6 +88,7 @@ run_test() {
     case "$label" in
         demo) opts=(-e tama_pip_demo true) ;;
         assistant-chat) opts=(-e tama_loopback_fenced true) ;;
+        upgrade-before|upgrade-after) opts=(-e tama_upgrade_fixture true) ;;
         world-profile-recorded) opts=(-e tama_profile_recorded true) ;;
     esac
     fence || exit 1
@@ -124,6 +153,21 @@ capture_habitat() {
     guest shell settings put system show_touches 0 || return 1
     return "$capture_status"
 }
+if [[ $upgrade_only == true ]]; then
+    printf 'scope=world_upgrade_only\n' >> "$out/test-summary.txt"
+    upgrade=io.github.nanomuse.isolated.PipWorldUpgradeInstrumentedTest
+    run_test upgrade-before "$upgrade#saveOnTheLegacyApk" 1
+    fence
+    guest shell am force-stop "$app"
+    guest install -r "$replacement" > "$raw/replace.log" 2>&1
+    grep -qx Success "$raw/replace.log"
+    printf 'same_signer_replace=success\n' >> "$out/test-summary.txt"
+    fail=0
+    run_test upgrade-after "$upgrade#readAfterSameSignerReplacement" 1 || fail=1
+    fence
+    printf 'network_after_tests=loopback_only_ipv4_ipv6\n' >> "$out/test-summary.txt"
+    exit "$fail"
+fi
 cls=io.github.nanomuse.isolated.PipPresenceInstrumentedTest
 fail=0
 if [[ ${TAMA_WORLD_REHEARSAL:-false} == true ]]; then

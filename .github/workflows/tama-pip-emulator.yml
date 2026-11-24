@@ -10,6 +10,7 @@ on:
       - 'scripts/android/pack-pip-evidence.py'
       - 'scripts/android/build-pip-egg-fixture.py'
       - 'scripts/android/build-pip-decoder-probe.py'
+      - 'scripts/android/build-pip-upgrade-baseline.sh'
       - 'android/src/android/app/build.gradle.kts'
       - 'android/src/android/app/src/androidTestTamaTest/**'
       - 'android/src/android/app/src/tamaTest/assets/pip/**'
@@ -37,6 +38,7 @@ jobs:
       TAMA_WORLD_REHEARSAL: ${{ contains(github.event.head_commit.message, '[tama-world-f1]') }}
       TAMA_WORLD_PROFILE_ONLY: ${{ contains(github.event.head_commit.message, '[tama-world-profile-only]') }}
       TAMA_WORLD_UI_ONLY: ${{ contains(github.event.head_commit.message, '[tama-world-ui-only]') }}
+      TAMA_WORLD_UPGRADE_ONLY: ${{ contains(github.event.head_commit.message, '[tama-world-upgrade-only]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -98,12 +100,16 @@ jobs:
             python3 ../../../scripts/android/summarize-build-failure.py "$log" "$status" app/build/test-results/testTamaTestUnitTest
             exit "$status"
           done
+      - name: Build the pinned pre-F1 Test APK for local replacement
+        if: env.TAMA_WORLD_UPGRADE_ONLY == 'true'
+        timeout-minutes: 15
+        run: bash scripts/android/build-pip-upgrade-baseline.sh
       - name: Enable KVM for the disposable guest
         run: |
           test -c /dev/kvm
           sudo chmod a+rw /dev/kvm
       - name: Prepare the screen recording tools
-        if: env.TAMA_WORLD_PROFILE_ONLY != 'true'
+        if: env.TAMA_WORLD_PROFILE_ONLY != 'true' && env.TAMA_WORLD_UPGRADE_ONLY != 'true'
         timeout-minutes: 4
         run: |
           set -euo pipefail
@@ -129,7 +135,7 @@ jobs:
         if: ${{ always() }}
         working-directory: android/src/android/app
         run: |
-          rm -f -- build/outputs/apk/tamaTest/*.apk build/outputs/apk/androidTest/tamaTest/*.apk
+          rm -f -- build/outputs/apk/tamaTest/*.apk build/outputs/apk/androidTest/tamaTest/*.apk "$RUNNER_TEMP/tama-pip-legacy.apk"
       - name: Report sanitized timing and test facts
         if: ${{ !cancelled() }}
         id: pip_report
