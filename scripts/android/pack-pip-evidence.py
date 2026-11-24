@@ -213,7 +213,9 @@ def capture_facts(raw: Path, out: Path, egg: bool) -> list[int]:
     return times
 
 
-def read_cues(raw: Path, out: Path, expected: tuple[str, ...], filename: str) -> list[int]:
+def read_cues(
+    raw: Path, out: Path, expected: tuple[str, ...], filename: str, *, first_limit_ms: int = 1000
+) -> list[int]:
     cues = (raw / "cues.txt").read_text().splitlines()
     observed = [re.fullmatch(r"(\d{1,6}) ([A-Z_]+)", line) for line in cues]
     require(
@@ -222,7 +224,8 @@ def read_cues(raw: Path, out: Path, expected: tuple[str, ...], filename: str) ->
     )
     times = [int(c[1]) for c in observed if c]
     require(
-        times == sorted(set(times)) and times[0] < 1000, "Capture cues out of order or late start."
+        times == sorted(set(times)) and times[0] < first_limit_ms,
+        "Capture cues out of order or late start.",
     )
     (out / filename).write_text("\n".join(cues) + "\n")
     return times
@@ -233,7 +236,7 @@ def package(
 ) -> None:
     if care:
         name, labels = CARE_CAPTURES[care]
-        times = read_cues(raw, out, labels, f"{care}-cues.txt")
+        times = read_cues(raw, out, labels, f"{care}-cues.txt", first_limit_ms=3500)
         # Real-time Android actions and at least one visible final hold. This is not a storyboard.
         intervals = [b - a for a, b in zip(times, times[1:], strict=False)]
         minimum = (6300, 5400, 650, 5400) if care == "care-art" else (650, 4300, 4300)

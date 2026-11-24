@@ -85,7 +85,13 @@ def prematte(im: Image.Image, name: str, index: int) -> Image.Image:
     opened = cv2.morphologyEx(
         close, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
     )
-    core = labels_mask(opened, 520)
+    if name == "bath":
+        # Detached highlights are bubbles even if their disks are large. Keep the connected
+        # body, tub and foam as the only potentially opaque component.
+        _, labels, sizes, _ = cv2.connectedComponentsWithStats(opened)
+        core = labels == (1 + int(np.argmax(sizes[1:, cv2.CC_STAT_AREA])))
+    else:
+        core = labels_mask(opened, 520)
     # Keep solid whites inside the silhouette (belly and foam). Do not create a seam by keying them.
     contours, _ = cv2.findContours(core.astype("uint8"), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     full = cv2.drawContours(np.zeros((h, w), np.uint8), contours, -1, 1, cv2.FILLED) > 0
