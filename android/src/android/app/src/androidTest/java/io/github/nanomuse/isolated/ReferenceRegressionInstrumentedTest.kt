@@ -78,8 +78,12 @@ class ReferenceRegressionInstrumentedTest {
         compose.waitUntil(45_000) { app.subsystemsReady() && app.providerRepositoryOrNull?.configLoaded?.value == true }
     }
 
-    @Test fun normalChatSendsAndRendersOnLoopback() {
-        assertEquals("ai.tama.assistant", BuildConfig.APPLICATION_ID)
+    @Test fun normalChatSendsAndRendersOnLoopback() = chatSendsAndRendersOnLoopback("ai.tama.assistant")
+
+    @Test fun tamaTestChatSendsAndRendersOnLoopback() = chatSendsAndRendersOnLoopback("ai.tama.assistant.tamav2test")
+
+    private fun chatSendsAndRendersOnLoopback(expectedPackage: String) {
+        assertEquals(expectedPackage, BuildConfig.APPLICATION_ID)
         val app = app()
         val providers = app.providerRepository
         val chats = app.chatRepository
@@ -97,7 +101,7 @@ class ReferenceRegressionInstrumentedTest {
                     "fixture", inputModalities = listOf("text"), outputModalities = listOf("text")))
                 providers.addEntry(entry)
                 val id = runBlocking {
-                    chats.createSession(entry.model.id, title = "Synthetic normal chat", memoryEnabled = false).also {
+                    chats.createSession(entry.model.id, title = "Synthetic loopback chat", memoryEnabled = false).also {
                         chats.updateSessionBinding(it.id, """{"type":"entry","entryId":"${entry.id}"}""", entry.model.id)
                     }.id
                 }
@@ -118,7 +122,7 @@ class ReferenceRegressionInstrumentedTest {
                 assertEquals(LocalOpenAiFixture.MODEL_ID, answers.single().getString("model"))
                 assertFalse(answers.single().has("tools"))
                 assertFalse(AutoModelStore.enabled(context))
-                ReferenceEmulatorEvidence(context).screen(compose, "normal-chat")
+                if (expectedPackage == "ai.tama.assistant") ReferenceEmulatorEvidence(context).screen(compose, "normal-chat")
             } finally {
                 compose.runOnUiThread { shown = false }
                 sid?.let { id ->

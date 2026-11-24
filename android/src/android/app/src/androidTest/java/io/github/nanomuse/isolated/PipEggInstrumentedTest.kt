@@ -72,7 +72,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /** This class and both sheets exist only in the instrumentation APK. No PetStore or life clock. */
-private class EggArt(assets: AssetManager) {
+internal class EggArt(assets: AssetManager) {
     private val config = assets.open("pip-approved/egg-clips.json").bufferedReader().use {
         JSONObject(it.readText()).getJSONObject("clips")
     }
@@ -184,24 +184,7 @@ private fun EggStage(art: EggArt, sample: EggSample, recordingStart: State<Long?
         val room = if (sample.restored) HabitatRoom.NIGHT else HabitatRoom.ATELIER
         Box(Modifier.fillMaxWidth(.98f).aspectRatio(1.42f).clip(RoundedCornerShape(18.dp))) {
             HabitatRoomArt(room, null, 0, Modifier.matchParentSize())
-            val paint = remember { Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG) }
-            val dst = remember { RectF() }
-            Canvas(Modifier.matchParentSize()) {
-                val x = size.width * .50f
-                val y = size.height * .91f
-                val side = size.height * .79f
-                val frame = sample.frame
-                val k = side / clip.height
-                drawOval(Color(0x42241D14), Offset(x - side * .37f, y - side * .038f), Size(side * .74f, side * .094f))
-                // The last two paintings put the newborn in front of the same anchored nest.
-                if (phase != EggPhase.INTACT && frame >= 7) {
-                    drawOval(Color(0x42241D14), Offset(x - side * .033f, y + side * .017f), Size(side * .45f, side * .064f))
-                }
-                val left = x - clip.anchorX * k
-                val top = y - clip.anchorY * k
-                dst.set(left, top, left + clip.width * k, top + side)
-                drawIntoCanvas { it.nativeCanvas.drawBitmap(clip.bitmap, clip.frames[frame], dst, paint) }
-            }
+            EggArtwork(clip, Modifier.matchParentSize()) { sample.frame }
             Column(Modifier.align(Alignment.TopStart).padding(10.dp)) {
                 EggLabel("ENSAIO ISOLADO  /  OVO E ECLOSÃO")
                 val status = when (phase) {
@@ -221,6 +204,29 @@ private fun EggStage(art: EggArt, sample: EggSample, recordingStart: State<Long?
                 }
             }
         }
+    }
+}
+
+/** Reused by the isolated lifecycle run, with the same anchors and source frames. */
+@Composable
+internal fun EggArtwork(clip: EggArt.Clip, modifier: Modifier, frameIndex: () -> Int) {
+    val paint = remember { Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG) }
+    val dst = remember { RectF() }
+    Canvas(modifier) {
+        val x = size.width * .50f
+        val y = size.height * .91f
+        val side = size.height * .79f
+        val frame = frameIndex()
+        val k = side / clip.height
+        drawOval(Color(0x42241D14), Offset(x - side * .37f, y - side * .038f), Size(side * .74f, side * .094f))
+        // The last two paintings put the newborn in front of the same anchored nest.
+        if (!clip.loop && frame >= 7) {
+            drawOval(Color(0x42241D14), Offset(x - side * .033f, y + side * .017f), Size(side * .45f, side * .064f))
+        }
+        val left = x - clip.anchorX * k
+        val top = y - clip.anchorY * k
+        dst.set(left, top, left + clip.width * k, top + side)
+        drawIntoCanvas { it.nativeCanvas.drawBitmap(clip.bitmap, clip.frames[frame], dst, paint) }
     }
 }
 
@@ -246,7 +252,7 @@ private fun EggRecordingTimecode(start: Long, lifecycle: Lifecycle) {
 }
 
 @Composable
-private fun EggLabel(text: String) {
+internal fun EggLabel(text: String) {
     Text(text, fontSize = 12.sp, lineHeight = 16.sp, color = Color.White,
         modifier = Modifier.drawBehind { drawRect(Color(0xE614282B)) }.padding(horizontal = 6.dp, vertical = 2.dp))
 }

@@ -17,6 +17,7 @@ on:
       - 'android/src/android/app/src/main/java/io/github/nanomuse/pet/**'
       - 'android/src/android/app/src/test/java/ai/tama/pet/**'
       - 'android/src/android/app/src/androidTest/java/io/github/nanomuse/isolated/Pip*InstrumentedTest.kt'
+      - 'android/src/android/app/src/androidTest/java/io/github/nanomuse/isolated/ReferenceRegressionInstrumentedTest.kt'
       - 'android/src/android/app/src/androidTest/assets/pip-approved/**'
       - 'android/src/android/app/src/androidTest/java/io/github/nanomuse/pet/**'
 
@@ -30,6 +31,7 @@ jobs:
     timeout-minutes: 48
     outputs:
       media: ${{ steps.pip_report.outputs.media }}
+      clips: ${{ steps.pip_report.outputs.clips }}
     env:
       NDK_VERSION: 27.2.12479018
       TAMA_WORLD_REHEARSAL: ${{ contains(github.event.head_commit.message, '[tama-world-f1]') }}
@@ -100,7 +102,7 @@ jobs:
           test -c /dev/kvm
           sudo chmod a+rw /dev/kvm
       - name: Prepare the screen recording tools
-        if: env.TAMA_WORLD_REHEARSAL != 'true'
+        if: env.TAMA_WORLD_PROFILE_ONLY != 'true'
         timeout-minutes: 4
         run: |
           set -euo pipefail
@@ -132,7 +134,7 @@ jobs:
         id: pip_report
         run: |
           d="$RUNNER_TEMP/tama-pip-evidence"
-          for f in test-summary metrics cues egg-metrics egg-cues world-apk world-profile world-profile-recorded; do
+          for f in test-summary metrics metrics-recorded cues egg-metrics egg-cues world-apk world-profile world-profile-recorded world-cycle-cues; do
             if [[ ! -s "$d/$f.txt" ]]; then continue; fi
             value=$(<"$d/$f.txt")
             printf '::notice title=tama-pip-%s::%s\n' "$f" "${value//$'\n'/%0A}"
@@ -147,6 +149,22 @@ jobs:
           else
             rm -f -- "$d/pip-ovo-e-eclosao.mp4" "$d/pip-ovo-e-eclosao.portable.json"
           fi
+          if [[ -f "$d/world-capture-verified" ]]; then
+            echo 'media=true' >> "$GITHUB_OUTPUT"
+          else
+            rm -f -- "$d/pip-ciclo-f1.mp4" "$d/pip-ciclo-f1.portable.json"
+          fi
+          clips=$(python3 - "$d" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          d = Path(sys.argv[1])
+          names = ('pip-habitat-60s', 'pip-habitat-interacoes', 'pip-ovo-e-eclosao', 'pip-ciclo-f1')
+          print(json.dumps([name for name in names if (d / f'{name}.portable.json').is_file()]))
+          PY
+          )
+          printf 'clips=%s\n' "$clips" >> "$GITHUB_OUTPUT"
       - name: Retain the synthetic emulator video, never APKs
         if: ${{ !cancelled() && steps.pip_report.outputs.media == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -158,21 +176,24 @@ jobs:
             ${{ runner.temp }}/tama-pip-evidence/pip-habitat-60s.mp4
             ${{ runner.temp }}/tama-pip-evidence/pip-habitat-interacoes.mp4
             ${{ runner.temp }}/tama-pip-evidence/pip-ovo-e-eclosao.mp4
+            ${{ runner.temp }}/tama-pip-evidence/pip-ciclo-f1.mp4
+            ${{ runner.temp }}/tama-pip-evidence/world-cycle-cues.txt
             ${{ runner.temp }}/tama-pip-evidence/egg-metrics.txt
             ${{ runner.temp }}/tama-pip-evidence/egg-cues.txt
             ${{ runner.temp }}/tama-pip-evidence/test-summary.txt
             ${{ runner.temp }}/tama-pip-evidence/metrics.txt
+            ${{ runner.temp }}/tama-pip-evidence/metrics-recorded.txt
             ${{ runner.temp }}/tama-pip-evidence/cues.txt
             ${{ runner.temp }}/tama-pip-evidence/pip-*.portable.json
 
   portable-evidence:
     name: portable-${{ matrix.clip }}
     needs: pip-emulator
-    if: ${{ !cancelled() && needs.pip-emulator.outputs.media == 'true' }}
+    if: ${{ !cancelled() && needs.pip-emulator.outputs.media == 'true' && needs.pip-emulator.outputs.clips != '[]' }}
     strategy:
       fail-fast: false
       matrix:
-        clip: [pip-habitat-60s, pip-habitat-interacoes, pip-ovo-e-eclosao]
+        clip: ${{ fromJSON(needs.pip-emulator.outputs.clips || '[]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     env:

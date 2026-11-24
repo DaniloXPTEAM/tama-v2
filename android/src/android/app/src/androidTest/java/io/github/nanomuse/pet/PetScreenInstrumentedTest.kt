@@ -243,31 +243,48 @@ class PetScreenInstrumentedTest {
         phase("HABITAT_ROUTE_RESTORED_TAB")
     }
 
-    @Test fun readyPortraitSelectionStaysInHabitatAndSurvivesReopening() {
+    @Test fun readyPortraitSelectionsStayInHabitatAndSurviveReopening() {
         assumeTrue(habitat)
         PetStore.load(context)
         val before = PetStore.state.value
         val profile = io.github.nanomuse.avatar.AvatarStore.current.value
+        val emoji = io.github.nanomuse.avatar.AvatarStore.emoji.value
         val clips = io.github.nanomuse.avatar.AvatarMotion.clips.value
+        val ownClip = io.github.nanomuse.avatar.OwnClip.current.value
+        val ownMoods = io.github.nanomuse.avatar.OwnClip.moods.value
         showPet()
-        fun tap(label: Int) = compose.onNodeWithText(context.getString(label)).performClick()
+        fun tap(label: Int) = compose.onNodeWithText(context.getString(label)).performScrollTo().performClick()
+        val portraitChoices = listOf(
+            HabitatLook.MOSS to R.string.nm_avatar_preset_moss_name,
+            HabitatLook.TIDE to R.string.nm_avatar_preset_tide_name,
+            HabitatLook.DUSK to R.string.nm_avatar_preset_dusk_name,
+            HabitatLook.COPPER to R.string.nm_avatar_preset_copper_name,
+        )
         tap(R.string.nm_avatar_title)
         compose.onNodeWithText(context.getString(R.string.nm_habitat_looks_hint)).assertIsDisplayed()
-        tap(R.string.nm_avatar_preset_moss_name)
-        compose.onNodeWithTag(ai.tama.pet.PIP_FIGURE_TAG).assertDoesNotExist()
+        for ((look, label) in portraitChoices) {
+            tap(label)
+            compose.onNodeWithTag(ai.tama.pet.PIP_FIGURE_TAG).assertDoesNotExist()
+            compose.onNodeWithContentDescription(context.getString(R.string.tama_pet_face_description)).assertIsDisplayed()
+            compose.runOnIdle { assertEquals(look, HabitatPreferences.read(context).look) }
+            tap(R.string.nm_avatar_title)
+            compose.onNodeWithText(context.getString(label)).assertIsSelected()
+        }
         compose.runOnIdle {
-            assertEquals(HabitatLook.MOSS, HabitatPreferences.read(context).look)
             assertEquals(profile, io.github.nanomuse.avatar.AvatarStore.current.value)
+            assertEquals(emoji, io.github.nanomuse.avatar.AvatarStore.emoji.value)
             assertEquals(clips, io.github.nanomuse.avatar.AvatarMotion.clips.value)
+            assertEquals(ownClip, io.github.nanomuse.avatar.OwnClip.current.value)
+            assertEquals(ownMoods, io.github.nanomuse.avatar.OwnClip.moods.value)
+            assertEquals(before.world, PetStore.state.value.world)
+            assertEquals(before.life, PetStore.state.value.life)
             assertEquals(before.progress, PetStore.state.value.progress)
             assertEquals(before.needs, PetStore.state.value.needs)
             assertEquals(before.memory, PetStore.state.value.memory)
         }
-        tap(R.string.nm_avatar_title)
-        compose.onNodeWithText(context.getString(R.string.nm_avatar_preset_moss_name)).assertIsSelected()
         tap(R.string.nm_habitat_original_pip)
         compose.onNodeWithTag(ai.tama.pet.PIP_FIGURE_TAG).assertIsDisplayed()
-        phase("READY_LOOKS_PROFILE_UNCHANGED")
+        phase("FOUR_READY_LOOKS_PROFILE_UNCHANGED")
     }
 
     @Test fun memorialHasNoCareControlsAndTheNextGenerationStartsFresh() {

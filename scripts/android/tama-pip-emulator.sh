@@ -57,7 +57,10 @@ guest shell settings put global animator_duration_scale 1
 printf 'source=%s\napi=35\nabi=x86_64\nnetwork=loopback_only_ipv4_ipv6\n' "$GITHUB_SHA" > "$out/test-summary.txt"
 run_test() {
     local label="$1" tests="$2" count="$3" opts=() status=0 facts state available oom kernel_fault kernel_log
-    if [[ "$label" == demo ]]; then opts=(-e tama_pip_demo true); fi
+    case "$label" in
+        demo) opts=(-e tama_pip_demo true) ;;
+        world-profile-recorded) opts=(-e tama_profile_recorded true) ;;
+    esac
     fence || exit 1
     guest shell 'input keyevent 224 && wm dismiss-keyguard' >/dev/null
     timeout 205 adb -s emulator-5554 shell am instrument -w -r -e tama_isolated true "${opts[@]}" \
@@ -88,6 +91,38 @@ run_test() {
     fi
     printf '%s PASS (%s tests)\n' "$label" "$count" | tee -a "$out/test-summary.txt"
 }
+stop_recorder() {
+    # The disposable guest has no other recorder. Do not contaminate later no-recorder samples.
+    guest shell 'pids=$(pidof screenrecord || true); if [ -n "$pids" ]; then kill -INT $pids; fi'
+}
+capture_habitat() {
+    local capture_status=0
+    local demo_cls=io.github.nanomuse.isolated.PipDemoInstrumentedTest
+    run_test control "$demo_cls#controlFrameIsVisibleBeforeTestingHabitat" 1 || return 1
+    # Keep any validated recording as evidence even if a later independent assertion fails.
+    guest shell settings put system show_touches 1 || return 1
+    if run_test demo "$demo_cls#recordSyntheticEmulatorDemo" 1; then
+        fence || return 1
+        printf 'network_after_demo=loopback_only_ipv4_ipv6\n' >> "$out/test-summary.txt"
+        if guest pull /data/local/tmp/tama-habitat-screen.mp4 "$raw/recording.mp4" >/dev/null 2>&1 &&
+            guest shell -T run-as "$app" cat cache/tama-pip-cues.txt > "$raw/cues.txt" 2>/dev/null &&
+            guest shell -T run-as "$app" cat cache/tama-pip-metrics.txt > "$raw/metrics.txt" 2>/dev/null &&
+            guest shell -T run-as "$app" cat cache/tama-pip-metrics-recorded.txt > "$raw/metrics-recorded.txt" 2>/dev/null &&
+            python3 scripts/android/pack-pip-evidence.py "$raw" "$out"; then
+            printf 'network_after_capture=loopback_only_ipv4_ipv6\n' >> "$out/test-summary.txt"
+            touch "$out/capture-verified"
+        else
+            # Evidence packaging is independent of the remaining Android suites.
+            printf 'capture_packaging=failed\n' >> "$out/test-summary.txt"
+            capture_status=1
+        fi
+    else
+        stop_recorder || return 1
+        capture_status=1
+    fi
+    guest shell settings put system show_touches 0 || return 1
+    return "$capture_status"
+}
 cls=io.github.nanomuse.isolated.PipPresenceInstrumentedTest
 fail=0
 if [[ ${TAMA_WORLD_REHEARSAL:-false} == true ]]; then
@@ -102,7 +137,30 @@ if [[ ${TAMA_WORLD_REHEARSAL:-false} == true ]]; then
         else
             fail=1
         fi
-        run_test habitat-wash "io.github.nanomuse.pet.PetScreenInstrumentedTest#habitatChangesStayCosmeticAndOnlyTheBackgroundResets" 1 || fail=1
+        run_test habitat io.github.nanomuse.pet.PetScreenInstrumentedTest 5 || fail=1
+        run_test assistant-chat "io.github.nanomuse.isolated.ReferenceRegressionInstrumentedTest#tamaTestChatSendsAndRendersOnLoopback" 1 || fail=1
+        run_test presence "$cls#foregroundMotionTouchAndReentryDoNotChangeProgressOrCare,$cls#workAndConfirmedResultsInterruptDozingButStopNeverCelebrates,$cls#aRecordedSuccessLiftsTheVisiblePipButReentryDoesNotReplayIt,$cls#allSixApprovedStageBitmapsCanBlinkWithoutBeingReplaced" 4 || fail=1
+        run_test persistence io.github.nanomuse.pet.PetPersistenceInstrumentedTest 8 || fail=1
+        guest shell settings put global animator_duration_scale 0
+        run_test reduced "$cls#reducedMotionKeepsThePetTouchableWithoutAFrameClock" 1 || fail=1
+        guest shell settings put global animator_duration_scale 1
+
+        capture_habitat || fail=1
+        if run_test world-cycle io.github.nanomuse.isolated.PipWorldHabitatInstrumentedTest 1; then
+            fence
+            mkdir -- "$raw/world"
+            if guest pull /data/local/tmp/tama-world-cycle.mp4 "$raw/world/recording.mp4" >/dev/null 2>&1 &&
+                guest shell -T run-as "$app" cat cache/tama-world-cycle-cues.txt > "$raw/world/cues.txt" 2>/dev/null &&
+                python3 scripts/android/pack-pip-evidence.py "$raw/world" "$out" --world; then
+                touch "$out/world-capture-verified"
+            else
+                printf 'world_capture_packaging=failed\n' >> "$out/test-summary.txt"
+                fail=1
+            fi
+        else
+            stop_recorder
+            fail=1
+        fi
     else
         printf 'scope=renderer_comparison_only\n' >> "$out/test-summary.txt"
     fi
@@ -139,28 +197,7 @@ if [[ ${TAMA_WORLD_REHEARSAL:-false} == true ]]; then
 ' >> "$out/test-summary.txt"
     exit "$fail"
 fi
-demo_cls=io.github.nanomuse.isolated.PipDemoInstrumentedTest
-run_test control "$demo_cls#controlFrameIsVisibleBeforeTestingHabitat" 1 || exit 1
-# Keep any validated recording as evidence even if a later independent assertion fails.
-guest shell settings put system show_touches 1
-if run_test demo "$demo_cls#recordSyntheticEmulatorDemo" 1; then
-    fence
-    printf 'network_after_demo=loopback_only_ipv4_ipv6\n' >> "$out/test-summary.txt"
-    if guest pull /data/local/tmp/tama-habitat-screen.mp4 "$raw/recording.mp4" >/dev/null 2>&1 &&
-        guest shell -T run-as "$app" cat cache/tama-pip-cues.txt > "$raw/cues.txt" 2>/dev/null &&
-        guest shell -T run-as "$app" cat cache/tama-pip-metrics.txt > "$raw/metrics.txt" 2>/dev/null &&
-        python3 scripts/android/pack-pip-evidence.py "$raw" "$out"; then
-        printf 'network_after_capture=loopback_only_ipv4_ipv6\n' >> "$out/test-summary.txt"
-        touch "$out/capture-verified"
-    else
-        # Evidence packaging is independent of the remaining Android suites.
-        printf 'capture_packaging=failed\n' >> "$out/test-summary.txt"
-        fail=1
-    fi
-else
-    fail=1
-fi
-guest shell settings put system show_touches 0
+capture_habitat || fail=1
 fence
 egg_cls=io.github.nanomuse.isolated.PipEggInstrumentedTest
 if run_test egg "$egg_cls#recordIntactEggOneHatchAndReopen" 1; then

@@ -484,22 +484,25 @@ class PipDemoInstrumentedTest {
         cueFile.writeText("")
         val dump = "dumpsys gfxinfo ai.tama.assistant.tamav2test"
         fun shell(command: String) = ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command))
-        shell("$dump reset").use { it.readBytes() }
-        val idleStart = SystemClock.elapsedRealtime()
-        val cpuStart = android.os.Process.getElapsedCpuTime()
-        SystemClock.sleep(6_000L) // no recorder, taps or diagnostics during this sample
-        val idleMs = SystemClock.elapsedRealtime() - idleStart
-        val idleCpu = android.os.Process.getElapsedCpuTime() - cpuStart
-        val memory = android.os.Debug.MemoryInfo().also(android.os.Debug::getMemoryInfo)
-        val frameSummary = shell(dump).bufferedReader().useLines { lines ->
-            val filter = Regex("^(Total frames rendered|Janky frames|[0-9]+th percentile): [0-9]+.*$")
-            lines.map(String::trim).filter(filter::matches).take(6).toList()
+        fun sampleIdle(file: File) {
+            shell("$dump reset").use { it.readBytes() }
+            val idleStart = SystemClock.elapsedRealtime()
+            val cpuStart = android.os.Process.getElapsedCpuTime()
+            SystemClock.sleep(6_000L) // no taps or diagnostics during the sample
+            val idleMs = SystemClock.elapsedRealtime() - idleStart
+            val idleCpu = android.os.Process.getElapsedCpuTime() - cpuStart
+            val memory = android.os.Debug.MemoryInfo().also(android.os.Debug::getMemoryInfo)
+            val frameSummary = shell(dump).bufferedReader().useLines { lines ->
+                val filter = Regex("^(Total frames rendered|Janky frames|[0-9]+th percentile): [0-9]+.*$")
+                lines.map(String::trim).filter(filter::matches).take(6).toList()
+            }
+            file.writeText(
+                "idle_ms=$idleMs\nidle_app_cpu_ms=$idleCpu\napp_pss_kib=${memory.totalPss}\n" +
+                    "mesh_vertices=${PipRig.VERTICES}\nmesh_arrays_bytes=${PipRig.GRID_BYTES}\n" +
+                    frameSummary.joinToString("\n", postfix = "\n"),
+            )
         }
-        metricFile.writeText(
-            "idle_ms=$idleMs\nidle_app_cpu_ms=$idleCpu\napp_pss_kib=${memory.totalPss}\n" +
-                "mesh_vertices=${PipRig.VERTICES}\nmesh_arrays_bytes=${PipRig.GRID_BYTES}\n" +
-                frameSummary.joinToString("\n", postfix = "\n"),
-        )
+        sampleIdle(metricFile)
         val beforeTouch = PetStore.state.value
         val start = SystemClock.elapsedRealtime()
         fun cue(name: String, ms: Long) {
@@ -509,7 +512,10 @@ class PipDemoInstrumentedTest {
         fun petBounds(): Rect = Rect().also(find(R.string.tama_pet_face_description)::getBoundsInScreen)
         shell("screenrecord --size 720x1280 --time-limit 100 --bit-rate 1800000 /data/local/tmp/tama-habitat-screen.mp4").use { videoStatus ->
             recordPhase("RECORDER_STARTED")
-            cue("IDLE", 65_000L)
+            cue("IDLE", 0L)
+            SystemClock.sleep(2_000L) // let screenrecord attach its virtual display before measuring
+            sampleIdle(File(target.cacheDir, "tama-pip-metrics-recorded.txt"))
+            SystemClock.sleep((65_000L - (SystemClock.elapsedRealtime() - start)).coerceAtLeast(0L))
             tap(petBounds(), .46f, .38f)
             cue("TOUCH_LEFT", 990L)
             tap(petBounds(), .66f, .41f)

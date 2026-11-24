@@ -57,6 +57,7 @@ import io.github.nanomuse.ui.avatar.AgentMood
 import io.github.nanomuse.ui.home.MuseRoundButton
 import io.github.nanomuse.ui.home.MuseTones
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 
 /** The Pet's own page: the face, its mood, its needs and its level. */
@@ -87,10 +88,18 @@ fun PetScreen(onBack: () -> Unit) {
             PetStore.setVisible(context, false)
         }
     }
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val rehearsalClock = PetStore.rehearsal(context)?.worldClock
+    var now by remember(context) { mutableLongStateOf(PetStore.now(context)) }
     // A screen left open must reach the feeding and grief boundaries as well as local midnight.
-    LaunchedEffect(lifecycle, context) {
+    LaunchedEffect(lifecycle, context, rehearsalClock) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (rehearsalClock != null) {
+                rehearsalClock.collect { time ->
+                    PetStore.load(context, time)
+                    now = time
+                }
+                return@repeatOnLifecycle
+            }
             while (isActive) {
                 now = System.currentTimeMillis()
                 PetStore.load(context, now)

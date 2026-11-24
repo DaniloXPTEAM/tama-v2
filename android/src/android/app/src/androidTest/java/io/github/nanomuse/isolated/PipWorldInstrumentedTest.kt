@@ -23,6 +23,7 @@ import io.github.nanomuse.pet.PetStore
 import io.github.nanomuse.pet.PetStreak
 import io.github.nanomuse.pet.PetWardrobe
 import java.util.UUID
+import kotlinx.coroutines.flow.StateFlow
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -34,11 +35,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 private const val HOUR = 3_600_000L
-private const val START = 1_790_000_000_000L
+internal const val WORLD_START = 1_790_000_000_000L
+private const val START = WORLD_START
 private val rehearsal = PetWorldTiming(2_000L, 600L, HOUR, 2 * HOUR, 4 * HOUR, HOUR)
 private val target get() = InstrumentationRegistry.getInstrumentation().targetContext
 
-private open class WorldPrefs(target: Context, private val filename: String) : ContextWrapper(target) {
+internal open class WorldPrefs(target: Context, private val filename: String) : ContextWrapper(target) {
     override fun getApplicationContext(): Context = this
     override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
         super.getSharedPreferences(when (name) {
@@ -49,7 +51,11 @@ private open class WorldPrefs(target: Context, private val filename: String) : C
     val prefs: SharedPreferences get() = getSharedPreferences("minis_settings", Context.MODE_PRIVATE)
 }
 
-private class WorldFixture(target: Context, filename: String) : WorldPrefs(target, filename), PetWorldRehearsal {
+internal class WorldFixture(
+    target: Context,
+    filename: String,
+    override val worldClock: StateFlow<Long>? = null,
+) : WorldPrefs(target, filename), PetWorldRehearsal {
     override val worldTiming = rehearsal
 }
 

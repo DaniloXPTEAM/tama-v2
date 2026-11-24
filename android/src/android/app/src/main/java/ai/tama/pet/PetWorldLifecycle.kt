@@ -4,6 +4,7 @@ import io.github.nanomuse.pet.PetLife
 import io.github.nanomuse.pet.PetStage
 import java.util.UUID
 import kotlin.random.Random
+import kotlinx.coroutines.flow.StateFlow
 
 /** Biological growth is independent of XP and of the six existing presentation assets. */
 enum class PetGrowthStage { EGG, HATCHLING, JUVENILE, ADULT }
@@ -47,11 +48,15 @@ internal data class PetWorldTiming(
         require(incubationMs > 0 && noticeLeadMs in 1..incubationMs)
         require(juvenileAgeMs > 0 && adultAgeMs > juvenileAgeMs && unfedDeathMs > 0 && memorialMs >= 0)
     }
+
+    fun deathAt(lastFedAt: Long): Long = PetWorldLifecycle.after(lastFedAt, unfedDeathMs)
+    fun memorialEndsAt(deathAt: Long): Long = PetWorldLifecycle.after(deathAt, memorialMs)
 }
 
 /** Implemented only in androidTest. There is no menu, intent or persisted switch for this clock policy. */
 internal interface PetWorldRehearsal {
     val worldTiming: PetWorldTiming
+    val worldClock: StateFlow<Long>? get() = null
 }
 
 internal object PetWorldLifecycle {

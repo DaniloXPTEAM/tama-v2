@@ -34,6 +34,24 @@ HABITAT_CUES = (
 )
 EGG_NAMES = ("pip-ovo-e-eclosao",)
 EGG_CUES = ("EGG", "NOTICE", "BIRTH", "HATCHED", "REOPENED", "STILL_SAVED")
+WORLD_NAMES = ("pip-ciclo-f1",)
+WORLD_CUES = (
+    "OVO",
+    "AVISO",
+    "PRONTO",
+    "ECLOSAO",
+    "FILHOTE",
+    "JUVENIL",
+    "COMER",
+    "BANHO",
+    "BRINCAR",
+    "DESCANSAR",
+    "ADULTO",
+    "REABERTO",
+    "MEMORIAL",
+    "NOVO_OVO_HISTORICO",
+    "SEM_DUPLICAR",
+)
 
 
 class EvidenceError(Exception):
@@ -46,9 +64,18 @@ def require(condition: bool, reason: str) -> None:
 
 
 def encode(
-    source: Path, output: Path, start: float, duration: float, width: int, quality: int, fps: int
+    source: Path,
+    output: Path,
+    start: float,
+    duration: float,
+    width: int,
+    quality: int,
+    fps: int,
+    *,
+    portrait: bool = False,
 ) -> None:
-    vf = f"crop=iw:trunc(iw*0.75/2)*2:0:(ih-oh)/2,scale={width}:-2,fps={fps}"
+    crop = "" if portrait else "crop=iw:trunc(iw*0.75/2)*2:0:(ih-oh)/2,"
+    vf = f"{crop}scale={width}:-2,fps={fps}"
     try:
         subprocess.run(
             [
@@ -124,9 +151,8 @@ def probe(path: Path, *, android_source: bool = False) -> tuple[int, int, float]
     )
 
 
-def capture_facts(raw: Path, out: Path, egg: bool) -> list[int]:
-    prefix = "egg-" if egg else ""
-    metrics = (raw / "metrics.txt").read_text().splitlines()
+def check_metrics(source: Path, destination: Path, egg: bool) -> None:
+    metrics = source.read_text().splitlines()
     keys = (
         ("egg_idle_ms", "egg_idle_app_cpu_ms", "egg_app_pss_kib", "egg_atlas_bytes")
         if egg
@@ -155,17 +181,16 @@ def capture_facts(raw: Path, out: Path, egg: bool) -> list[int]:
         ),
         "Unexpected gfxinfo format.",
     )
-    (out / f"{prefix}metrics.txt").write_text("\n".join(metrics) + "\n")
-    cues = (raw / "cues.txt").read_text().splitlines()
-    observed = [re.fullmatch(r"(\d{1,6}) ([A-Z_]+)", line) for line in cues]
-    require(
-        all(observed) and tuple(c[2] for c in observed) == (EGG_CUES if egg else HABITAT_CUES),
-        "Missing or unexpected capture cues.",
-    )
-    times = [int(c[1]) for c in observed]
-    require(
-        times == sorted(set(times)) and times[0] < 1000, "Capture cues out of order or late start."
-    )
+    destination.write_text("\n".join(metrics) + "\n")
+
+
+def capture_facts(raw: Path, out: Path, egg: bool) -> list[int]:
+    prefix = "egg-" if egg else ""
+    check_metrics(raw / "metrics.txt", out / f"{prefix}metrics.txt", egg)
+    recorded = raw / "metrics-recorded.txt"
+    if not egg and recorded.exists():
+        check_metrics(recorded, out / "metrics-recorded.txt", False)
+    times = read_cues(raw, out, EGG_CUES if egg else HABITAT_CUES, f"{prefix}cues.txt")
     if egg:
         require(
             times[1] - times[0] >= 62_800 and times[2] - times[1] >= 1_600,
@@ -177,12 +202,36 @@ def capture_facts(raw: Path, out: Path, egg: bool) -> list[int]:
         )
     else:
         require(times[1] - times[0] >= 64_000, "Required untouched Habitat interval not recorded.")
-    (out / f"{prefix}cues.txt").write_text("\n".join(cues) + "\n")
     return times
 
 
-def package(raw: Path, out: Path, egg: bool = False) -> None:
-    times = capture_facts(raw, out, egg)
+def read_cues(raw: Path, out: Path, expected: tuple[str, ...], filename: str) -> list[int]:
+    cues = (raw / "cues.txt").read_text().splitlines()
+    observed = [re.fullmatch(r"(\d{1,6}) ([A-Z_]+)", line) for line in cues]
+    require(
+        all(observed) and tuple(c[2] for c in observed if c) == expected,
+        "Missing or unexpected capture cues.",
+    )
+    times = [int(c[1]) for c in observed if c]
+    require(
+        times == sorted(set(times)) and times[0] < 1000, "Capture cues out of order or late start."
+    )
+    (out / filename).write_text("\n".join(cues) + "\n")
+    return times
+
+
+def package(raw: Path, out: Path, egg: bool = False, world: bool = False) -> None:
+    if world:
+        times = read_cues(raw, out, WORLD_CUES, "world-cycle-cues.txt")
+        require(
+            times[1] - times[0] >= 7_100
+            and times[2] - times[1] >= 2_150
+            and times[4] - times[3] >= 4_100
+            and times[-1] >= 30_000,
+            "The Android cycle recording did not cover its required intervals.",
+        )
+    else:
+        times = capture_facts(raw, out, egg)
     source = raw / "recording.mp4"
     require(64_000 < source.stat().st_size < 32_000_000, "Recorder file outside size bounds.")
     width, height, length = probe(source, android_source=True)
@@ -190,12 +239,16 @@ def package(raw: Path, out: Path, egg: bool = False) -> None:
         480 <= width <= 1080 and 800 <= height <= 1920 and 0.53 <= width / height <= 0.60,
         f"Unexpected Android portrait dimensions: width={width} height={height}.",
     )
-    end_margin = 450 if egg else 2_600
+    end_margin = 1_450 if world else 450 if egg else 2_600
     require(
-        65 < length < 104 and times[-1] + end_margin < length * 1_000,
+        (34 if world else 65) < length < (79 if world else 104)
+        and times[-1] + end_margin < length * 1_000,
         f"Recording did not cover the final cue: duration_s={length:.3f} final_ms={times[-1]}.",
     )
-    if egg:
+    if world:
+        names = WORLD_NAMES
+        cuts = ((0.650, (times[-1] + end_margin) / 1_000 - 0.650),)
+    elif egg:
         names = EGG_NAMES
         cuts = ((1.0, (times[-1] + end_margin) / 1_000 - 1.0),)
     else:
@@ -204,7 +257,7 @@ def package(raw: Path, out: Path, egg: bool = False) -> None:
         cuts = ((1.0, 60.0), (reactions, (times[-1] + end_margin) / 1_000 - reactions))
     for name, (start, duration) in zip(names, cuts, strict=True):
         path = out / f"{name}.mp4"
-        encode(source, path, start, duration, 720, 20, 24)
+        encode(source, path, start, duration, 720, 20, 24, portrait=world)
         require(abs(probe(path)[2] - duration) < 0.15, f"Unexpected duration for {name}.")
         print(
             f"{name}: {path.stat().st_size} bytes, {duration:.3f}s, SHA-256 {hashlib.sha256(path.read_bytes()).hexdigest()}."
@@ -215,14 +268,17 @@ def package(raw: Path, out: Path, egg: bool = False) -> None:
         preview = out / f"{name}.portable.json"
         tmp = out / "preview-tmp.mp4"
         try:
-            for width, quality, fps in (
+            sizes = (
                 (480, 28, 20),
                 (416, 31, 18),
                 (384, 34, 16),
                 (352, 36, 15),
                 (320, 40, 12),
-            ):
-                encode(source, tmp, *cut, width, quality, fps)
+            )
+            if world:
+                sizes += ((288, 41, 12), (252, 43, 10))
+            for width, quality, fps in sizes:
+                encode(source, tmp, *cut, width, quality, fps, portrait=world)
                 data = tmp.read_bytes()
                 require(
                     abs(probe(tmp)[2] - cut[1]) < 0.15, "Portable trim lost frames at an endpoint."
@@ -251,7 +307,7 @@ def package(raw: Path, out: Path, egg: bool = False) -> None:
 
 
 def emit(path: Path, name: str, page: int) -> None:
-    assert name in HABITAT_NAMES + EGG_NAMES and 0 <= page < PAGES
+    assert name in HABITAT_NAMES + EGG_NAMES + WORLD_NAMES and 0 <= page < PAGES
     data = path.read_bytes()
     assert 2_000 < len(data) <= PREVIEW_LIMIT and set(json.loads(data)) == {name}
     prefix = f"tama-pip-{name}-clip"
@@ -268,12 +324,13 @@ if __name__ == "__main__":
     try:
         args = sys.argv[1:]
         egg = bool(args and args[-1] == "--egg")
-        if egg:
+        world = bool(args and args[-1] == "--world")
+        if egg or world:
             args.pop()
         if args[0] == "emit":
             emit(Path(args[1]), args[2], int(args[3]))
         else:
-            package(Path(args[0]), Path(args[1]), egg)
+            package(Path(args[0]), Path(args[1]), egg, world)
     except EvidenceError as err:
         print(f"::error title=Pip evidence::{err}")
         sys.exit(1)

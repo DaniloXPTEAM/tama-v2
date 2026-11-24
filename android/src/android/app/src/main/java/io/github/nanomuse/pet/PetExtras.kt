@@ -44,24 +44,27 @@ private fun hoursCeiling(milliseconds: Long): Long =
     milliseconds.coerceAtLeast(0L).let { it / PetDecay.HOUR_MS + if (it % PetDecay.HOUR_MS == 0L) 0L else 1L }
 
 @Composable
-internal fun PetFeedingNotice(life: PetLife, now: Long) {
-    val hours = hoursCeiling(PetLifeRules.untilDeath(life, now))
+internal fun PetFeedingNotice(life: PetLife, now: Long, remainingMs: Long? = null) {
+    val hours = hoursCeiling(remainingMs ?: PetLifeRules.untilDeath(life, now))
     Surface(shape = RoundedCornerShape(18.dp), color = MuseTones.surface, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
         Column(Modifier.padding(16.dp)) {
             Text(stringResource(R.string.nm_pet_generation, life.generation), fontWeight = FontWeight.Medium, fontSize = 13.sp)
             Spacer(Modifier.height(4.dp))
             Text(stringResource(R.string.nm_pet_feed_remaining, hours), fontSize = 13.sp,
                 color = if (hours <= 24) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
-            Spacer(Modifier.height(4.dp))
-            Text(stringResource(R.string.nm_pet_feed_rule), fontSize = 12.sp, lineHeight = 17.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (remainingMs == null) {
+                Spacer(Modifier.height(4.dp))
+                Text(stringResource(R.string.nm_pet_feed_rule), fontSize = 12.sp, lineHeight = 17.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }
 
 @Composable
-internal fun PetMemorial(life: PetLife, now: Long) {
-    val end = PetLifeRules.griefEndsAt(life.deathAt ?: return)
+internal fun PetMemorial(life: PetLife, now: Long, memorialEndsAt: Long? = null) {
+    val death = life.deathAt ?: return
+    val end = memorialEndsAt ?: PetLifeRules.griefEndsAt(death)
     val remaining = if (now >= end) 0L else end - now.coerceAtLeast(0L)
     Image(
         painter = painterResource(R.drawable.tama_pet_ghost),

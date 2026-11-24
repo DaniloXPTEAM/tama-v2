@@ -61,6 +61,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -121,6 +122,13 @@ private enum class HabitatCare(val title: Int, val icon: ImageVector, val tint: 
     EVOLVE(R.string.nm_habitat_evolve, Icons.Outlined.Upgrade, Color(0xFF8E5607), Color(0xFFFFE9AE)),
 }
 
+internal enum class PipIncubationBeat { WAITING, NOTICE, READY, HATCHING }
+
+// The preview supplies reviewed source art only in instrumentation, not in the installed Test UI.
+internal val LocalPipIncubation = staticCompositionLocalOf<
+    (@Composable (PipIncubationBeat, () -> Unit, () -> Unit) -> Unit)?
+> { null }
+
 /** Bespoke presentation in Android Test; the caller owns the existing life and visibility loop. */
 @Composable
 internal fun HabitatScreen(
@@ -150,6 +158,12 @@ internal fun HabitatScreen(
     val photo = photoFile.takeIf { hasPhoto }
     val pip = showsPip(appearance.look)
     val sceneRatio = if (LocalDensity.current.fontScale > 1.25f) 1.52f else 1.86f
+    val timing = PetStore.rehearsal(context)?.worldTiming
+    val incubation = if (timing != null) LocalPipIncubation.current else null
+    val creature = state.world
+    var playingBirth by remember(creature?.id) { mutableStateOf(false) }
+    val showCare = state.allowsCare && !playingBirth
+    val feedingMs = timing?.deathAt(state.life.lastFedAt)?.let { (it - now).coerceAtLeast(0) }
 
     fun save(next: HabitatAppearance) {
         HabitatPreferences.write(app, next)
@@ -199,14 +213,29 @@ internal fun HabitatScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    HabitatHeader(onBack, state.allowsCare, state.archives.isNotEmpty()) { panel = it }
-                    HabitatTitle(onLooks = { panel = HabitatPanel.LOOKS }, showLooks = state.allowsCare)
+                    HabitatHeader(onBack, showCare, state.archives.isNotEmpty()) { panel = it }
+                    HabitatTitle(onLooks = { panel = HabitatPanel.LOOKS }, showLooks = showCare)
                     if (state.life.grieving) {
-                        PetMemorial(state.life, now)
-                    } else if (state.incubating) {
-                        // A live egg uses approved media, not the rig or the old character art.
-                        // There is no egg policy/asset enabled in a distributable Test build yet.
-                        if (panel == HabitatPanel.ARCHIVES) PetArchiveCard(state.archives)
+                        PetMemorial(state.life, now, state.life.deathAt?.let { timing?.memorialEndsAt(it) })
+                    } else if (!showCare) {
+                        if (incubation != null && creature != null) {
+                            val beat = when {
+                                playingBirth -> PipIncubationBeat.HATCHING
+                                creature.readyToHatch(now) -> PipIncubationBeat.READY
+                                creature.awaitingBirthNotice(now) -> PipIncubationBeat.NOTICE
+                                else -> PipIncubationBeat.WAITING
+                            }
+                            Box(Modifier.fillMaxWidth().aspectRatio(sceneRatio).clip(RoundedCornerShape(24.dp))) {
+                                HabitatRoomArt(appearance.visibleRoom(hasPhoto), photo, revision, Modifier.matchParentSize())
+                                incubation(beat, {
+                                    // Persist the birth before the first frame. No animation flag on disk.
+                                    if (beat == PipIncubationBeat.READY && PetStore.hatch(context, creature.id)) {
+                                        playingBirth = true
+                                    }
+                                }, { playingBirth = false })
+                            }
+                            PetArchiveCard(state.archives)
+                        }
                     } else {
                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             HabitatSceneSummary(state, Modifier.fillMaxWidth())
@@ -237,7 +266,7 @@ internal fun HabitatScreen(
                                 HabitatCare.EVOLVE -> panel = HabitatPanel.EVOLUTION
                             }
                         }
-                        HabitatStatus(state, now, moodLabel) { panel = HabitatPanel.STATUS }
+                        HabitatStatus(feedingMs ?: PetLifeRules.untilDeath(state.life, now), moodLabel) { panel = HabitatPanel.STATUS }
                         HabitatTabs(tab) { tab = it }
                         when (tab) {
                             HabitatTab.ROOM -> HabitatRoomSettings(
@@ -273,7 +302,7 @@ internal fun HabitatScreen(
     }
 
     // A transition into the memorial immediately removes all care and customization controls.
-    if (state.allowsCare) {
+    if (showCare) {
         if (expanded) {
             Dialog(onDismissRequest = { expanded = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
                 BoxWithConstraints(Modifier.widthIn(max = 940.dp).padding(8.dp)) {
@@ -295,7 +324,7 @@ internal fun HabitatScreen(
             HabitatDetails(selected.title, { panel = null }) {
                 when (selected) {
                     HabitatPanel.STATUS -> {
-                        PetFeedingNotice(state.life, now)
+                        PetFeedingNotice(state.life, now, remainingMs = feedingMs)
                         NeedsCard(state.needs)
                         state.world?.let { creature ->
                             HabitatPetDetails(state.life.name, creature, now) { name ->
@@ -467,9 +496,8 @@ private fun HabitatPetDetails(name: String, creature: PetWorldCreature, now: Lon
 }
 
 @Composable
-private fun HabitatStatus(state: PetState, now: Long, moodLabel: Int, onClick: () -> Unit) {
+private fun HabitatStatus(remaining: Long, moodLabel: Int, onClick: () -> Unit) {
     val palette = habitatPalette
-    val remaining = PetLifeRules.untilDeath(state.life, now)
     val hours = (remaining / 3_600_000L + if (remaining % 3_600_000L > 0) 1 else 0).coerceAtMost(72L)
     Surface(onClick = onClick, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(13.dp),
         color = palette.wash, contentColor = palette.accent, border = BorderStroke(1.dp, palette.line)) {

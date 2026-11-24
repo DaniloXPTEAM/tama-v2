@@ -93,6 +93,14 @@ object PetStore {
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    private fun isWorldTest(context: Context): Boolean =
+        BuildConfig.APPLICATION_ID == TEST_APP && context.packageName == TEST_APP
+
+    internal fun rehearsal(context: Context): PetWorldRehearsal? =
+        if (isWorldTest(context)) context.applicationContext as? PetWorldRehearsal else null
+
+    internal fun now(context: Context): Long = rehearsal(context)?.worldClock?.value ?: System.currentTimeMillis()
+
     private fun identity(context: Context, fallback: String = "TAMA AI"): String =
         runCatching { NanoMuseIdentity.name(context).trim().take(120) }
             .getOrNull()?.takeIf { it.isNotEmpty() } ?: fallback
@@ -104,12 +112,12 @@ object PetStore {
      * time: an unattended phone must not manufacture an endless chain of unseen generations.
      */
     @Synchronized
-    fun load(context: Context, nowMillis: Long = System.currentTimeMillis()) {
+    fun load(context: Context, nowMillis: Long = now(context)) {
         val now = nowMillis.coerceAtLeast(0L)
         val p = prefs(context)
         // nanoMuse: Test-only, with policy injection only via a Context implemented in androidTest.
-        val worldEnabled = BuildConfig.APPLICATION_ID == TEST_APP && context.packageName == TEST_APP
-        val timing = if (worldEnabled) (context.applicationContext as? PetWorldRehearsal)?.worldTiming else null
+        val worldEnabled = isWorldTest(context)
+        val timing = rehearsal(context)?.worldTiming
         var migratedTurnDay: Long? = null
         var newWorld = false
         val before = if (!loaded) {
@@ -189,7 +197,7 @@ object PetStore {
         // The Test creature's saved name is independent of the assistant's profile.
         val named = if (worldEnabled || before.life.grieving) before.life else before.life.copy(name = identity(context, before.life.name))
         val life = if (timing == null) PetLifeRules.reconcile(named, now) else {
-            val due = PetWorldLifecycle.after(named.lastFedAt, timing.unfedDeathMs)
+            val due = timing.deathAt(named.lastFedAt)
             if (named.grieving || now < due) named else named.copy(deathAt = due)
         }
         val newDeath = before.life.deathAt == null && life.deathAt != null
@@ -212,7 +220,7 @@ object PetStore {
         )
 
         val memorialFinished = if (timing == null) PetLifeRules.griefFinished(life, now) else
-            life.deathAt?.let { now >= PetWorldLifecycle.after(it, timing.memorialMs) } == true
+            life.deathAt?.let { now >= timing.memorialEndsAt(it) } == true
         if (memorialFinished && life.generation < Long.MAX_VALUE) {
             val archive = PetArchive(life, base.progress, base.needs, base.wardrobe, base.streak, base.memory, base.curiosity, base.diary, base.world)
             val generation = life.generation + 1L
@@ -265,7 +273,7 @@ object PetStore {
     fun currentXp(): Long = _state.value.progress.xp
 
     @Synchronized
-    fun setVisible(context: Context, visible: Boolean, nowMillis: Long = System.currentTimeMillis()) {
+    fun setVisible(context: Context, visible: Boolean, nowMillis: Long = now(context)) {
         if (screenVisible == visible) return
         load(context, nowMillis)
         screenVisible = visible
@@ -273,7 +281,7 @@ object PetStore {
 
     /** A run started in grief can never pay a later generation. */
     @Synchronized
-    fun generationForRun(context: Context, nowMillis: Long = System.currentTimeMillis()): Long {
+    fun generationForRun(context: Context, nowMillis: Long = now(context)): Long {
         load(context, nowMillis)
         return if (!_state.value.allowsCare) -1L else _state.value.life.generation
     }
@@ -332,7 +340,7 @@ object PetStore {
         context: Context,
         event: PetEvent,
         eventId: String,
-        nowMillis: Long = System.currentTimeMillis(),
+        nowMillis: Long = now(context),
         expectedGeneration: Long? = null,
     ): PetState {
         load(context, nowMillis)
@@ -355,7 +363,7 @@ object PetStore {
     fun care(
         context: Context,
         need: PetCareAction,
-        nowMillis: Long = System.currentTimeMillis(),
+        nowMillis: Long = now(context),
         expectedGeneration: Long? = null,
     ): PetState = performCare(context, need, nowMillis, expectedGeneration).state
 
@@ -365,7 +373,7 @@ object PetStore {
     internal fun performCare(
         context: Context,
         need: PetCareAction,
-        nowMillis: Long = System.currentTimeMillis(),
+        nowMillis: Long = now(context),
         expectedGeneration: Long? = null,
     ): CareReceipt {
         load(context, nowMillis)
@@ -394,7 +402,7 @@ object PetStore {
 
     /** At most one hatch per ID. Commit the birth before a player can see its animation. */
     @Synchronized
-    internal fun hatch(context: Context, expectedId: java.util.UUID, nowMillis: Long = System.currentTimeMillis()): Boolean {
+    internal fun hatch(context: Context, expectedId: java.util.UUID, nowMillis: Long = now(context)): Boolean {
         load(context, nowMillis)
         val before = _state.value
         val egg = before.world?.takeIf { it.id == expectedId && before.incubating } ?: return false
@@ -420,7 +428,7 @@ object PetStore {
     }
 
     @Synchronized
-    internal fun rename(context: Context, expectedId: java.util.UUID, input: String, nowMillis: Long = System.currentTimeMillis()): Boolean {
+    internal fun rename(context: Context, expectedId: java.util.UUID, input: String, nowMillis: Long = now(context)): Boolean {
         val name = PetWorldLifecycle.validName(input) ?: return false
         load(context, nowMillis)
         val before = _state.value
@@ -433,7 +441,7 @@ object PetStore {
 
     /** Only a completed, valid wash mutates hygiene. Animation and rewards are not part of this edit. */
     @Synchronized
-    internal fun wash(context: Context, expectedGeneration: Long, nowMillis: Long = System.currentTimeMillis()): Boolean {
+    internal fun wash(context: Context, expectedGeneration: Long, nowMillis: Long = now(context)): Boolean {
         load(context, nowMillis)
         val before = _state.value
         val world = before.world ?: return false
@@ -448,7 +456,7 @@ object PetStore {
     fun wear(
         context: Context,
         outfit: PetOutfit,
-        nowMillis: Long = System.currentTimeMillis(),
+        nowMillis: Long = now(context),
         expectedGeneration: Long? = null,
     ): PetState {
         load(context, nowMillis)
@@ -469,7 +477,7 @@ object PetStore {
     fun activity(
         context: Context,
         activity: PetActivity,
-        nowMillis: Long = System.currentTimeMillis(),
+        nowMillis: Long = now(context),
         expectedGeneration: Long? = null,
     ): ActivityOutcome {
         load(context, nowMillis)
@@ -507,7 +515,7 @@ object PetStore {
         number: Int?,
         sessionId: String,
         generation: Long,
-        nowMillis: Long = System.currentTimeMillis(),
+        nowMillis: Long = now(context),
     ): MiniGameOutcome {
         load(context, nowMillis)
         val before = _state.value
@@ -529,7 +537,7 @@ object PetStore {
     }
 
     @Synchronized
-    fun touch(context: Context, nowMillis: Long = System.currentTimeMillis()) = load(context, nowMillis)
+    fun touch(context: Context, nowMillis: Long = now(context)) = load(context, nowMillis)
 
     private fun publish(state: PetState) {
         _state.value = state

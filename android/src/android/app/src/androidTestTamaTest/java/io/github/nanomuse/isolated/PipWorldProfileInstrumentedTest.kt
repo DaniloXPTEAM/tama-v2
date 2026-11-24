@@ -51,6 +51,12 @@ class PipWorldProfileInstrumentedTest {
         requireIsolatedEmulator()
         assertEquals("ai.tama.assistant.tamav2test", app.packageName)
         assertTrue(Build.VERSION.SDK_INT >= 28)
+        val hasRecorder = InstrumentationRegistry.getArguments().getString("tama_profile_recorded") == "true"
+        fun checkRecorder() {
+            assertEquals("The Android recorder must match the requested sample", hasRecorder,
+                shell("pidof screenrecord").trim().matches(Regex("[0-9]+(?: [0-9]+)*")))
+        }
+        checkRecorder()
         val assets = instrumentation.context.assets
         val report = File(app.cacheDir, "tama-world-profile.txt")
         report.writeText("scope=renderer_probe_shared_256_alpha_art_33ms_invalidation\n")
@@ -99,6 +105,7 @@ class PipWorldProfileInstrumentedTest {
                 activity.scenario.onActivity {
                     if (drawable is Animatable) assertTrue("Player did not start in $mode", drawable.isRunning)
                 }
+                checkRecorder()
                 val gfx = "dumpsys gfxinfo ${app.packageName}"
                 shell("$gfx reset")
                 activity.scenario.onActivity { view.resetSample() }
@@ -112,6 +119,7 @@ class PipWorldProfileInstrumentedTest {
                 assertTrue("No measured frames for $mode", rows.any { it.startsWith("Total frames rendered") && it.substringAfter(": ").toInt() > 0 })
                 var sample = ""
                 activity.scenario.onActivity { sample = view.sample() }
+                checkRecorder()
                 report.appendText("[$mode]\nwall_ms=$wall\napp_cpu_ms=$spent\npss_kib=$pss\n$sample\n${rows.joinToString("\n")}\n")
             } finally {
                 activity.scenario.onActivity { view.finish() }
