@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.nanomuse.isolated
 
-import ai.tama.pet.PetGifAsset
-import ai.tama.pet.PetGifView
-import ai.tama.pet.decodePetGif
+import ai.tama.pet.PetAnimatedAsset
+import ai.tama.pet.PetAnimatedView
+import ai.tama.pet.decodePetAnimation
 import android.content.Context
 import android.content.res.AssetManager
 import android.graphics.Bitmap
@@ -94,7 +94,7 @@ class PipClipPlaybackInstrumentedTest {
         }
         measure("static_control")
         val gifFirst = CountDownLatch(1)
-        val gifFile = PetGifAsset(assets, "pet/clips/egg-probe.gif", 6_300L)
+        val gifFile = PetAnimatedAsset(assets, "pet/clips/egg-probe.gif", 6_300L)
         val preview = ImageDecoder.decodeBitmap(ImageDecoder.createSource(assets, gifFile.file)) { d, _, _ ->
             d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         }
@@ -105,11 +105,11 @@ class PipClipPlaybackInstrumentedTest {
             assertTrue(Color.alpha(preview.getPixel(128, 128)) > 0)
         } finally { preview.recycle() }
         val startDecode = SystemClock.elapsedRealtime()
-        val drawable = checkNotNull(decodePetGif(gifFile))
+        val drawable = checkNotNull(decodePetAnimation(gifFile))
         report.appendText("gif_decode_ms=${SystemClock.elapsedRealtime() - startDecode}\n")
-        lateinit var gif: PetGifView
+        lateinit var gif: PetAnimatedView
         activity.scenario.onActivity { host ->
-            gif = PetGifView(host)
+            gif = PetAnimatedView(host)
             actor.addView(gif, FrameLayout.LayoutParams(-1, -1))
             gif.play(drawable, true, { gifFirst.countDown() }, {})
         }

@@ -4,7 +4,7 @@ import ai.tama.pet.LocalPipClipLibrary
 import ai.tama.pet.PetClip
 import ai.tama.pet.PetClipCatalogKey
 import ai.tama.pet.PetClipVisibleKey
-import ai.tama.pet.PetGifAsset
+import ai.tama.pet.PetAnimatedAsset
 import ai.tama.pet.PetGrowthStage
 import ai.tama.pet.PetWorldSpecies
 import android.animation.ValueAnimator
@@ -66,7 +66,7 @@ class PipClipHabitatInstrumentedTest {
     }
 
     private fun show() {
-        val qa = PetGifAsset(runner.context.assets, "pet/clips/qa-receipt.gif", 3_000L)
+        val qa = PetAnimatedAsset(runner.context.assets, "pet/clips/qa-receipt.gif", 3_000L)
         val media = mapOf(PetClipCatalogKey(PetWorldSpecies.PIP_DRAGON, PetGrowthStage.JUVENILE) to
             listOf(PetClip.IDLE, PetClip.EAT, PetClip.BATH, PetClip.HOP).associateWith { qa })
         compose.setContent {

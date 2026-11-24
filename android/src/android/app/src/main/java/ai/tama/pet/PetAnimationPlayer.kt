@@ -4,6 +4,7 @@ package ai.tama.pet
 import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.AssetManager
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.ImageDecoder
 import android.graphics.drawable.Animatable2
@@ -42,23 +43,27 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.withContext
 
 /** The artwork, including its anchor, is baked on a common square canvas. No user/profile paths. */
-internal data class PetGifAsset(val assets: AssetManager, val file: String, val durationMs: Long) {
+internal data class PetAnimatedAsset(val assets: AssetManager, val file: String, val durationMs: Long) {
     init {
-        require(file.startsWith("pet/clips/") && file.endsWith(".gif") && ".." !in file)
+        require(file.matches(assetPath))
         require(durationMs in 1L..15_000L)
+    }
+
+    private companion object {
+        val assetPath = Regex("pet/(?:clips|pip-care)/[a-z0-9-]+\\.(?:gif|webp)")
     }
 }
 
-internal class PetClipSession(media: Map<PetClip, PetGifAsset>) {
+internal class PetClipSession(media: Map<PetClip, PetAnimatedAsset>, val standIn: Bitmap? = null) {
     val media = media.toMap()
     val controller = PetAnimationController(media.keys)
 }
 
-// No released library is registered until the compositing/age art is reviewed. The instrumented
-// Test Habitat can register its own fixtures without copying them into either production APK.
+// An explicit override supplies isolated instrumentation assets. Null uses the optional Test
+// care preview; an empty override keeps the legacy rig. Neither override changes pet state.
 internal val PetClipVisibleKey = SemanticsPropertyKey<PetClip>("PetClipVisible")
 internal data class PetClipCatalogKey(val species: PetWorldSpecies, val stage: PetGrowthStage)
-internal val LocalPipClipLibrary = staticCompositionLocalOf<Map<PetClipCatalogKey, Map<PetClip, PetGifAsset>>> { emptyMap() }
+internal val LocalPipClipLibrary = staticCompositionLocalOf<Map<PetClipCatalogKey, Map<PetClip, PetAnimatedAsset>>?> { null }
 
 /** A single lifecycle owner for idle, care and egg clips. A missing clip uses the supplied poster. */
 @Composable
@@ -79,7 +84,7 @@ internal fun PetClipActor(
         val scale = currentCoroutineContext()[MotionDurationScale]
         snapshotFlow { (scale?.scaleFactor ?: 1f) > 0f && ValueAnimator.areAnimatorsEnabled() }.collect { motion = it }
     }
-    val focused = active && motion && nativePetGifAvailable()
+    val focused = active && motion && nativePetAnimationAvailable()
     DisposableEffect(controller, focused) {
         if (focused) controller.attach(owner, ambient)
         onDispose {
@@ -101,7 +106,7 @@ internal fun PetClipActor(
         }
     }
     Box(modifier) {
-        if (nativePetGifAvailable() && item != null && media != null) {
+        if (nativePetAnimationAvailable() && item != null && media != null) {
             PetAnimationPlayer(media, item, Modifier.matchParentSize(), onFinished = { playback, failed ->
                 if (controller.finished(playback, failed) && playback.clip == PetClip.EGG_HATCH) completeHatch()
             }, poster = poster)
@@ -117,26 +122,26 @@ internal fun PetClipActor(
 @RequiresApi(28)
 @Composable
 internal fun PetAnimationPlayer(
-    asset: PetGifAsset,
+    asset: PetAnimatedAsset,
     playback: PetPlayback,
     modifier: Modifier = Modifier,
     onFinished: (PetPlayback, Boolean) -> Unit,
     poster: @Composable () -> Unit,
 ) {
-    var video by remember { mutableStateOf<PetGifView?>(null) }
-    var visibleFrame by remember(video) { mutableStateOf<PetPlayback?>(null) }
+    var actorView by remember { mutableStateOf<PetAnimatedView?>(null) }
+    var visibleFrame by remember(actorView) { mutableStateOf<PetPlayback?>(null) }
     val finished by rememberUpdatedState(onFinished)
-    DisposableEffect(video) {
-        val current = video
+    DisposableEffect(actorView) {
+        val current = actorView
         onDispose { current?.release() }
     }
-    LaunchedEffect(video, asset, playback) {
-        val view = video ?: return@LaunchedEffect
+    LaunchedEffect(actorView, asset, playback) {
+        val view = actorView ?: return@LaunchedEffect
         // The native end listener binds to the Looper of the registering thread, not the one
         // that decoded the asset. A Compose effect can inherit a caller/test coroutine context.
         withContext(Dispatchers.Main.immediate) {
             view.hold()
-            val next = withContext(Dispatchers.IO) { decodePetGif(asset) }
+            val next = withContext(Dispatchers.IO) { decodePetAnimation(asset) }
             if (next == null) {
                 finished(playback, true)
                 return@withContext
@@ -159,12 +164,12 @@ internal fun PetAnimationPlayer(
     }
     Box(modifier.semantics { if (visibleFrame == playback) this[PetClipVisibleKey] = playback.clip }) {
         if (visibleFrame == null) poster()
-        AndroidView(factory = { PetGifView(it).also { view -> video = view } }, modifier = Modifier.fillMaxSize())
+        AndroidView(factory = { PetAnimatedView(it).also { view -> actorView = view } }, modifier = Modifier.fillMaxSize())
     }
 }
 
 @RequiresApi(28)
-internal fun decodePetGif(asset: PetGifAsset): AnimatedImageDrawable? = try {
+internal fun decodePetAnimation(asset: PetAnimatedAsset): AnimatedImageDrawable? = try {
     ImageDecoder.decodeDrawable(ImageDecoder.createSource(asset.assets, asset.file)) { _, header, _ ->
         require(header.isAnimated && header.size.width == header.size.height && header.size.width in 1..512)
     } as? AnimatedImageDrawable
@@ -175,7 +180,7 @@ internal fun decodePetGif(asset: PetGifAsset): AnimatedImageDrawable? = try {
 }
 
 @RequiresApi(28)
-internal class PetGifView(context: Context) : ImageView(context) {
+internal class PetAnimatedView(context: Context) : ImageView(context) {
     private var firstDraw: (() -> Unit)? = null
     private var completion: (() -> Unit)? = null
     init { scaleType = ScaleType.FIT_CENTER }
@@ -185,7 +190,7 @@ internal class PetGifView(context: Context) : ImageView(context) {
         next.repeatCount = if (loop) AnimatedImageDrawable.REPEAT_INFINITE else 0
         if (!loop) next.registerAnimationCallback(object : Animatable2.AnimationCallback() {
             override fun onAnimationEnd(drawable: Drawable) {
-                if (this@PetGifView.drawable === drawable) {
+                if (this@PetAnimatedView.drawable === drawable) {
                     val notify = completion
                     completion = null
                     notify?.invoke()
@@ -223,4 +228,4 @@ internal class PetGifView(context: Context) : ImageView(context) {
 
 /** API 26/27 retain the original poster/actor. No native animated drawable is created there. */
 @ChecksSdkIntAtLeast(api = 28)
-internal fun nativePetGifAvailable(): Boolean = Build.VERSION.SDK_INT >= 28
+internal fun nativePetAnimationAvailable(): Boolean = Build.VERSION.SDK_INT >= 28

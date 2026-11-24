@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
@@ -368,9 +369,13 @@ internal fun PipFigure(
         if (custom == null && clips != null) {
             PetClipActor(
                 clips, if (pose == PipPose.DOZING) PetClip.SLEEP else PetClip.IDLE, active,
-                vary = pose == PipPose.CALM || pose == PipPose.CONTENT, modifier = Modifier.matchParentSize(),
+                // The care pack already includes sitting in its ambient loop.
+                vary = clips.standIn == null && (pose == PipPose.CALM || pose == PipPose.CONTENT),
+                modifier = Modifier.matchParentSize(),
             ) {
-                Image(painterResource(stage.habitatDrawable()), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                val poster = remember(clips) { clips.standIn?.asImageBitmap() }
+                if (poster != null) Image(poster, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                else Image(painterResource(stage.habitatDrawable()), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
             }
         } else if (custom == null) {
             val drawing = rig

@@ -22,6 +22,13 @@ val appCustomization = Properties().apply {
 fun customizationValue(key: String): String =
     (appCustomization.getProperty(key) ?: "").replace("\"", "\\\"")
 
+// nanoMuse: opt-in artwork candidate, kept out of default builds and private delivery.
+val tamaHabitatCarePreview = providers.gradleProperty("tamaHabitatCarePreview").orNull == "true"
+check(!tamaHabitatCarePreview || (providers.gradleProperty("tamaTestInstrumentation").orNull == "true" &&
+    providers.gradleProperty("nm.abi").orNull == "x86_64" && System.getenv("TAMA_TEST_KEYSTORE_FILE").isNullOrBlank())) {
+    "Habitat artwork review needs an unsigned-for-delivery x86_64 Test guest with instrumentation"
+}
+
 android {
     namespace = "com.openminis.app"
     // [T-android-dynamic-island] Bumped 35→36 so the Android 16 (Baklava)
@@ -74,6 +81,7 @@ android {
         versionCode = 530
         versionName = "1.0.9-tama.1"
 
+        buildConfigField("boolean", "TAMA_HABITAT_CARE_PREVIEW", "false")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // System prompt prefix required by Anthropic for Claude Code OAuth
@@ -115,6 +123,7 @@ android {
             versionNameSuffix = "-teste.7" // distinguish this signed update without changing the normal app
             signingConfig = signingConfigs.findByName("tamaPrivateTest") ?: signingConfigs.getByName("debug")
             matchingFallbacks += listOf("debug")
+            buildConfigField("boolean", "TAMA_HABITAT_CARE_PREVIEW", tamaHabitatCarePreview.toString())
         }
         release {
             isMinifyEnabled = true
@@ -163,6 +172,7 @@ android {
     // without this it fails with "Cannot find the schema file in the assets
     // folder" no matter that the files exist on disk.
     sourceSets {
+        if (tamaHabitatCarePreview) getByName("tamaTest").assets.srcDir("src/tamaHabitatCarePreview/assets")
         getByName("androidTest") {
             assets.srcDirs("$projectDir/schemas")
         }

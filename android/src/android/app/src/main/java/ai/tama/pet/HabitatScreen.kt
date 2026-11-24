@@ -193,18 +193,21 @@ internal fun HabitatScreen(
     var playingBirth by remember(creature?.id) { mutableStateOf(false) }
     val showCare = state.allowsCare && !playingBirth
     val catalog = LocalPipClipLibrary.current
-    val bodyMedia = if (pip && showCare && nativePetGifAvailable()) creature?.stage?.let {
-        catalog[PetClipCatalogKey(creature.species, it)]
+    val canUseClips = pip && showCare && nativePetAnimationAvailable()
+    val preview = rememberPipCarePreview(app, canUseClips && catalog == null &&
+        matchesPipCareArt(state.progress.stage, creature?.species, creature?.stage))
+    val fixtureMedia = if (canUseClips) creature?.stage?.let {
+        catalog?.get(PetClipCatalogKey(creature.species, it))
     } else null
-    val clips = remember(creature?.id, creature?.stage, bodyMedia) {
-        bodyMedia?.takeIf { it.isNotEmpty() }?.let(::PetClipSession)
+    val clips = remember(state.life.generation, creature?.id, creature?.stage, fixtureMedia, preview) {
+        preview?.let { PetClipSession(it.media, it.standIn) } ?: fixtureMedia?.takeIf { it.isNotEmpty() }?.let { PetClipSession(it) }
     }
     // The same egg session stays mounted across the committed EGG -> HATCHLING transition.
-    val eggMedia = if (incubation != null && nativePetGifAvailable()) creature?.let {
-        catalog[PetClipCatalogKey(it.species, PetGrowthStage.EGG)]
+    val eggMedia = if (incubation != null && nativePetAnimationAvailable()) creature?.let {
+        catalog?.get(PetClipCatalogKey(it.species, PetGrowthStage.EGG))
     } else null
     val eggClips = remember(creature?.id, eggMedia) {
-        eggMedia?.takeIf { PetClip.EGG_IDLE in it && PetClip.EGG_HATCH in it }?.let(::PetClipSession)
+        eggMedia?.takeIf { PetClip.EGG_IDLE in it && PetClip.EGG_HATCH in it }?.let { PetClipSession(it) }
     }
     val feedingMs = timing?.deathAt(state.life.lastFedAt)?.let { (it - now).coerceAtLeast(0) }
 

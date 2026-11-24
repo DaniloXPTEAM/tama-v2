@@ -35,6 +35,14 @@ HABITAT_CUES = (
 EGG_NAMES = ("pip-ovo-e-eclosao",)
 EGG_CUES = ("EGG", "NOTICE", "BIRTH", "HATCHED", "REOPENED", "STILL_SAVED")
 WORLD_NAMES = ("pip-ciclo-f1",)
+CARE_CAPTURES = {
+    "care-art": (
+        "pip-cuidados-f1",
+        ("REPOUSO", "COMER", "VOLTOU_DO_COMER", "BANHO", "VOLTOU_DO_BANHO"),
+    ),
+    "care-walk": ("pip-marcha-f1", ("RIG_LEGADO", "ESQUERDA", "DIREITA", "PARADA")),
+}
+CARE_NAMES = tuple(value[0] for value in CARE_CAPTURES.values())
 WORLD_CUES = (
     "OVO",
     "AVISO",
@@ -220,8 +228,20 @@ def read_cues(raw: Path, out: Path, expected: tuple[str, ...], filename: str) ->
     return times
 
 
-def package(raw: Path, out: Path, egg: bool = False, world: bool = False) -> None:
-    if world:
+def package(
+    raw: Path, out: Path, egg: bool = False, world: bool = False, care: str | None = None
+) -> None:
+    if care:
+        name, labels = CARE_CAPTURES[care]
+        times = read_cues(raw, out, labels, f"{care}-cues.txt")
+        # Real-time Android actions and at least one visible final hold. This is not a storyboard.
+        intervals = [b - a for a, b in zip(times, times[1:], strict=False)]
+        minimum = (6300, 5400, 650, 5400) if care == "care-art" else (650, 4300, 4300)
+        require(
+            all(x >= y for x, y in zip(intervals, minimum, strict=True)),
+            "Care capture lost a phase.",
+        )
+    elif world:
         times = read_cues(raw, out, WORLD_CUES, "world-cycle-cues.txt")
         require(
             times[1] - times[0] >= 7_100
@@ -239,13 +259,16 @@ def package(raw: Path, out: Path, egg: bool = False, world: bool = False) -> Non
         480 <= width <= 1080 and 800 <= height <= 1920 and 0.53 <= width / height <= 0.60,
         f"Unexpected Android portrait dimensions: width={width} height={height}.",
     )
-    end_margin = 1_450 if world else 450 if egg else 2_600
+    end_margin = 820 if care else 1_450 if world else 450 if egg else 2_600
+    lower, upper = (9, 62) if care else (34, 79) if world else (65, 104)
     require(
-        (34 if world else 65) < length < (79 if world else 104)
-        and times[-1] + end_margin < length * 1_000,
+        lower < length < upper and times[-1] + end_margin < length * 1_000,
         f"Recording did not cover the final cue: duration_s={length:.3f} final_ms={times[-1]}.",
     )
-    if world:
+    if care:
+        names = (name,)
+        cuts = ((0.0, (times[-1] + end_margin) / 1_000),)
+    elif world:
         names = WORLD_NAMES
         cuts = ((0.650, (times[-1] + end_margin) / 1_000 - 0.650),)
     elif egg:
@@ -257,7 +280,7 @@ def package(raw: Path, out: Path, egg: bool = False, world: bool = False) -> Non
         cuts = ((1.0, 60.0), (reactions, (times[-1] + end_margin) / 1_000 - reactions))
     for name, (start, duration) in zip(names, cuts, strict=True):
         path = out / f"{name}.mp4"
-        encode(source, path, start, duration, 720, 20, 24, portrait=world)
+        encode(source, path, start, duration, 720, 20, 24, portrait=world or care is not None)
         require(abs(probe(path)[2] - duration) < 0.15, f"Unexpected duration for {name}.")
         print(
             f"{name}: {path.stat().st_size} bytes, {duration:.3f}s, SHA-256 {hashlib.sha256(path.read_bytes()).hexdigest()}."
@@ -275,10 +298,10 @@ def package(raw: Path, out: Path, egg: bool = False, world: bool = False) -> Non
                 (352, 36, 15),
                 (320, 40, 12),
             )
-            if world:
+            if world or care:
                 sizes += ((288, 41, 12), (252, 43, 10))
             for width, quality, fps in sizes:
-                encode(source, tmp, *cut, width, quality, fps, portrait=world)
+                encode(source, tmp, *cut, width, quality, fps, portrait=world or care is not None)
                 data = tmp.read_bytes()
                 require(
                     abs(probe(tmp)[2] - cut[1]) < 0.15, "Portable trim lost frames at an endpoint."
@@ -307,7 +330,7 @@ def package(raw: Path, out: Path, egg: bool = False, world: bool = False) -> Non
 
 
 def emit(path: Path, name: str, page: int) -> None:
-    assert name in HABITAT_NAMES + EGG_NAMES + WORLD_NAMES and 0 <= page < PAGES
+    assert name in HABITAT_NAMES + EGG_NAMES + WORLD_NAMES + CARE_NAMES and 0 <= page < PAGES
     data = path.read_bytes()
     assert 2_000 < len(data) <= PREVIEW_LIMIT and set(json.loads(data)) == {name}
     prefix = f"tama-pip-{name}-clip"
@@ -325,12 +348,13 @@ if __name__ == "__main__":
         args = sys.argv[1:]
         egg = bool(args and args[-1] == "--egg")
         world = bool(args and args[-1] == "--world")
+        care = args.pop() if args and args[-1] in CARE_CAPTURES else None
         if egg or world:
             args.pop()
         if args[0] == "emit":
             emit(Path(args[1]), args[2], int(args[3]))
         else:
-            package(Path(args[0]), Path(args[1]), egg, world)
+            package(Path(args[0]), Path(args[1]), egg, world, care)
     except EvidenceError as err:
         print(f"::error title=Pip evidence::{err}")
         sys.exit(1)

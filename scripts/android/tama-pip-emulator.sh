@@ -33,6 +33,8 @@ app=ai.tama.assistant.tamav2test
 apks=android/src/android/app/build/outputs/apk
 upgrade_only=${TAMA_WORLD_UPGRADE_ONLY:-false}
 clips_only=${TAMA_WORLD_CLIPS_ONLY:-false}
+care_preview=${TAMA_HABITAT_CARE_PREVIEW:-false}
+if [[ $care_preview == true ]]; then [[ $clips_only == true ]]; fi
 if [[ $clips_only == true ]]; then
     [[ ${TAMA_WORLD_REHEARSAL:-false} == true && $upgrade_only != true && ${TAMA_WORLD_UI_ONLY:-false} != true && ${TAMA_WORLD_PROFILE_ONLY:-false} != true ]]
 fi
@@ -64,6 +66,28 @@ for pair in "tamaTest:$app" "androidTest/tamaTest:$app.test"; do
             printf 'clip_fixtures_present_in_instrumentation=true\n' >> "$out/world-apk.txt"
         fi
         sed -n "s/^package: .*versionCode='\([^']*\)' versionName='\([^']*\)'.*/version_code=\1 version_name=\2/p" <<< "$badging" >> "$out/world-apk.txt"
+    fi
+    pack_assets=$(unzip -Z1 "$apk" | awk '/^assets\/pet\/pip-care\// {print}')
+    if [[ $care_preview == true && $expected == "$app" ]]; then
+        python3 - "$apk" >> "$out/world-apk.txt" <<'PYAPK'
+import hashlib
+import json
+import sys
+import zipfile
+from pathlib import Path
+p = Path('android/src/android/app/src/tamaHabitatCarePreview/assets/pet/pip-care')
+with zipfile.ZipFile(sys.argv[1]) as apk:
+    names = {'idle.webp', 'eat.webp', 'bath.webp', 'neutral.webp', 'manifest.json'}
+    assert {s.split('/')[-1] for s in apk.namelist() if s.startswith('assets/pet/pip-care/')} == names
+    for name in sorted(names):
+        content = apk.read('assets/pet/pip-care/' + name)
+        assert content == (p / name).read_bytes()
+        print(f'care_asset={name} bytes={len(content)} sha256={hashlib.sha256(content).hexdigest()}')
+    manifest = json.loads((p / 'manifest.json').read_bytes())
+    assert manifest['canvas'] == [320, 320]
+PYAPK
+    else
+        [[ -z "$pack_assets" ]]
     fi
     if [[ ${TAMA_WORLD_REHEARSAL:-false} == true ]]; then
         cert=$(cert_sha "$apk")
@@ -106,7 +130,7 @@ run_test() {
         demo) opts=(-e tama_pip_demo true) ;;
         assistant-chat) opts=(-e tama_loopback_fenced true) ;;
         upgrade-before|upgrade-after) opts=(-e tama_upgrade_fixture true) ;;
-        world-profile-recorded|clips-ab-recorded) opts=(-e tama_profile_recorded true) ;;
+        world-profile-recorded|clips-ab-recorded|care-art-recorded|care-walk-recorded) opts=(-e tama_profile_recorded true) ;;
     esac
     fence || exit 1
     guest shell 'input keyevent 224 && wm dismiss-keyguard' >/dev/null
@@ -224,8 +248,38 @@ if [[ $clips_only == true ]]; then
         printf 'clip_probe_recording=not_verified\n' >> "$out/test-summary.txt"
         fail=1
     fi
-    # Recorder used only to measure overhead on the disposable display. No new visual approval.
+    # The A/B probe recorder is only load; the care preview has its own validated captures.
     guest shell rm -f /data/local/tmp/tama-clip-probe.mp4
+    if [[ $care_preview == true ]]; then
+        visual=io.github.nanomuse.isolated.PipCareArtInstrumentedTest
+        capture_preview() {
+            local mode=$1 method=$2 video=$3 remote="/data/local/tmp/tama-$1.mp4" dir="$raw/$1"
+            guest shell -T run-as "$app" rm -f "cache/tama-$mode.txt" "cache/tama-$mode-cues.txt" || return 1
+            if run_test "$mode" "$visual#$method" 1; then
+                guest shell -T run-as "$app" cat "cache/tama-$mode.txt" > "$out/$mode.txt" || return 1
+                grep -qx 'recorder=false' "$out/$mode.txt" || return 1
+            else
+                fail=1 # Run the independent recorded trial even if the first one fails.
+            fi
+            mkdir -- "$dir" || return 1
+            if ! run_test "$mode-recorded" "$visual#$method" 1; then
+                stop_recorder || true
+                return 1
+            fi
+            fence || return 1
+            guest pull "$remote" "$dir/recording.mp4" >/dev/null 2>&1 || return 1
+            guest shell -T run-as "$app" cat "cache/tama-$mode-cues.txt" > "$dir/cues.txt" || return 1
+            guest shell -T run-as "$app" cat "cache/tama-$mode.txt" > "$out/$mode-recorded.txt" || return 1
+            grep -qx 'recorder=true' "$out/$mode-recorded.txt" || return 1
+            python3 scripts/android/pack-pip-evidence.py "$dir" "$out" "$mode" || return 1
+            guest shell rm -f "$remote" || return 1
+            touch "$out/$video-verified"
+        }
+        guest shell settings put system show_touches 1
+        capture_preview care-art playActualCareClipsOverTheHabitat pip-cuidados-f1 || fail=1
+        capture_preview care-walk inspectLegacyGaitWithThePackOff pip-marcha-f1 || fail=1
+        guest shell settings put system show_touches 0
+    fi
     fence
     printf 'network_after_tests=loopback_only_ipv4_ipv6\n' >> "$out/test-summary.txt"
     exit "$fail"

@@ -300,7 +300,9 @@ internal fun HabitatHero(
         val projection = remember(roomWidth, roomHeight, actorWidth) { PipProjection(roomWidth, roomHeight, actorWidth) }
         HabitatRoomArt(room, photo, revision, Modifier.matchParentSize())
         HabitatSceneLayers(appearance, room, Modifier.matchParentSize())
-        if (clips == null) HabitatContact(scene, pip, front, actorWidth, Modifier.matchParentSize())
+        if (clips == null || clips.standIn != null) {
+            HabitatContact(scene, pip, front, actorWidth, Modifier.matchParentSize(), articulated = clips == null)
+        }
         HabitatPet(
             state, mood, pose, scene, front, appearance.look, pip, floor, projection,
             Modifier.align(Alignment.BottomCenter).size(actorSize).graphicsLayer {
@@ -310,6 +312,7 @@ internal fun HabitatHero(
                 scaleY = scaleX
                 translationX = roomWidth * ((location?.x ?: .558f) - .5f)
                 translationY = roomHeight * ((location?.y ?: .915f) - 1f)
+                if (clips?.standIn != null) translationY += actorWidth * scaleY * PIP_CARE_FLOOR_PAD
             },
             clips,
         )
@@ -363,7 +366,9 @@ private fun HabitatSceneLayers(appearance: HabitatAppearance, room: HabitatRoom,
 
 /** Body occlusion plus individual sole shadows on the same projected plane as the rig. */
 @Composable
-private fun HabitatContact(scene: PipScene, pip: Boolean, front: Boolean, actorWidth: Float, modifier: Modifier) {
+private fun HabitatContact(
+    scene: PipScene, pip: Boolean, front: Boolean, actorWidth: Float, modifier: Modifier, articulated: Boolean,
+) {
     val soft = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(0f, 0f, 1f, intArrayOf(0xB023291B.toInt(), 0x70242919, 0x0023291B),
@@ -372,8 +377,8 @@ private fun HabitatContact(scene: PipScene, pip: Boolean, front: Boolean, actorW
     }
     val ring = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE } }
     Canvas(modifier) {
-        val block = if (pip) scene.contact(observe = front) else null
-        val air = if (pip && front) scene.lift().coerceIn(0f, .12f) else 0f
+        val block = if (!pip) null else if (articulated) scene.contact(observe = front) else scene.blocking()
+        val air = if (pip && front && articulated) scene.lift().coerceIn(0f, .12f) else 0f
         val x = size.width * (block?.x ?: .56f)
         val y = size.height * (block?.y ?: .92f)
         val radius = actorWidth * (.31f - air * .72f) * (block?.scale ?: 1f)
@@ -385,7 +390,7 @@ private fun HabitatContact(scene: PipScene, pip: Boolean, front: Boolean, actorW
             soft.alpha = ((if (pip) 161f else 218f) * (1f - air * 4f)).toInt()
             canvas.drawCircle(0f, 0f, 1f, soft)
             canvas.restoreToCount(saved)
-            if (block != null) {
+            if (block != null && articulated) {
                 val projected = actorWidth * block.scale
                 val walker = scene.walker()
                 if (walker != null) for (i in walker.plants.indices) {
@@ -399,7 +404,7 @@ private fun HabitatContact(scene: PipScene, pip: Boolean, front: Boolean, actorW
                     canvas.restoreToCount(shadow)
                 }
             }
-            if (front && block != null && block.cueOpacity > .02f) {
+            if (front && articulated && block != null && block.cueOpacity > .02f) {
                 val cx = block.cueX * size.width
                 val cy = block.cueY * size.height
                 val rx = actorWidth * (.10f + .17f * (1f - block.cueOpacity))

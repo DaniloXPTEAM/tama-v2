@@ -5,7 +5,7 @@ import ai.tama.pet.LocalPipIncubation
 import ai.tama.pet.PetClip
 import ai.tama.pet.PetClipCatalogKey
 import ai.tama.pet.PetClipVisibleKey
-import ai.tama.pet.PetGifAsset
+import ai.tama.pet.PetAnimatedAsset
 import ai.tama.pet.PetGrowthStage
 import ai.tama.pet.PetWorldCodec
 import ai.tama.pet.PipIncubationActor
@@ -69,8 +69,8 @@ class PipClipEggInstrumentedTest {
         val assets = instrumentation.context.assets
         val art = EggArt(assets)
         val library = mapOf(PetClipCatalogKey(egg.species, PetGrowthStage.EGG) to mapOf(
-            PetClip.EGG_IDLE to PetGifAsset(assets, "pet/clips/egg-probe.gif", 6_300L),
-            PetClip.EGG_HATCH to PetGifAsset(assets, "pet/clips/egg-hatch.gif", 4_500L),
+            PetClip.EGG_IDLE to PetAnimatedAsset(assets, "pet/clips/egg-probe.gif", 6_300L),
+            PetClip.EGG_HATCH to PetAnimatedAsset(assets, "pet/clips/egg-hatch.gif", 4_500L),
         ))
         val controls: @Composable (PipIncubationBeat, () -> Unit, () -> Unit, PipIncubationActor?) -> Unit =
             { beat, hatch, finished, actor -> WorldEgg(art, beat, hatch, finished, actor) }

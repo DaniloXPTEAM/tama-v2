@@ -9,6 +9,7 @@ import json
 import re
 import subprocess
 from pathlib import Path
+from zipfile import ZipFile
 
 TEST_ID = "ai.tama.assistant.tamav2test"
 NORMAL_ID = "ai.tama.assistant"
@@ -178,6 +179,13 @@ def main() -> None:
     test_tree = run(args.aapt, "dump", "xmltree", str(args.apk), "AndroidManifest.xml")
     normal_tree = run(args.aapt, "dump", "xmltree", str(args.normal_apk), "AndroidManifest.xml")
     validate(test_badging, normal_badging, test_tree, normal_tree)
+    for path in (args.apk, args.normal_apk):
+        with ZipFile(path) as apk:
+            if any(name.startswith("assets/pet/pip-care/") for name in apk.namelist()):
+                raise ValueError("The Habitat review pack must not be in a default or delivery APK")
+    print(
+        "::notice title=TAMA_HABITAT_PREVIEW::care_preview_assets_absent_from_default_test_and_normal=true"
+    )
     signature = run(args.apksigner, "verify", "--verbose", "--print-certs", str(args.apk))
     cert = re.search(r"Signer #1 certificate SHA-256 digest: ([0-9a-fA-F]+)", signature)
     if not cert or len(cert.group(1)) != 64:

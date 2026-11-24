@@ -1,6 +1,6 @@
 package io.github.nanomuse.isolated
 
-import ai.tama.pet.PetGifView
+import ai.tama.pet.PetAnimatedView
 import android.graphics.drawable.AnimatedImageDrawable
 import android.os.SystemClock
 import android.view.View
@@ -11,7 +11,7 @@ import androidx.test.core.app.ActivityScenario
 /** A paused Activity has no root in Compose's test registry. Observe the real native views instead. */
 internal fun ActivityScenario<ComponentActivity>.awaitNoRunningPetGif() {
     fun running(view: View): Boolean {
-        if (view is PetGifView && (view.drawable as? AnimatedImageDrawable)?.isRunning == true) return true
+        if (view is PetAnimatedView && (view.drawable as? AnimatedImageDrawable)?.isRunning == true) return true
         return view is ViewGroup && (0 until view.childCount).any { running(view.getChildAt(it)) }
     }
     val deadline = SystemClock.uptimeMillis() + 5_000L

@@ -3,6 +3,7 @@
 All notable changes to nanoMuse. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/). Unreleased changes are on `main`.
 
 ## [Unreleased]
+- Added an opt-in young Pip artwork preview for rest, feeding and bathing in the Android Test Habitat. Kept the default Test and Normal app artwork unchanged.
 - Moved Pip texture preparation off the Android Test Habitat UI thread and kept the existing still portrait visible while it loads.
 - Made bathing update persistent hygiene in the Android Test Habitat and added local pet renaming without changing the assistant profile.
 - Added varied sitting and settling poses for Pip in the Android Test Habitat, plus a single hop after a confirmed success while Pip is rested and visible. Kept Pet care, progression and the profile avatar unchanged.

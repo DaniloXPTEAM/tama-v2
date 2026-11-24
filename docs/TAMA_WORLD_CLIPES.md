@@ -26,3 +26,39 @@ Código herdado sob GPL-3.0-or-later, com `NOTICE` e licenças preservados. SHA-
 3. O [gerador](../scripts/android/build-pip-clip-probe.py) monta GIF e H.264 da mesma sequência do ovo **já versionada como fixture**, com o mesmo recorte e durações (9 × 700 ms). GIF tem alfa binário, H.264 `yuv420p` preenche o mesmo quadrado com um matte. A mesma ferramenta deriva `egg-hatch.gif` do atlas de eclosão já versionado (9 × 500 ms, não repete). A conversão não é reprodução byte a byte dos GIFs privados e não prova espuma/semialfa, criança/juvenil/adulto ou ninho em camada própria. `qa-receipt.gif` é um sinal geométrico descartável para verificar os cliques reais de comer/banho, não animação comercial. `probe.json` tem âncora, tamanho, cadência, codecs e SHA-256 de cada arquivo.
 4. `[tama-world-f1] [tama-world-clips-only]` roda somente o delta Android da fila e da eclosão única, a regressão de seleção dos quatro retratos e o comparativo GIF/AVC sem e com REC no emulador cercado. A tela e o retângulo são iguais entre rotas; sem forçar invalidação de 33 ms na tela lisa. Confere pixels, transparência, pausa/descarte e captura amostra curta de `gfxinfo`, CPU e PSS. A CPU de codecs fora do processo não está no `Process.getElapsedCpuTime`. Não equiparar contagem de quadros de GIF com holds de 700 ms aos FPS disponíveis no telefone. Não usar fps do MP4 para inferir desempenho.
 5. Decisão limitada: o caminho MP4 comum do avatar não é candidato a sobrepor recortes com alfa. Preservar sua técnica de transição e ciclo de vida. GIF é um candidato direto autorizado e não demanda rig. A rota final do Habitat continua condicionada a qualidade dos clipes reais, suporte API 26/27 e teste físico.
+
+## F1: prévia visual de repouso, alimentação e banho
+
+A comparação de recortes precede a ativação. O pack de revisão deriva `idle.webp`, `eat.webp`,
+`bath.webp` e `neutral.webp` exclusivamente dos três GIFs recebidos do Pip. A remoção da chapa
+creme separa sombra de estúdio, mantém tinta sólida (inclusive espuma) e estima o semialfa
+possível das bolhas a partir de uma única composição opaca. Não é uma recuperação exata do alfa
+original. As cores do interior não são chaveadas. A mesma escala uniforme por tomada e a mesma
+âncora de chão registram os quadros num canvas 320 × 320. Entre os quadros de origem há amostras
+compensadas de movimento, não novo modelo do personagem. Os cuidados começam e terminam na mesma
+pose neutra do loop; tigela e banheira têm entrada e saída curtas incorporadas à mídia. O player
+mantém o último quadro até preparar o próximo, sem fundo adicional. Sono e marcha não usam esses
+três clipes como substituto.
+
+Apenas o build x86_64 `tamaTest` de instrumentação com `-PtamaHabitatCarePreview=true` inclui
+`src/tamaHabitatCarePreview/assets/pet/pip-care/`. Nem Test padrão nem Normal incluem o pack. A
+prévia escolhe apenas o Pip com arte **Despertar**, sem fase biológica conhecida ou `HATCHLING`,
+sem atribuir fase a um pet legado. API 26/27 e as demais aparências mantêm a apresentação anterior.
+No modo de revisão com clipes, não movemos o recorte parado pela sala: a caminhada é examinada
+separadamente com o rig 2,5D existente e a prévia desligada. Não se ativam locomoção, nome, idade
+ou cuidados a partir de um quadro animado. As fontes opacas ficam fora do Git e dos artefatos;
+`manifest.json` registra as proveniências e os bytes dos recortes efetivamente empacotados.
+
+Para reproduzir localmente (Pillow 11.3/libwebp, NumPy 2.2.6, OpenCV 4.12, três fontes privadas):
+
+```sh
+python3 scripts/android/build-pip-care-preview.py /privado/lote.zip /privado/comer.gif /privado/banho.gif /tmp/pip-care
+```
+
+`[tama-world-f1] [tama-world-clips-only] [tama-world-care-preview]` acrescenta os testes de arte e
+marcha aos oito ensaios aprovados de `4cc7377`. Mede separadamente com e sem `screenrecord`,
+registra amostras do compositor e dos apoios do solver e guarda apenas capturas do convidado
+sintético. As contagens de `gfxinfo` são de quadros da janela, não FPS da mídia, latência de GPU,
+ou fluidez no POCO. O H.264 empregado **na gravação de tela** não é a rota de sobreposição do Pip.
+A revisão visual continua pendente antes de ligar o pack no Test comum. Gemini Live fica em
+`LIVE_NOT_IMPLEMENTED_IN_TAMA_V2`, uma pendência independente desta mudança.
