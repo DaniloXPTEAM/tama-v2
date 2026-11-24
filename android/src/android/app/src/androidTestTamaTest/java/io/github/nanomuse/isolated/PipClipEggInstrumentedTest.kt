@@ -100,7 +100,7 @@ class PipClipEggInstrumentedTest {
         assertFalse(PetStore.hatch(fixture, egg.id))
         if (interrupt) {
             compose.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
-            compose.waitUntil(8_000) { !hasClip(PetClip.EGG_HATCH) }
+            compose.activityRule.scenario.awaitNoRunningPetGif()
             compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         }
         compose.waitUntil(10_000) { !hasLabel("Eclosão única") }

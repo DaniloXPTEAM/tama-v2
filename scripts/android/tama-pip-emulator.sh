@@ -52,6 +52,19 @@ for pair in "tamaTest:$app" "androidTest/tamaTest:$app.test"; do
     package=$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<< "$badging")
     [[ "$package" == "$expected" ]]
     "$apksigner" verify "$apk"
+    if [[ $clips_only == true ]]; then
+        assets=$(unzip -Z1 "$apk" | awk '/^assets\/pet\/clips\// {print}')
+        if [[ "$expected" == "$app" ]]; then
+            [[ -z "$assets" ]]
+            printf 'clip_fixtures_absent_from_target=true\n' >> "$out/world-apk.txt"
+        else
+            for file in egg-probe.gif egg-probe.mp4 egg-hatch.gif qa-receipt.gif probe.json; do
+                grep -qxF "assets/pet/clips/$file" <<< "$assets"
+            done
+            printf 'clip_fixtures_present_in_instrumentation=true\n' >> "$out/world-apk.txt"
+        fi
+        sed -n "s/^package: .*versionCode='\([^']*\)' versionName='\([^']*\)'.*/version_code=\1 version_name=\2/p" <<< "$badging" >> "$out/world-apk.txt"
+    fi
     if [[ ${TAMA_WORLD_REHEARSAL:-false} == true ]]; then
         cert=$(cert_sha "$apk")
         [[ "$cert" =~ ^[a-fA-F0-9]{64}$ ]]

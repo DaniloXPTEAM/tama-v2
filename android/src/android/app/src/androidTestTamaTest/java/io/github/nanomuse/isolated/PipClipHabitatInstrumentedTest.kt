@@ -119,7 +119,7 @@ class PipClipHabitatInstrumentedTest {
         click(R.string.tama_pet_action_feed)
         await(PetClip.EAT)
         compose.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
-        compose.waitUntil(8_000) { !playing(PetClip.EAT) }
+        compose.activityRule.scenario.awaitNoRunningPetGif()
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         await(PetClip.IDLE)
         assertFalse(playing(PetClip.EAT))
