@@ -12,9 +12,9 @@ from pathlib import Path
 # GitHub check annotations silently truncate each message to 4096 characters.
 CHUNK = 3_900
 PER_STEP = 9
-PAGES = 6
-PREVIEW_LIMIT = 154_000
-EGG_PREVIEW_LIMIT = 126_000  # five pages of annotations
+PAGES = 5
+# GitHub also caps the check run at 50 annotations in total. Each clip gets its own job.
+PREVIEW_LIMIT = 126_000
 HABITAT_NAMES = ("pip-habitat-60s", "pip-habitat-interacoes")
 HABITAT_CUES = (
     "IDLE",
@@ -192,7 +192,7 @@ def package(raw: Path, out: Path, egg: bool = False) -> None:
     )
     end_margin = 450 if egg else 2_600
     require(
-        65 < length < 97 and times[-1] + end_margin < length * 1_000,
+        65 < length < 104 and times[-1] + end_margin < length * 1_000,
         f"Recording did not cover the final cue: duration_s={length:.3f} final_ms={times[-1]}.",
     )
     if egg:
@@ -211,45 +211,53 @@ def package(raw: Path, out: Path, egg: bool = False) -> None:
         )
 
     # Portable copies for workspaces that cannot follow the GitHub artifact-storage redirect.
-    preview = out / ("egg-portable.json" if egg else "portable.json")
-    limit = EGG_PREVIEW_LIMIT if egg else PREVIEW_LIMIT
-    try:
-        for width, quality, fps in ((440, 30, 18), (384, 33, 16), (352, 36, 15), (320, 40, 12)):
-            items = {}
-            for name, (start, duration) in zip(names, cuts, strict=True):
-                tmp = out / "preview-tmp.mp4"
-                encode(source, tmp, start, duration, width, quality, fps)
+    for name, cut in zip(names, cuts, strict=True):
+        preview = out / f"{name}.portable.json"
+        tmp = out / "preview-tmp.mp4"
+        try:
+            for width, quality, fps in (
+                (480, 28, 20),
+                (416, 31, 18),
+                (384, 34, 16),
+                (352, 36, 15),
+                (320, 40, 12),
+            ):
+                encode(source, tmp, *cut, width, quality, fps)
                 data = tmp.read_bytes()
                 require(
-                    abs(probe(tmp)[2] - duration) < 0.15,
-                    "Portable trim lost frames at an endpoint.",
+                    abs(probe(tmp)[2] - cut[1]) < 0.15, "Portable trim lost frames at an endpoint."
                 )
                 require(
-                    len(data) > 2_000 and data[4:8] == b"ftyp",
+                    len(data) > 2000 and data[4:8] == b"ftyp",
                     "Portable recording is not a valid MP4.",
                 )
-                items[name] = {
-                    "mp4": base64.b64encode(data).decode("ascii"),
-                    "sha256": hashlib.sha256(data).hexdigest(),
+                items = {
+                    name: {
+                        "mp4": base64.b64encode(data).decode("ascii"),
+                        "sha256": hashlib.sha256(data).hexdigest(),
+                    }
                 }
-                tmp.unlink()
-            payload = json.dumps(items, separators=(",", ":")).encode("ascii")
-            if len(payload) <= limit:
-                preview.write_bytes(payload)
-                return
-        raise EvidenceError("Compact copies exceed the portable evidence budget.")
-    except EvidenceError as err:
-        preview.unlink(missing_ok=True)
-        print(f"::warning title=Pip portable video::{err} Full recordings retained.")
+                payload = json.dumps(items, separators=(",", ":")).encode("ascii")
+                if len(payload) <= PREVIEW_LIMIT:
+                    preview.write_bytes(payload)
+                    break
+            else:
+                raise EvidenceError("Compact copy exceeds the portable evidence budget.")
+        except EvidenceError as err:
+            preview.unlink(missing_ok=True)
+            print(f"::warning title=Pip portable video::{name}: {err} Full recording retained.")
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
-def emit(path: Path, page: int, egg: bool = False) -> None:
+def emit(path: Path, name: str, page: int) -> None:
+    assert name in HABITAT_NAMES + EGG_NAMES and 0 <= page < PAGES
     data = path.read_bytes()
-    assert 2_000 < len(data) <= (EGG_PREVIEW_LIMIT if egg else PREVIEW_LIMIT)
-    prefix = "tama-pip-egg-clip" if egg else "tama-pip-v2-clip"
+    assert 2_000 < len(data) <= PREVIEW_LIMIT and set(json.loads(data)) == {name}
+    prefix = f"tama-pip-{name}-clip"
     text = base64.b64encode(data).decode("ascii")
     parts = [text[i : i + CHUNK] for i in range(0, len(text), CHUNK)]
-    assert 1 <= len(parts) <= (PAGES - int(egg)) * PER_STEP
+    assert 1 <= len(parts) <= PAGES * PER_STEP
     if page == 0:
         print(f"::notice title={prefix}-sha256::{hashlib.sha256(data).hexdigest()}")
     for index in range(page * PER_STEP, min(len(parts), (page + 1) * PER_STEP)):
@@ -263,7 +271,7 @@ if __name__ == "__main__":
         if egg:
             args.pop()
         if args[0] == "emit":
-            emit(Path(args[1]), int(args[2]), egg)
+            emit(Path(args[1]), args[2], int(args[3]))
         else:
             package(Path(args[0]), Path(args[1]), egg)
     except EvidenceError as err:

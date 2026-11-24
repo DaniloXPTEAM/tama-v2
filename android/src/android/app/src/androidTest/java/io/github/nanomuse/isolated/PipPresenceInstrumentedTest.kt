@@ -507,7 +507,7 @@ class PipDemoInstrumentedTest {
             SystemClock.sleep(ms)
         }
         fun petBounds(): Rect = Rect().also(find(R.string.tama_pet_face_description)::getBoundsInScreen)
-        shell("screenrecord --size 720x1280 --time-limit 93 --bit-rate 1800000 /data/local/tmp/tama-habitat-screen.mp4").use { videoStatus ->
+        shell("screenrecord --size 720x1280 --time-limit 100 --bit-rate 1800000 /data/local/tmp/tama-habitat-screen.mp4").use { videoStatus ->
             recordPhase("RECORDER_STARTED")
             cue("IDLE", 65_000L)
             tap(petBounds(), .46f, .38f)

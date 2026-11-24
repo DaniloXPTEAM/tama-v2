@@ -25,6 +25,8 @@ jobs:
     if: ${{ github.repository == 'DaniloXPTEAM/tama-v2' && contains(github.event.head_commit.message, '[tama-pip-p1]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 48
+    outputs:
+      media: ${{ steps.pip_report.outputs.media }}
     env:
       NDK_VERSION: 27.2.12479018
     steps:
@@ -131,15 +133,13 @@ jobs:
           done
           if [[ -f "$d/capture-verified" ]]; then
             echo 'media=true' >> "$GITHUB_OUTPUT"
-            if [[ -s "$d/portable.json" ]]; then echo 'compact=true' >> "$GITHUB_OUTPUT"; fi
           else
-            rm -f -- "$d/pip-habitat-60s.mp4" "$d/pip-habitat-interacoes.mp4"
+            rm -f -- "$d/pip-habitat-60s.mp4" "$d/pip-habitat-interacoes.mp4" "$d"/pip-habitat-*.portable.json
           fi
           if [[ -f "$d/egg-capture-verified" ]]; then
             echo 'media=true' >> "$GITHUB_OUTPUT"
-            if [[ -s "$d/egg-portable.json" ]]; then echo 'egg-compact=true' >> "$GITHUB_OUTPUT"; fi
           else
-            rm -f -- "$d/pip-ovo-e-eclosao.mp4"
+            rm -f -- "$d/pip-ovo-e-eclosao.mp4" "$d/pip-ovo-e-eclosao.portable.json"
           fi
       - name: Retain the synthetic emulator video, never APKs
         if: ${{ !cancelled() && steps.pip_report.outputs.media == 'true' }}
@@ -157,36 +157,45 @@ jobs:
             ${{ runner.temp }}/tama-pip-evidence/test-summary.txt
             ${{ runner.temp }}/tama-pip-evidence/metrics.txt
             ${{ runner.temp }}/tama-pip-evidence/cues.txt
-      - name: Expose compact verified video, part 1 of up to 6
-        if: ${{ !cancelled() && steps.pip_report.outputs.compact == 'true' }}
-        run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/portable.json" 0
-      - name: Expose compact verified video, part 2 of up to 6
-        if: ${{ !cancelled() && steps.pip_report.outputs.compact == 'true' }}
-        run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/portable.json" 1
-      - name: Expose compact verified video, part 3 of up to 6
-        if: ${{ !cancelled() && steps.pip_report.outputs.compact == 'true' }}
-        run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/portable.json" 2
-      - name: Expose compact verified video, part 4 of up to 6
-        if: ${{ !cancelled() && steps.pip_report.outputs.compact == 'true' }}
-        run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/portable.json" 3
-      - name: Expose compact verified video, part 5 of up to 6
-        if: ${{ !cancelled() && steps.pip_report.outputs.compact == 'true' }}
-        run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/portable.json" 4
-      - name: Expose compact verified video, part 6 of up to 6
-        if: ${{ !cancelled() && steps.pip_report.outputs.compact == 'true' }}
-        run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/portable.json" 5
-      - name: Expose compact egg rehearsal, part 1 of up to 5
-        if: ${{ !cancelled() && steps.pip_report.outputs.egg-compact == 'true' }}
-        run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/egg-portable.json" 0 --egg
-      - name: Expose compact egg rehearsal, part 2 of up to 5
-        if: ${{ !cancelled() && steps.pip_report.outputs.egg-compact == 'true' }}
-        run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/egg-portable.json" 1 --egg
-      - name: Expose compact egg rehearsal, part 3 of up to 5
-        if: ${{ !cancelled() && steps.pip_report.outputs.egg-compact == 'true' }}
-        run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/egg-portable.json" 2 --egg
-      - name: Expose compact egg rehearsal, part 4 of up to 5
-        if: ${{ !cancelled() && steps.pip_report.outputs.egg-compact == 'true' }}
-        run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/egg-portable.json" 3 --egg
-      - name: Expose compact egg rehearsal, part 5 of up to 5
-        if: ${{ !cancelled() && steps.pip_report.outputs.egg-compact == 'true' }}
-        run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/egg-portable.json" 4 --egg
+            ${{ runner.temp }}/tama-pip-evidence/pip-*.portable.json
+
+  portable-evidence:
+    name: portable-${{ matrix.clip }}
+    needs: pip-emulator
+    if: ${{ !cancelled() && needs.pip-emulator.outputs.media == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        clip: [pip-habitat-60s, pip-habitat-interacoes, pip-ovo-e-eclosao]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    env:
+      CLIP: ${{ matrix.clip }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: pip-habitat-emulator-videos
+          path: ${{ runner.temp }}/tama-pip-portable
+      - name: Expose compact verified video, part 1 of up to 5
+        run: |
+          file="$RUNNER_TEMP/tama-pip-portable/$CLIP.portable.json"
+          if [[ -s "$file" ]]; then python3 scripts/android/pack-pip-evidence.py emit "$file" "$CLIP" 0; fi
+      - name: Expose compact verified video, part 2 of up to 5
+        run: |
+          file="$RUNNER_TEMP/tama-pip-portable/$CLIP.portable.json"
+          if [[ -s "$file" ]]; then python3 scripts/android/pack-pip-evidence.py emit "$file" "$CLIP" 1; fi
+      - name: Expose compact verified video, part 3 of up to 5
+        run: |
+          file="$RUNNER_TEMP/tama-pip-portable/$CLIP.portable.json"
+          if [[ -s "$file" ]]; then python3 scripts/android/pack-pip-evidence.py emit "$file" "$CLIP" 2; fi
+      - name: Expose compact verified video, part 4 of up to 5
+        run: |
+          file="$RUNNER_TEMP/tama-pip-portable/$CLIP.portable.json"
+          if [[ -s "$file" ]]; then python3 scripts/android/pack-pip-evidence.py emit "$file" "$CLIP" 3; fi
+      - name: Expose compact verified video, part 5 of up to 5
+        run: |
+          file="$RUNNER_TEMP/tama-pip-portable/$CLIP.portable.json"
+          if [[ -s "$file" ]]; then python3 scripts/android/pack-pip-evidence.py emit "$file" "$CLIP" 4; fi

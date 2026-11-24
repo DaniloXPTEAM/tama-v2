@@ -15,6 +15,8 @@ import android.graphics.RectF
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -289,6 +291,20 @@ class PipEggInstrumentedTest {
         error("The scripted egg label was not visible")
     }
 
+    private fun pressBirthButton() {
+        // The Compose text accessibility node itself need not expose ACTION_CLICK. Send a real
+        // tap at its on-screen label, inside the button, rather than assuming it owns the action.
+        val bounds = Rect().also(visible(SIMULATE)::getBoundsInScreen)
+        assertTrue(!bounds.isEmpty)
+        val down = SystemClock.uptimeMillis()
+        for (action in intArrayOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val touch = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                bounds.exactCenterX(), bounds.exactCenterY(), 0)
+            touch.source = InputDevice.SOURCE_TOUCHSCREEN
+            try { instrumentation.sendPointerSync(touch) } finally { touch.recycle() }
+        }
+    }
+
     private fun clockFacts() {
         val dump = "dumpsys gfxinfo ${target.packageName}"
         shell("$dump reset").use { it.readBytes() }
@@ -334,9 +350,8 @@ class PipEggInstrumentedTest {
                 cue("NOTICE")
                 visible(NOTICE)
                 SystemClock.sleep(1_700L)
-                val birth = visible(SIMULATE)
                 cue("BIRTH")
-                assertTrue(birth.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                pressBirthButton()
                 waitUntil { sample.phase == EggPhase.BORN }
                 cue("HATCHED")
                 visible("Nascimento concluído")
@@ -377,10 +392,8 @@ class PipEggInstrumentedTest {
         val activity = open(sample)
         try {
             visible(EGG_READY)
-            instrumentation.runOnMainSync {
-                sample.warn()
-                assertTrue(sample.beginBirth())
-            }
+            instrumentation.runOnMainSync { sample.warn() }
+            pressBirthButton()
             waitUntil { sample.phase == EggPhase.HATCHING && sample.frame > 0 }
             assertTrue(disk.getBoolean("hatch_consumed", false))
         } finally { close(activity) }
