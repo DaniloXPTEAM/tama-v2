@@ -1675,6 +1675,12 @@
     <string name="nm_image_free_only_action">Le filtre gratuit est actif et la gratuité de cette opération d’image n’est pas vérifiée. Vérifiez le filtre dans Modèles ou choisissez une route d’image dont la gratuité est vérifiée.</string>
     <string name="nm_image_permission_needed">Cette demande d’image n’a pas été autorisée. Vérifiez les autorisations et acceptez un essai seulement si vous acceptez des frais éventuels.</string>
     <string name="nm_image_capability_missing">Ce modèle ne possède pas les capacités d’image requises. Vérifiez ses modalités dans Modèles.</string>
+    <string name="nm_habitat_ready_looks">Avatars prêts</string>
+    <string name="nm_habitat_follow_profile">Utiliser l’avatar du profil</string>
+    <string name="nm_habitat_original_pip">Pip original</string>
+    <string name="nm_habitat_looks_hint">Le choix ne change que cet habitat. Les portraits proposés sont fixes. L’avatar et les clips du profil restent inchangés.</string>
+    <string name="nm_habitat_invite">Inviter Pip à explorer</string>
+    <string name="nm_habitat_room_gesture">Touchez le sol pour appeler Pip. Maintenez le doigt ou caressez Pip.</string>
     <string name="nm_habitat_pet_touch">Caresser Pip</string>
     <string name="nm_reference_edit_append_hint">La retouche photo sera envoyée dans un nouveau message. Les messages précédents seront conservés.</string>
 </resources>

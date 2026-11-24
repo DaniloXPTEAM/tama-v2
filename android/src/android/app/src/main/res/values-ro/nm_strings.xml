@@ -1678,6 +1678,12 @@
     <string name="nm_image_free_only_action">Filtrul doar gratuit este activ, dar gratuitatea acestei operațiuni de imagine nu este verificată. Verifică filtrul din Modele sau alege o rută de imagine verificată ca gratuită.</string>
     <string name="nm_image_permission_needed">Cererea de imagine nu a fost autorizată. Verifică permisiunile și permite o încercare doar dacă accepți costul posibil.</string>
     <string name="nm_image_capability_missing">Acest model nu are capacitățile de imagine necesare. Verifică modalitățile din Modele.</string>
+    <string name="nm_habitat_ready_looks">Avataruri gata de folosit</string>
+    <string name="nm_habitat_follow_profile">Folosește avatarul profilului</string>
+    <string name="nm_habitat_original_pip">Pip original</string>
+    <string name="nm_habitat_looks_hint">Alegerea se aplică doar în acest habitat. Portretele sunt statice. Avatarul și clipurile profilului rămân neschimbate.</string>
+    <string name="nm_habitat_invite">Invită-l pe Pip să exploreze</string>
+    <string name="nm_habitat_room_gesture">Atinge podeaua ca să-l chemi pe Pip. Ține apăsat sau mângâie-l pe Pip.</string>
     <string name="nm_habitat_pet_touch">Mângâie-l pe Pip</string>
     <string name="nm_reference_edit_append_hint">Editarea fotografiei va fi trimisă ca mesaj nou. Mesajele anterioare vor fi păstrate.</string>
 </resources>

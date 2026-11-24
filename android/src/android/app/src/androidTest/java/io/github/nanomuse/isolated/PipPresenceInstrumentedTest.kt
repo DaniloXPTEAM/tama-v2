@@ -58,6 +58,8 @@ import com.openminis.app.R
 import com.openminis.app.service.SessionActivityTracker
 import com.openminis.app.service.SessionBadgeStore
 import com.openminis.app.ui.theme.MinisTheme
+import io.github.nanomuse.pet.PetLadder
+import io.github.nanomuse.pet.PetLive
 import io.github.nanomuse.pet.PetScreen
 import io.github.nanomuse.pet.PetStage
 import io.github.nanomuse.pet.PetStore
@@ -240,6 +242,7 @@ class PipPresenceInstrumentedTest {
         working()
         finish()
         check(PipPose.PLEASED)
+        compose.mainClock.advanceTimeBy(PetLive.AFTERGLOW_MS + 100L)
         check(PipPose.DOZING)
         working()
         finish(error = true)
@@ -377,7 +380,9 @@ class PipDemoInstrumentedTest {
     @Test fun recordSyntheticEmulatorDemo() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("tama_pip_demo") == "true")
         assertTrue("The demo requires Android animations enabled", ValueAnimator.areAnimatorsEnabled())
-        assertTrue(fixture.prefs.edit().putInt("tama.pet.energy", 80).commit())
+        assertTrue(fixture.prefs.edit().putInt("tama.pet.energy", 80)
+            .putLong("tama.pet.xp", PetLadder.levelStart(PetStage.COMPANION.fromLevel))
+            .putString("tama.pet.name_v1", "Pip").commit())
         val target = fixture.target
         val intent = Intent(target, ComponentActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val activity = instrumentation.startActivitySync(intent) as ComponentActivity
@@ -402,70 +407,94 @@ class PipDemoInstrumentedTest {
             val pet = Rect().also(find(R.string.tama_pet_face_description)::getBoundsInScreen)
             recordPhase("EXPANDED_PIP_VISIBLE")
             assertTrue("Visible Pip touch target", pet.width() > 20 && pet.height() > 20)
-            record(pet)
+            record()
         } finally {
             instrumentation.runOnMainSync { activity.finish() }
             instrumentation.waitForIdleSync()
         }
     }
 
-    private fun record(pet: Rect) {
+    private fun record() {
         val target = fixture.target
         val cueFile = File(target.cacheDir, "tama-pip-cues.txt")
+        val metricFile = File(target.cacheDir, "tama-pip-metrics.txt")
         cueFile.writeText("")
-        ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(
-            "dumpsys gfxinfo ai.tama.assistant.tamav2test reset",
-        )).use { it.readBytes() }
-        val start = SystemClock.elapsedRealtime()
+        val dump = "dumpsys gfxinfo ai.tama.assistant.tamav2test"
+        fun shell(command: String) = ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command))
+        shell("$dump reset").use { it.readBytes() }
+        val idleStart = SystemClock.elapsedRealtime()
         val cpuStart = android.os.Process.getElapsedCpuTime()
-        val recording = automation.executeShellCommand(
-            "screenrecord --size 720x1280 --time-limit 23 --bit-rate 2000000 /data/local/tmp/tama-p1-screen.mp4",
+        SystemClock.sleep(6_000L) // no recorder, taps or diagnostics during this sample
+        val idleMs = SystemClock.elapsedRealtime() - idleStart
+        val idleCpu = android.os.Process.getElapsedCpuTime() - cpuStart
+        val memory = android.os.Debug.MemoryInfo().also(android.os.Debug::getMemoryInfo)
+        val frameSummary = shell(dump).bufferedReader().useLines { lines ->
+            val filter = Regex("^(Total frames rendered|Janky frames|[0-9]+th percentile): [0-9]+.*$")
+            lines.map(String::trim).filter(filter::matches).take(6).toList()
+        }
+        metricFile.writeText(
+            "idle_ms=$idleMs\nidle_app_cpu_ms=$idleCpu\napp_pss_kib=${memory.totalPss}\n" +
+                "mesh_vertices=${PipRig.VERTICES}\nmesh_arrays_bytes=${PipRig.GRID_BYTES}\n" +
+                frameSummary.joinToString("\n", postfix = "\n"),
         )
+        val beforeTouch = PetStore.state.value
+        val start = SystemClock.elapsedRealtime()
         fun cue(name: String, ms: Long) {
             cueFile.appendText("${SystemClock.elapsedRealtime() - start} $name\n")
             SystemClock.sleep(ms)
         }
-        ParcelFileDescriptor.AutoCloseInputStream(recording).use { videoStatus ->
+        fun petBounds(): Rect = Rect().also(find(R.string.tama_pet_face_description)::getBoundsInScreen)
+        shell("screenrecord --size 720x1280 --time-limit 88 --bit-rate 1800000 /data/local/tmp/tama-habitat-screen.mp4").use { videoStatus ->
             recordPhase("RECORDER_STARTED")
-            cue("IDLE", 3_100L)
-            val memory = android.os.Debug.MemoryInfo().also(android.os.Debug::getMemoryInfo)
-            File(target.cacheDir, "tama-pip-metrics.txt").writeText(
-                "idle_ms=${SystemClock.elapsedRealtime() - start}\n" +
-                    "idle_app_cpu_ms=${android.os.Process.getElapsedCpuTime() - cpuStart}\n" +
-                    "app_pss_kib=${memory.totalPss}\n" +
-                    "mesh_vertices=${PipRig.VERTICES}\nmesh_arrays_bytes=${PipRig.GRID_BYTES}\n",
-            )
-            tap(pet, .18f, .32f)
-            cue("TOUCH_LEFT", 1_300L)
-            tap(pet, .80f, .36f)
-            cue("TOUCH_RIGHT", 1_300L)
-            instrumentation.runOnMainSync { fixture.start() }
-            cue("WORKING", 1_450L)
+            cue("IDLE", 65_000L)
+            tap(petBounds(), .46f, .38f)
+            cue("TOUCH_LEFT", 990L)
+            tap(petBounds(), .66f, .41f)
+            cue("TOUCH_RIGHT", 1_050L)
+            val pet = petBounds()
+            val startPress = SystemClock.uptimeMillis()
+            val x = pet.left + pet.width() * .54f
+            val y = pet.top + pet.height() * .39f
+            fun press(action: Int) {
+                val event = MotionEvent.obtain(startPress, SystemClock.uptimeMillis(), action, x, y, 0)
+                event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                try { assertTrue(automation.injectInputEvent(event, true)) } finally { event.recycle() }
+            }
+            press(MotionEvent.ACTION_DOWN)
+            SystemClock.sleep(660L)
+            press(MotionEvent.ACTION_UP)
+            cue("AFFECTION", 1_250L)
+            val expand = Rect().also(find(R.string.nm_habitat_shrink)::getBoundsInScreen)
+            val anyPet = petBounds()
+            val edge = Rect(anyPet.left, anyPet.bottom, expand.right, anyPet.bottom + 18)
+            tap(edge, .88f, .50f)
+            cue("FLOOR", 1_850L)
+            instrumentation.runOnMainSync {
+                val afterGesture = PetStore.state.value
+                assertEquals(beforeTouch.progress, afterGesture.progress)
+                assertEquals(beforeTouch.needs, afterGesture.needs)
+                assertEquals(beforeTouch.memory, afterGesture.memory)
+                fixture.start()
+            }
+            cue("WORKING", 1_000L)
             instrumentation.runOnMainSync { fixture.finish() }
-            cue("SUCCESS", 2_450L)
+            cue("SUCCESS", 1_820L)
             instrumentation.runOnMainSync { fixture.start() }
-            cue("WORKING", 950L)
+            cue("WORKING", 780L)
             instrumentation.runOnMainSync { fixture.finish(error = true) }
-            cue("ERROR", 1_450L)
+            cue("ERROR", 1_490L)
             instrumentation.runOnMainSync { fixture.start() }
-            cue("WORKING", 900L)
+            cue("WORKING", 800L)
             instrumentation.runOnMainSync { fixture.finish(error = true, cancel = true) }
-            cue("STOP", 1_050L)
+            cue("STOP", 1_230L)
             instrumentation.runOnMainSync {
                 assertTrue(fixture.prefs.edit().putInt("tama.pet.energy", 22).commit())
                 PetStore.forgetForTests()
                 PetStore.setVisible(fixture.context, true)
             }
-            cue("TIRED", 3_800L)
+            cue("TIRED", 3_750L)
             videoStatus.readBytes()
             recordPhase("RECORDER_ENDED")
-            ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(
-                "dumpsys gfxinfo ai.tama.assistant.tamav2test",
-            )).bufferedReader().useLines { lines ->
-                val metrics = Regex("^(Total frames rendered|Janky frames|[0-9]+th percentile): [0-9]+.*$")
-                val summary = lines.map(String::trim).filter { metrics.matches(it) }.take(8).toList()
-                File(target.cacheDir, "tama-pip-metrics.txt").appendText(summary.joinToString("\n", postfix = "\n"))
-            }
         }
     }
 }

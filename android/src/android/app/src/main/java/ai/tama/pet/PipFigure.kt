@@ -1,10 +1,12 @@
 package ai.tama.pet
 
 import android.animation.ValueAnimator
+import android.content.res.Resources
 import android.graphics.BitmapFactory
 import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,6 +24,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
@@ -46,6 +49,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.openminis.app.R
+import io.github.nanomuse.pet.PetNeeds
 import io.github.nanomuse.pet.PetStage
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
@@ -61,22 +65,72 @@ internal val PipMotionRunningKey = SemanticsPropertyKey<Boolean>("HabitatPetMoti
 @Stable
 internal class PipScene(seed: Long) {
     private val motion = PipMotion(seed)
+    private val room = HabitatChoreography(seed xor 0x5017L)
     private var version by mutableIntStateOf(0)
+    private var owner: Any? = null
+    private var roomAvailable = false
+    private var resources: Resources? = null
+    private var rigStage: PetStage? = null
+    private var rig: PipRig? = null
 
-    fun arrive() = motion.enter()
-    fun touch(x: Float, y: Float) = motion.touch(x, y)
-    fun park() = motion.clearTouch()
-    fun step(dt: Long, pose: PipPose, bond: Int, curiosity: Int) {
-        motion.step(dt, pose, bond, curiosity)
+    fun rigFor(resources: Resources, stage: PetStage): PipRig {
+        val previous = rig
+        if (previous != null && this.resources === resources && rigStage == stage) return previous
+        val bitmap = checkNotNull(BitmapFactory.decodeResource(resources, stage.habitatDrawable()))
+        return PipRig(bitmap, stage).also {
+            this.resources = resources
+            rigStage = stage
+            rig = it
+        }
+    }
+
+    fun arrive() {
+        motion.enter()
+        room.enter()
+    }
+
+    fun touch(x: Float, y: Float, stroke: Boolean) {
+        if (owner == null || (roomAvailable && room.blocking.beat == HabitatBeat.BATH)) return
+        motion.touch(x, y)
+        if (roomAvailable) room.touch(stroke)
+    }
+
+    fun invite(x: Float, y: Float): Boolean {
+        if (!roomAvailable) return false
+        room.invite(x, y)
+        return true
+    }
+
+    fun bathe() {
+        if (!roomAvailable) return
+        motion.clearTouch()
+        room.bathe()
+    }
+
+    fun play(owner: Any, pip: Boolean) {
+        this.owner = owner
+        roomAvailable = pip
+    }
+
+    fun park(owner: Any) {
+        if (this.owner !== owner) return
+        this.owner = null
+        roomAvailable = false
+        motion.clearTouch()
+        room.park()
         version++
     }
 
-    // Only the draw (or layer) phase observes this mutable state, never the screen composition.
-    fun frame(): PipFrame {
-        version
-        return motion.frame
+    fun step(owner: Any, dt: Long, floor: HabitatFloor, stage: PetStage, pose: PipPose, needs: PetNeeds, curiosity: Int) {
+        if (this.owner !== owner) return
+        if (roomAvailable) room.step(dt, floor, stage, pose, needs, curiosity)
+        motion.step(dt, pose, needs.bond, curiosity)
+        version++
     }
 
+    // Only draw and graphics layers subscribe, never the screen composition.
+    fun frame(): PipFrame { version; return motion.frame }
+    fun blocking(observe: Boolean = true): HabitatBlocking { if (observe) version; return room.blocking }
     fun lid(): Float = motion.blinkLid
 }
 
@@ -97,8 +151,9 @@ internal fun rememberPipScene(generation: Long): PipScene {
 internal fun PipFigure(
     stage: PetStage,
     pose: PipPose,
-    bond: Int,
+    needs: PetNeeds,
     curiosity: Int,
+    floor: HabitatFloor,
     scene: PipScene,
     front: Boolean,
     modifier: Modifier = Modifier,
@@ -108,16 +163,21 @@ internal fun PipFigure(
     val lifecycleState by lifecycle.currentStateFlow.collectAsState()
     var placed by remember { mutableStateOf(false) }
     val active = front && placed && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    val owner = remember { Any() }
+    val pip = custom == null
     var moving by remember(scene) { mutableStateOf(false) }
     var tapCount by remember(scene) { mutableIntStateOf(0) }
     var stillTouch by remember(scene) { mutableStateOf(false) }
     val nextPose by rememberUpdatedState(pose)
-    val nextBond by rememberUpdatedState(bond)
+    val nextNeeds by rememberUpdatedState(needs)
+    val nextFloor by rememberUpdatedState(floor)
+    val nextStage by rememberUpdatedState(stage)
     val nextCuriosity by rememberUpdatedState(curiosity)
-    val stillFrame = remember(pose, stillTouch) {
+    val staticTouch = active && stillTouch && (pose.resting || !pip)
+    val stillFrame = remember(pose, staticTouch) {
         PipFrame().apply {
             lid = when {
-                stillTouch -> .68f
+                staticTouch -> .68f
                 pose == PipPose.DOZING -> .94f
                 pose == PipPose.DROWSY -> .52f
                 pose == PipPose.WINCED -> .69f
@@ -129,24 +189,25 @@ internal fun PipFigure(
             stretch = if (pose.tired) -.025f else 0f
         }
     }
-    LaunchedEffect(scene, active) {
+    LaunchedEffect(scene, active, pip) {
         if (!active) return@LaunchedEffect
         val duration = currentCoroutineContext()[MotionDurationScale]
         snapshotFlow { (duration?.scaleFactor ?: 1f) > 0f }.collectLatest { useMotion ->
             if (!useMotion || !ValueAnimator.areAnimatorsEnabled()) return@collectLatest
             var last = SystemClock.uptimeMillis()
             try {
-                scene.step(1, nextPose, nextBond, nextCuriosity)
+                scene.play(owner, pip)
+                scene.step(owner, 1, nextFloor, nextStage, nextPose, nextNeeds, nextCuriosity)
                 moving = true
                 while (isActive) {
-                    // Draw on demand, at up to 30 Hz, even on high-refresh displays.
-                    delay(33L)
+                    // Slower clock when asleep. The layer/canvas, not the layout, sees the ticks.
+                    delay(if (pip && nextPose == PipPose.DOZING) 66L else 33L)
                     val now = SystemClock.uptimeMillis()
-                    scene.step(now - last, nextPose, nextBond, nextCuriosity)
+                    scene.step(owner, now - last, nextFloor, nextStage, nextPose, nextNeeds, nextCuriosity)
                     last = now
                 }
             } finally {
-                scene.park()
+                scene.park(owner)
                 moving = false
             }
         }
@@ -159,46 +220,51 @@ internal fun PipFigure(
     }
     val touchLabel = stringResource(R.string.nm_habitat_pet_touch)
     val faceLabel = stringResource(R.string.tama_pet_face_description)
-    val touch: (Float, Float) -> Unit = { x, y ->
-        if (animate) scene.touch(x, y) else tapCount++
+    val touch: (Float, Float, Boolean) -> Boolean = { x, y, stroke ->
+        if (pip && !pose.resting) false else {
+            if (animate) scene.touch(x, y, stroke) else tapCount++
+            true
+        }
     }
     val currentTouch by rememberUpdatedState(touch)
     val target = if (active) {
         Modifier.onKeyEvent { event ->
             if (event.type == KeyEventType.KeyUp &&
                 (event.key == Key.Enter || event.key == Key.DirectionCenter || event.key == Key.Spacebar)) {
-                currentTouch(0f, 0f)
-                true
+                currentTouch(0f, 0f, false)
             } else false
-        }.focusable().pointerInput(scene) {
-            detectTapGestures { point ->
+        }.focusable().pointerInput(scene, pip) {
+            fun respond(point: Offset, stroke: Boolean) {
                 val x = (point.x / size.width.coerceAtLeast(1) - .5f) * 2.65f
                 val y = (point.y / size.height.coerceAtLeast(1) - .34f) * 2.3f
-                currentTouch(x, y)
+                currentTouch(x, y, stroke)
             }
-        }
+            detectTapGestures(onTap = { respond(it, false) }, onLongPress = if (pip) { { respond(it, true) } } else null)
+        }.then(if (pip) Modifier.pointerInput(scene) {
+            // Lateral strokes don't capture the page's vertical scrolling.
+            detectHorizontalDragGestures(onDragStart = { currentTouch(0f, -.25f, true) }) { change, _ ->
+                change.consume()
+            }
+        } else Modifier)
     } else Modifier
     Box(
         modifier.onGloballyPositioned { layout ->
             val visible = layout.boundsInWindow()
             placed = visible.width > 1f && visible.height > 1f
         }.testTag(PIP_FIGURE_TAG).semantics(mergeDescendants = true) {
-            if (custom == null) contentDescription = faceLabel
+            if (pip) contentDescription = faceLabel
             this[PipPoseKey] = pose
             this[PipMotionRunningKey] = animate
-            if (active) {
+            if (active && (!pip || pose.resting)) {
                 role = Role.Button
-                onClick(touchLabel) { currentTouch(0f, 0f); true }
+                onClick(touchLabel) { currentTouch(0f, 0f, false) }
             }
         }.then(target),
         contentAlignment = Alignment.BottomCenter,
     ) {
         if (custom == null) {
             val resources = LocalContext.current.resources
-            val rig = remember(resources, stage) {
-                val bitmap = checkNotNull(BitmapFactory.decodeResource(resources, stage.habitatDrawable()))
-                PipRig(bitmap, stage)
-            }
+            val rig = remember(scene, resources, stage) { scene.rigFor(resources, stage) }
             Canvas(Modifier.fillMaxSize()) {
                 val frame = if (animate) scene.frame() else stillFrame
                 drawIntoCanvas { canvas ->
@@ -206,7 +272,7 @@ internal fun PipFigure(
                 }
             }
         } else {
-            // Unknown eyes stay untouched. Keep the local avatar/emoji/clip and its original outfit.
+            // Existing custom-avatar motion and player, with no Habitat travel or Pip rig.
             Box(Modifier.graphicsLayer {
                 if (animate) {
                     val frame = scene.frame()
@@ -214,7 +280,7 @@ internal fun PipFigure(
                     translationY = -frame.lift * size.height
                     rotationZ = frame.tilt * .65f
                 }
-                alpha = if (active && stillTouch) .84f else 1f
+                alpha = if (staticTouch) .84f else 1f
             }, contentAlignment = Alignment.Center) { custom() }
         }
     }

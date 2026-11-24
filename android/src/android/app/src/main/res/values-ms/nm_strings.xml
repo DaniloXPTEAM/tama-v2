@@ -1670,6 +1670,12 @@
     <string name="nm_image_free_only_action">Mod percuma sahaja dihidupkan dan operasi imej ini belum disahkan percuma. Semak penapis dalam Model atau pilih laluan imej yang disahkan percuma.</string>
     <string name="nm_image_permission_needed">Permintaan imej ini tidak dibenarkan. Semak Kebenaran dan benarkan satu percubaan hanya jika anda menerima kemungkinan caj.</string>
     <string name="nm_image_capability_missing">Model ini tidak mempunyai keupayaan imej yang diperlukan. Semak modalitinya dalam Model.</string>
+    <string name="nm_habitat_ready_looks">Avatar sedia ada</string>
+    <string name="nm_habitat_follow_profile">Guna avatar profil</string>
+    <string name="nm_habitat_original_pip">Pip asal</string>
+    <string name="nm_habitat_looks_hint">Pilihan hanya untuk Habitat ini. Potret sedia ada ialah imej pegun. Avatar profil dan klip tidak berubah.</string>
+    <string name="nm_habitat_invite">Ajak Pip meneroka</string>
+    <string name="nm_habitat_room_gesture">Ketik lantai untuk memanggil Pip. Tekan lama atau belai Pip.</string>
     <string name="nm_habitat_pet_touch">Belai Pip</string>
     <string name="nm_reference_edit_append_hint">Suntingan foto akan dihantar sebagai mesej baharu. Mesej terdahulu akan dikekalkan.</string>
 </resources>

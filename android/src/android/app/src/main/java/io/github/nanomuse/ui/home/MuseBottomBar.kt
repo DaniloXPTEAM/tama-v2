@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -57,6 +59,7 @@ fun MuseBottomBar(
     onSelect: (HomeTab) -> Unit,
     hazeState: HazeState,
     modifier: Modifier = Modifier,
+    onOpenHabitat: (() -> Unit)? = null, // nanoMuse: a route, not another saved chat tab.
 ) {
     // Hoisted out of the hazeEffect block: Haze 1.x's block is not a @Composable scope,
     // so MaterialTheme lookups cannot happen inside it.
@@ -113,8 +116,8 @@ fun MuseBottomBar(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                     shape = CircleShape,
                 )
-                .padding(horizontal = 14.dp, vertical = PILL_PADDING_V),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                .padding(horizontal = if (onOpenHabitat == null) 14.dp else 6.dp, vertical = PILL_PADDING_V),
+            horizontalArrangement = Arrangement.spacedBy(if (onOpenHabitat == null) 2.dp else 1.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             HomeTab.entries.forEach { tab ->
@@ -171,6 +174,22 @@ fun MuseBottomBar(
                             }
                         }
                     }
+                }
+            }
+            // nanoMuse: only Test supplies this action. Back goes to the same tab/chat as before.
+            if (onOpenHabitat != null) {
+                val label = stringResource(com.openminis.app.R.string.nm_habitat_title)
+                Column(
+                    Modifier.weight(1f).height(TAB_HEIGHT).clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onOpenHabitat),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(Icons.Outlined.Home, contentDescription = label, modifier = Modifier.size(22.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 9.sp,
+                        lineHeight = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clearAndSetSemantics { })
                 }
             }
         }

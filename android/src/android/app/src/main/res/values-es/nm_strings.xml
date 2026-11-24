@@ -1674,6 +1674,12 @@
     <string name="nm_image_free_only_action">Solo gratis está activado y no se ha verificado que esta operación de imagen sea gratuita. Revisa el filtro en Modelos o elige una ruta de imagen gratuita verificada.</string>
     <string name="nm_image_permission_needed">No se concedió permiso para esta solicitud de imagen. Revisa Permisos y autoriza un intento solo si aceptas el posible cargo.</string>
     <string name="nm_image_capability_missing">Este modelo no tiene las capacidades de imagen necesarias. Revisa sus modalidades en Modelos.</string>
+    <string name="nm_habitat_ready_looks">Avatares listos</string>
+    <string name="nm_habitat_follow_profile">Usar avatar del perfil</string>
+    <string name="nm_habitat_original_pip">Pip original</string>
+    <string name="nm_habitat_looks_hint">El cambio solo se aplica a este hábitat. Los retratos son imágenes fijas. El avatar del perfil y sus vídeos no cambian.</string>
+    <string name="nm_habitat_invite">Invitar a Pip a explorar</string>
+    <string name="nm_habitat_room_gesture">Toca el suelo para llamar a Pip. Mantén pulsado o acaricia a Pip.</string>
     <string name="nm_habitat_pet_touch">Acariciar a Pip</string>
     <string name="nm_reference_edit_append_hint">La edición de la foto se enviará como un mensaje nuevo. Se conservarán los mensajes anteriores.</string>
 </resources>

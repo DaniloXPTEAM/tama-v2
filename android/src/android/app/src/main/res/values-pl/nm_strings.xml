@@ -1682,6 +1682,12 @@
     <string name="nm_image_free_only_action">Tryb tylko bezpłatnych modeli jest włączony, ale bezpłatność tej operacji nie została potwierdzona. Sprawdź filtr w Modelach lub wybierz potwierdzoną bezpłatną trasę.</string>
     <string name="nm_image_permission_needed">Nie udzielono zgody na to żądanie obrazu. Sprawdź uprawnienia i zezwól na jedną próbę tylko wtedy, gdy akceptujesz możliwą opłatę.</string>
     <string name="nm_image_capability_missing">Ten model nie posiada wymaganych funkcji obrazu. Sprawdź jego modalności w Modelach.</string>
+    <string name="nm_habitat_ready_looks">Gotowe awatary</string>
+    <string name="nm_habitat_follow_profile">Użyj awatara profilu</string>
+    <string name="nm_habitat_original_pip">Oryginalny Pip</string>
+    <string name="nm_habitat_looks_hint">Zmiana dotyczy tylko tego siedliska. Gotowe portrety są nieruchome. Awatar i klipy profilu pozostaną bez zmian.</string>
+    <string name="nm_habitat_invite">Zaproś Pipa do odkrywania</string>
+    <string name="nm_habitat_room_gesture">Stuknij podłogę, aby przywołać Pipa. Przytrzymaj palec lub pogłaszcz Pipa.</string>
     <string name="nm_habitat_pet_touch">Pogłaszcz Pipa</string>
     <string name="nm_reference_edit_append_hint">Edycja zdjęcia zostanie wysłana jako nowa wiadomość. Wcześniejsze wiadomości pozostaną bez zmian.</string>
 </resources>

@@ -49,6 +49,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -106,6 +107,7 @@ private enum class HabitatPanel(val title: Int) {
     APPS(R.string.nm_habitat_apps),
     ARCHIVES(R.string.nm_pet_archives),
     WARDROBE(R.string.tama_pet_wardrobe),
+    LOOKS(R.string.nm_habitat_ready_looks),
     THEME(R.string.nm_habitat_computer_theme),
     FURNITURE(R.string.nm_habitat_desk),
 }
@@ -145,7 +147,8 @@ internal fun HabitatScreen(
     val scene = rememberPipScene(state.life.generation)
     val pose = PipPose.from(state.needs, state.aloneHours, presence)
     val photo = photoFile.takeIf { hasPhoto }
-    val sceneRatio = if (LocalDensity.current.fontScale > 1.25f) 1.8f else 2.34f
+    val pip = showsPip(appearance.look)
+    val sceneRatio = if (LocalDensity.current.fontScale > 1.25f) 1.52f else 1.86f
 
     fun save(next: HabitatAppearance) {
         HabitatPreferences.write(app, next)
@@ -196,7 +199,7 @@ internal fun HabitatScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     HabitatHeader(onBack, !state.life.grieving, state.archives.isNotEmpty()) { panel = it }
-                    HabitatTitle()
+                    HabitatTitle(onLooks = { panel = HabitatPanel.LOOKS }, showLooks = !state.life.grieving)
                     if (state.life.grieving) {
                         PetMemorial(state.life, now)
                     } else {
@@ -205,10 +208,15 @@ internal fun HabitatScreen(
                             expanded = false, front = !expanded && panel == null,
                             onExpand = { expanded = true }, modifier = Modifier.fillMaxWidth().aspectRatio(sceneRatio),
                         )
+                        if (pip) Text(
+                            stringResource(R.string.nm_habitat_room_gesture), fontSize = 11.sp,
+                            color = palette.muted, lineHeight = 14.sp, modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                        )
                         HabitatCareRow { action ->
                             when (action) {
                                 HabitatCare.FEED -> care(PetCareAction.FEED)
-                                HabitatCare.BATH -> {
+                                HabitatCare.BATH -> if (pose.resting) {
+                                    scene.bathe()
                                     ++bath
                                     feedback(R.string.nm_habitat_bath_done)
                                 }
@@ -289,6 +297,10 @@ internal fun HabitatScreen(
                     }
                     HabitatPanel.ARCHIVES -> PetArchiveCard(state.archives)
                     HabitatPanel.WARDROBE -> WardrobeRow(state) { PetStore.wear(context, it, expectedGeneration = state.life.generation) }
+                    HabitatPanel.LOOKS -> HabitatLooks(state.progress.stage, appearance.look) {
+                        save(appearance.copy(look = it))
+                        panel = null
+                    }
                     HabitatPanel.THEME -> {
                         Text(stringResource(R.string.nm_habitat_computer_hint), color = palette.muted, fontSize = 13.sp)
                         HabitatMonitorChoices(appearance.monitor) { save(appearance.copy(monitor = it)) }
@@ -337,7 +349,7 @@ private fun HabitatHeader(onBack: () -> Unit, showMenu: Boolean, showArchives: B
 }
 
 @Composable
-private fun HabitatTitle() {
+private fun HabitatTitle(onLooks: () -> Unit, showLooks: Boolean) {
     val palette = habitatPalette
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Box(Modifier.size(45.dp).clip(RoundedCornerShape(14.dp)).background(palette.wash), contentAlignment = Alignment.Center) {
@@ -346,6 +358,9 @@ private fun HabitatTitle() {
         Column(Modifier.weight(1f)) {
             Text(stringResource(R.string.nm_habitat_title), fontWeight = FontWeight.Black, fontSize = 27.sp, lineHeight = 30.sp, color = palette.ink)
             Text(stringResource(R.string.nm_habitat_intro), color = palette.muted, fontSize = 12.sp, lineHeight = 15.sp)
+        }
+        if (showLooks) TextButton(onClick = onLooks) {
+            Text(stringResource(R.string.nm_avatar_title), color = palette.accent, fontWeight = FontWeight.Bold)
         }
     }
 }

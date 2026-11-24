@@ -27,6 +27,7 @@ internal object HabitatPreferences {
             rug = choice(it.getString("rug", null), HabitatRug.ORIGINAL),
             monitor = choice(it.getString("monitor", null), HabitatMonitor.OCEAN),
             decoration = choice(it.getString("decoration", null), HabitatDecoration.NONE),
+            look = choice(it.getString("look", null), HabitatLook.CURRENT),
         )
     }
 
@@ -36,6 +37,7 @@ internal object HabitatPreferences {
             .putString("rug", appearance.rug.name)
             .putString("monitor", appearance.monitor.name)
             .putString("decoration", appearance.decoration.name)
+            .putString("look", appearance.look.name)
             .apply()
     }
 

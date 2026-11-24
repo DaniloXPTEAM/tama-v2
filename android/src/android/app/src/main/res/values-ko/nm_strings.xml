@@ -1670,6 +1670,12 @@
     <string name="nm_image_free_only_action">무료 전용 모드가 켜져 있지만 이 이미지 작업이 무료인지 확인되지 않았습니다. 모델의 필터를 검토하거나 무료로 확인된 이미지 경로를 선택하세요.</string>
     <string name="nm_image_permission_needed">이 이미지 요청은 승인되지 않았습니다. 권한을 확인하고 요금이 발생할 수 있음을 수락하는 경우에만 한 번의 시도를 허용하세요.</string>
     <string name="nm_image_capability_missing">이 모델에는 필요한 이미지 기능이 없습니다. 모델 설정에서 입출력 형식을 확인하세요.</string>
+    <string name="nm_habitat_ready_looks">준비된 아바타</string>
+    <string name="nm_habitat_follow_profile">프로필 아바타 사용</string>
+    <string name="nm_habitat_original_pip">원래 Pip</string>
+    <string name="nm_habitat_looks_hint">이 서식지에만 적용됩니다. 준비된 초상은 정지 이미지입니다. 프로필 아바타와 클립은 그대로 유지됩니다.</string>
+    <string name="nm_habitat_invite">Pip에게 탐색 권하기</string>
+    <string name="nm_habitat_room_gesture">바닥을 눌러 Pip을 부르세요. Pip을 길게 누르거나 쓰다듬으세요.</string>
     <string name="nm_habitat_pet_touch">핍 쓰다듬기</string>
     <string name="nm_reference_edit_append_hint">사진 편집은 새 메시지로 전송됩니다. 이전 메시지는 그대로 유지됩니다.</string>
 </resources>

@@ -11,7 +11,9 @@ class HabitatAppearanceTest {
     }
 
     @Test fun restoreOnlyChangesTheRoom() {
-        val customized = HabitatAppearance(HabitatRoom.NIGHT, HabitatRug.PLUM, HabitatMonitor.AMBER, HabitatDecoration.LEAVES)
+        val customized = HabitatAppearance(
+            HabitatRoom.NIGHT, HabitatRug.PLUM, HabitatMonitor.AMBER, HabitatDecoration.LEAVES, HabitatLook.DUSK,
+        )
         val restored = customized.restoreRoom()
         assertEquals(customized.copy(room = HabitatRoom.ATELIER), restored)
         assertEquals(HabitatRoom.NIGHT, customized.room)

@@ -1674,6 +1674,12 @@
     <string name="nm_image_free_only_action">Yalnızca ücretsiz modu açık, ancak bu görsel işleminin ücretsiz olduğu doğrulanmadı. Modeller bölümünde filtreyi inceleyin veya ücretsiz olduğu doğrulanmış bir rota seçin.</string>
     <string name="nm_image_permission_needed">Bu görsel isteği için izin verilmedi. İzinleri kontrol edin ve yalnızca olası ücreti kabul ediyorsanız bir denemeye izin verin.</string>
     <string name="nm_image_capability_missing">Bu model gerekli görsel yeteneklere sahip değil. Modeller bölümünden giriş ve çıkış türlerini kontrol edin.</string>
+    <string name="nm_habitat_ready_looks">Hazır avatarlar</string>
+    <string name="nm_habitat_follow_profile">Profil avatarını kullan</string>
+    <string name="nm_habitat_original_pip">Orijinal Pip</string>
+    <string name="nm_habitat_looks_hint">Seçim yalnızca bu yaşam alanını değiştirir. Hazır portreler hareketsizdir. Profil avatarı ve klipler değişmez.</string>
+    <string name="nm_habitat_invite">Pip’i keşfe çağır</string>
+    <string name="nm_habitat_room_gesture">Pip’i çağırmak için zemine dokunun. Pip’i sevmek için basılı tutun veya okşayın.</string>
     <string name="nm_habitat_pet_touch">Pip’i sev</string>
     <string name="nm_reference_edit_append_hint">Fotoğraf düzenlemesi yeni bir mesaj olarak gönderilecek. Önceki mesajlar korunacak.</string>
 </resources>

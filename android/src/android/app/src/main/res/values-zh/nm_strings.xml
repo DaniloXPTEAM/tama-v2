@@ -1647,6 +1647,12 @@
     <string name="nm_image_free_only_action">已开启仅限免费，但尚未确认本次图像操作免费。请在模型设置中检查筛选条件，或选择已确认免费的图像路由。</string>
     <string name="nm_image_permission_needed">本次图像请求未获授权。请检查权限，并仅在接受可能的费用时允许一次。</string>
     <string name="nm_image_capability_missing">此模型缺少所需的图像能力。请在模型设置中检查输入和输出类型。</string>
+    <string name="nm_habitat_ready_looks">现成头像</string>
+    <string name="nm_habitat_follow_profile">使用档案头像</string>
+    <string name="nm_habitat_original_pip">原版 Pip</string>
+    <string name="nm_habitat_looks_hint">只更改此栖息地。现成头像是静态图片。档案头像和短片保持原样。</string>
+    <string name="nm_habitat_invite">邀请 Pip 探索</string>
+    <string name="nm_habitat_room_gesture">点地面呼唤 Pip。长按或轻抚 Pip。</string>
     <string name="nm_habitat_pet_touch">摸摸皮普</string>
     <string name="nm_reference_edit_append_hint">修图请求会作为新消息发送，之前的对话会保留。</string>
 </resources>

@@ -42,7 +42,7 @@ for pair in "tamaTest:$app" "androidTest/tamaTest:$app.test"; do
     guest install "$apk" > "$raw/install.log" 2>&1
     grep -qx Success "$raw/install.log"
 done
-guest shell wm dismiss-keyguard >/dev/null
+guest shell 'settings put system screen_off_timeout 2147483647 && svc power stayon true && input keyevent 224 && wm dismiss-keyguard' >/dev/null
 # Keep the AVD display at its native profile. Only screenrecord downsizes the capture.
 guest shell settings put global animator_duration_scale 1
 printf 'source=%s\napi=35\nabi=x86_64\nnetwork=loopback_only_ipv4_ipv6\n' "$GITHUB_SHA" > "$out/test-summary.txt"
@@ -50,6 +50,7 @@ run_test() {
     local label="$1" tests="$2" count="$3" opts=() status=0 facts state available oom kernel_fault kernel_log
     if [[ "$label" == demo ]]; then opts=(-e tama_pip_demo true); fi
     fence || exit 1
+    guest shell 'input keyevent 224 && wm dismiss-keyguard' >/dev/null
     timeout 205 adb -s emulator-5554 shell am instrument -w -r -e tama_isolated true "${opts[@]}" \
         -e class "$tests" "$app.test/androidx.test.runner.AndroidJUnitRunner" > "$raw/$label.log" 2>&1 || status=$?
     if [[ "$status" != 0 ]] || ! grep -Eq "^OK \\($count tests?\\)\s*$" "$raw/$label.log" ||
@@ -83,10 +84,11 @@ fail=0
 demo_cls=io.github.nanomuse.isolated.PipDemoInstrumentedTest
 run_test control "$demo_cls#controlFrameIsVisibleBeforeTestingHabitat" 1 || exit 1
 # Keep any validated recording as evidence even if a later independent assertion fails.
+guest shell settings put system show_touches 1
 if run_test demo "$demo_cls#recordSyntheticEmulatorDemo" 1; then
     fence
     printf 'network_after_demo=loopback_only_ipv4_ipv6\n' >> "$out/test-summary.txt"
-    if guest pull /data/local/tmp/tama-p1-screen.mp4 "$raw/recording.mp4" >/dev/null 2>&1 &&
+    if guest pull /data/local/tmp/tama-habitat-screen.mp4 "$raw/recording.mp4" >/dev/null 2>&1 &&
         guest shell -T run-as "$app" cat cache/tama-pip-cues.txt > "$raw/cues.txt" 2>/dev/null &&
         guest shell -T run-as "$app" cat cache/tama-pip-metrics.txt > "$raw/metrics.txt" 2>/dev/null &&
         python3 scripts/android/pack-pip-evidence.py "$raw" "$out"; then
@@ -100,12 +102,13 @@ if run_test demo "$demo_cls#recordSyntheticEmulatorDemo" 1; then
 else
     fail=1
 fi
+guest shell settings put system show_touches 0
 fence
 run_test presence "$cls#foregroundMotionTouchAndReentryDoNotChangeProgressOrCare,$cls#workAndConfirmedResultsInterruptDozingButStopNeverCelebrates,$cls#allSixApprovedStageBitmapsCanBlinkWithoutBeingReplaced" 3 || fail=1
 fence
 run_test persistence io.github.nanomuse.pet.PetPersistenceInstrumentedTest 8 || fail=1
 fence
-run_test habitat io.github.nanomuse.pet.PetScreenInstrumentedTest 3 || fail=1
+run_test habitat io.github.nanomuse.pet.PetScreenInstrumentedTest 5 || fail=1
 fence
 guest shell settings put global animator_duration_scale 0
 run_test reduced "$cls#reducedMotionKeepsThePetTouchableWithoutAFrameClock" 1 || fail=1

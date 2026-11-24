@@ -1742,5 +1742,11 @@
     <string name="nm_image_free_only_action">Só grátis está ligado e a gratuidade desta operação de imagem não foi comprovada. Revise o filtro em Modelos ou escolha uma rota com gratuidade comprovada.</string>
     <string name="nm_image_permission_needed">A permissão para este pedido de imagem não foi concedida. Confira Permissões e autorize uma tentativa somente se aceitar a possível cobrança.</string>
     <string name="nm_image_capability_missing">Este modelo não tem as capacidades de imagem necessárias. Confira as modalidades em Modelos.</string>
+    <string name="nm_habitat_ready_looks">Avatares prontos</string>
+    <string name="nm_habitat_follow_profile">Usar avatar do perfil</string>
+    <string name="nm_habitat_original_pip">Pip original</string>
+    <string name="nm_habitat_looks_hint">A escolha vale só neste Habitat. Os retratos prontos são estáticos. O avatar do perfil e seus clipes ficam como estão.</string>
+    <string name="nm_habitat_invite">Chamar o Pip para explorar</string>
+    <string name="nm_habitat_room_gesture">Toque no chão para chamar. Segure ou faça carinho no Pip.</string>
     <string name="nm_habitat_pet_touch">Fazer carinho no Pip</string>
 </resources>

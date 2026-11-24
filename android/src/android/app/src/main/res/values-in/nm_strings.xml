@@ -1670,6 +1670,12 @@
     <string name="nm_image_free_only_action">Mode gratis saja aktif dan penggunaan gambar gratis belum terverifikasi. Periksa filter di Model atau pilih rute gambar yang terverifikasi gratis.</string>
     <string name="nm_image_permission_needed">Permintaan gambar ini belum diizinkan. Periksa Izin dan izinkan satu percobaan hanya jika Anda menerima kemungkinan biaya.</string>
     <string name="nm_image_capability_missing">Model ini tidak memiliki kemampuan gambar yang diperlukan. Periksa modalitasnya di Model.</string>
+    <string name="nm_habitat_ready_looks">Avatar siap pakai</string>
+    <string name="nm_habitat_follow_profile">Gunakan avatar profil</string>
+    <string name="nm_habitat_original_pip">Pip asli</string>
+    <string name="nm_habitat_looks_hint">Pilihan hanya berlaku di Habitat ini. Potret siap pakai adalah gambar diam. Avatar profil dan klip tetap sama.</string>
+    <string name="nm_habitat_invite">Ajak Pip menjelajah</string>
+    <string name="nm_habitat_room_gesture">Ketuk lantai untuk memanggil Pip. Tekan lama atau usap Pip.</string>
     <string name="nm_habitat_pet_touch">Belai Pip</string>
     <string name="nm_reference_edit_append_hint">Edit foto akan dikirim sebagai pesan baru. Pesan sebelumnya tetap tersimpan.</string>
 </resources>

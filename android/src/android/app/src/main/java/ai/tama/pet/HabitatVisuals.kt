@@ -1,9 +1,14 @@
 package ai.tama.pet
 
+import android.graphics.Paint
+import android.graphics.RadialGradient
+import android.graphics.Shader
+
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -29,6 +33,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,14 +43,21 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -154,21 +167,25 @@ internal fun PetStage.habitatDrawable(): Int = when (this) {
 
 @Composable
 private fun HabitatPet(
-    state: PetState, mood: AgentMood, pose: PipPose, scene: PipScene, front: Boolean, modifier: Modifier,
+    state: PetState, mood: AgentMood, pose: PipPose, scene: PipScene, front: Boolean,
+    look: HabitatLook, pip: Boolean, floor: HabitatFloor, modifier: Modifier,
 ) {
-    val ownImage by AvatarStore.current.collectAsState()
-    val ownEmoji by AvatarStore.emoji.collectAsState()
-    val ownClip by OwnClip.current.collectAsState()
-    val ownMoods by OwnClip.moods.collectAsState()
     Box(modifier, contentAlignment = Alignment.BottomCenter) {
-        val custom: (@Composable () -> Unit)? =
-            if (ownImage != null || ownEmoji != null || ownClip != null || ownMoods.isNotEmpty()) {
-                { PetStageLook(state.progress.stage, mood) }
-            } else null
-        PipFigure(
-            stage = state.progress.stage, pose = pose, bond = state.needs.bond, curiosity = state.curiosity,
-            scene = scene, front = front, modifier = Modifier.fillMaxSize(), custom = custom,
-        )
+        if (pip) {
+            PipFigure(state.progress.stage, pose, state.needs, state.curiosity, floor, scene, front, Modifier.fillMaxSize())
+        } else if (look == HabitatLook.CURRENT) {
+            // The profile keeps its existing pose/clip player. Do not apply the Pip rig to it.
+            PipFigure(
+                state.progress.stage, pose, state.needs, state.curiosity, floor, scene, front,
+                Modifier.fillMaxSize(), custom = { PetStageLook(state.progress.stage, mood) },
+            )
+        } else {
+            Image(
+                painterResource(look.preview(state.progress.stage)),
+                contentDescription = stringResource(R.string.tama_pet_face_description),
+                modifier = Modifier.fillMaxSize(.81f).clip(CircleShape), contentScale = ContentScale.Crop,
+            )
+        }
         state.outfit.accessory?.let { accessory ->
             val halo = when (state.outfit.backdrop) {
                 PetBackdrop.DAWN -> Color(0xFFF5E9FF)
@@ -183,6 +200,16 @@ private fun HabitatPet(
             ) { Text(accessory, fontSize = 16.sp) }
         }
     }
+}
+
+@Composable
+internal fun showsPip(look: HabitatLook): Boolean {
+    if (look != HabitatLook.CURRENT) return look == HabitatLook.PIP
+    val ownImage by AvatarStore.current.collectAsState()
+    val ownEmoji by AvatarStore.emoji.collectAsState()
+    val ownClip by OwnClip.current.collectAsState()
+    val ownMoods by OwnClip.moods.collectAsState()
+    return ownImage == null && ownEmoji == null && ownClip == null && ownMoods.isEmpty()
 }
 
 @Composable
@@ -208,28 +235,56 @@ internal fun HabitatHero(
     val xp = if (next == null) stringResource(R.string.tama_pet_xp, state.progress.xp)
         else stringResource(R.string.nm_habitat_xp, numbers.format(state.progress.xp), numbers.format(next))
     val room = appearance.visibleRoom(photo != null)
+    val floor = HabitatFloor.forRoom(room)
+    val pip = showsPip(appearance.look)
+    val invite = stringResource(R.string.nm_habitat_invite)
+    val floorGesture = if (pip && front && pose.resting && !pose.tired) Modifier.pointerInput(scene, floor) {
+        detectTapGestures { point ->
+            val w = size.width.coerceAtLeast(1).toFloat()
+            val h = size.height.coerceAtLeast(1).toFloat()
+            val x = point.x / w
+            val y = point.y / h
+            when {
+                y >= .76f -> scene.invite(x, y)
+                floor.hitsLandmark(x, y, w / h) -> scene.invite(floor.landmark, floor.back)
+            }
+        }
+    }.semantics {
+        onClick(invite) { scene.invite(floor.landmark, floor.back) }
+    } else Modifier
     BoxWithConstraints(modifier.testTag(if (expanded) "habitat_scene_expanded" else "habitat_scene")
-        .clip(RoundedCornerShape(24.dp)).background(Color(0xFF1C3B39))) {
+        .clip(RoundedCornerShape(24.dp)).background(Color(0xFF1C3B39)).then(floorGesture)) {
+        val actorSize = if (pip) minOf(maxHeight * .71f, maxWidth * .39f)
+            else minOf(maxHeight * .84f, maxWidth * .43f)
+        val footOffset = if (pip) state.progress.stage.footCenterOffset() else 0f
+        val density = LocalDensity.current
+        val roomWidth = with(density) { maxWidth.toPx() }
+        val roomHeight = with(density) { maxHeight.toPx() }
+        val actorWidth = with(density) { actorSize.toPx() }
         HabitatRoomArt(room, photo, revision, Modifier.matchParentSize())
         HabitatSceneLayers(appearance, room, Modifier.matchParentSize())
+        HabitatContact(scene, pip, front, actorWidth, Modifier.matchParentSize())
         HabitatPet(
-            state, mood, pose, scene, front,
-            Modifier.align(Alignment.BottomCenter)
-                .offset(x = maxWidth * .058f)
-                .padding(bottom = maxHeight * .085f)
-                .size(minOf(maxHeight * .84f, maxWidth * .43f)),
+            state, mood, pose, scene, front, appearance.look, pip, floor,
+            Modifier.align(Alignment.BottomCenter).size(actorSize).graphicsLayer {
+                val location = if (pip) scene.blocking(observe = front) else null
+                transformOrigin = TransformOrigin(.5f, 1f)
+                scaleX = location?.scale ?: 1f
+                scaleY = scaleX
+                translationX = roomWidth * ((location?.x ?: .558f) - .5f) - footOffset * actorWidth * scaleX
+                translationY = roomHeight * ((location?.y ?: .915f) - 1f)
+            },
         )
-        if (bath > 0) BathBubbles(bath, Modifier.matchParentSize())
-        Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
-            0f to Color(0xCD102723), .27f to Color(0x8B102723), .56f to Color.Transparent,
-        )))
+        if (!expanded && bath > 0) BathBubbles(bath, front && pose.resting, scene, pip, actorWidth, Modifier.matchParentSize())
         Column(
-            Modifier.align(Alignment.CenterStart).fillMaxWidth(.4f).padding(start = 15.dp, end = 3.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            Modifier.align(Alignment.TopStart).padding(12.dp).fillMaxWidth(.42f)
+                .clip(RoundedCornerShape(14.dp)).background(Color(0xC9212C25))
+                .padding(horizontal = 11.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             Text(
                 state.life.name, color = Color.White, fontWeight = FontWeight.Black,
-                fontSize = if (expanded) 26.sp else 21.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                fontSize = if (expanded) 19.sp else 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Text(
                 stringResource(R.string.tama_pet_level, state.progress.level), color = Color(0xFF352300),
@@ -266,18 +321,12 @@ private fun HabitatSceneLayers(appearance: HabitatAppearance, room: HabitatRoom,
     Canvas(modifier) {
         val w = size.width
         val h = size.height
-        val shadow = Size(w * .30f, h * .13f)
-        val shadowAt = Offset(w * .408f, h * .86f)
         if (appearance.rug != HabitatRug.ORIGINAL) {
             val cloth = appearance.rug.swatch()
             drawOval(Color(0x55492F23), Offset(w * .314f, h * .78f), Size(w * .49f, h * .177f))
             drawOval(cloth, Offset(w * .305f, h * .77f), Size(w * .50f, h * .17f))
             drawOval(Color.White.copy(alpha = .46f), Offset(w * .329f, h * .793f), Size(w * .452f, h * .124f), style = Stroke(width = 1.6.dp.toPx()))
         }
-        drawOval(
-            Brush.radialGradient(listOf(Color(0x6640220D), Color.Transparent), center = shadowAt + Offset(shadow.width / 2f, shadow.height / 2f), radius = shadow.width / 2f),
-            topLeft = shadowAt, size = shadow,
-        )
         if (room == HabitatRoom.ATELIER || room == HabitatRoom.LAB) {
             val monitor = Offset(w * .81f, h * .49f)
             drawCircle(Brush.radialGradient(listOf(appearance.monitor.glow().copy(alpha = .44f), Color.Transparent), monitor, h * .36f), radius = h * .36f, center = monitor)
@@ -299,19 +348,86 @@ private fun HabitatSceneLayers(appearance: HabitatAppearance, room: HabitatRoom,
     }
 }
 
+// Horizontal offset of the planted feet from the centre of the existing image, in art heights.
+// This is scene alignment only; the raster and every frame of the rig stay unchanged.
+private fun PetStage.footCenterOffset(): Float = when (this) {
+    PetStage.AWAKENING -> -.05f
+    PetStage.DISCOVERY -> -.06f
+    PetStage.LEARNING -> -.12f
+    PetStage.COMPANION -> -.12f
+    PetStage.EXPLORER -> .13f
+    PetStage.EVOLVED -> -.12f
+}
+
+/** One normalized shader follows the contact point; no new gradient or bitmap on a tick. */
 @Composable
-private fun BathBubbles(trigger: Int, modifier: Modifier) {
+private fun HabitatContact(scene: PipScene, pip: Boolean, front: Boolean, actorWidth: Float, modifier: Modifier) {
+    val soft = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(0f, 0f, 1f, intArrayOf(0xB023291B.toInt(), 0x70242919, 0x0023291B),
+                floatArrayOf(0f, .53f, 1f), Shader.TileMode.CLAMP)
+        }
+    }
+    val ring = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE } }
+    Canvas(modifier) {
+        val block = if (pip) scene.blocking(observe = front) else null
+        val air = if (pip && front) scene.frame().lift.coerceIn(0f, .12f) else 0f
+        val x = size.width * (block?.x ?: .56f)
+        val y = size.height * (block?.y ?: .92f)
+        val radius = actorWidth * (.31f - air * .72f) * (block?.scale ?: 1f)
+        drawIntoCanvas { draw ->
+            val canvas = draw.nativeCanvas
+            val saved = canvas.save()
+            canvas.translate(x, y - actorWidth * .012f)
+            canvas.scale(radius.coerceAtLeast(1f), (radius * .19f).coerceAtLeast(1f))
+            soft.alpha = (218f * (1f - air * 4f)).toInt()
+            canvas.drawCircle(0f, 0f, 1f, soft)
+            canvas.restoreToCount(saved)
+            if (front && block != null && block.cueOpacity > .02f) {
+                val cx = block.cueX * size.width
+                val cy = block.cueY * size.height
+                val rx = actorWidth * (.10f + .17f * (1f - block.cueOpacity))
+                ring.color = when (block.cue) {
+                    HabitatCue.PLACE -> 0xFFE5FFF3.toInt()
+                    HabitatCue.TOUCH -> 0xFFFFE4AB.toInt()
+                    HabitatCue.CARESS -> 0xFFFFC790.toInt()
+                }
+                ring.alpha = (215f * block.cueOpacity).toInt()
+                ring.strokeWidth = 1.5.dp.toPx()
+                canvas.drawOval(cx - rx, cy - rx * .28f, cx + rx, cy + rx * .28f, ring)
+                if (block.cue == HabitatCue.CARESS) {
+                    ring.alpha /= 2
+                    canvas.drawOval(cx - rx * 1.42f, cy - rx * .42f, cx + rx * 1.42f, cy + rx * .42f, ring)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BathBubbles(trigger: Int, front: Boolean, scene: PipScene, pip: Boolean, actorWidth: Float, modifier: Modifier) {
     val drift = remember { Animatable(1f) }
-    LaunchedEffect(trigger) {
-        drift.snapTo(0f)
-        drift.animateTo(1f, tween(1450))
+    var handled by remember { mutableIntStateOf(0) }
+    LaunchedEffect(trigger, front) {
+        if (!front) {
+            handled = trigger
+            drift.snapTo(1f)
+        } else if (handled != trigger) {
+            handled = trigger
+            drift.snapTo(0f)
+            drift.animateTo(1f, tween(1450))
+        }
     }
     Canvas(modifier) {
         val t = drift.value
+        if (!front || t >= 1f) return@Canvas
+        val block = if (pip) scene.blocking() else null
+        val baseX = (block?.x ?: .558f) * size.width
+        val baseY = (block?.y ?: .915f) * size.height
         val alpha = (1f - t) * .86f
         repeat(10) { i ->
-            val x = size.width * (.43f + (i % 5) * .067f)
-            val y = size.height * (.79f - i * .026f - t * .50f)
+            val x = baseX + actorWidth * ((i % 5) - 2) * .18f
+            val y = baseY - actorWidth * (.18f + i * .041f + t * .52f)
             val radius = (4 + (i * 3) % 11).dp.toPx()
             drawCircle(Color(0xFF9FE9F7).copy(alpha = alpha * .4f), radius, Offset(x, y))
             drawCircle(Color.White.copy(alpha = alpha), radius, Offset(x, y), style = Stroke(width = 1.dp.toPx()))

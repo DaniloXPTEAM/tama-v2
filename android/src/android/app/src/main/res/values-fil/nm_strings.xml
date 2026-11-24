@@ -1674,6 +1674,12 @@
     <string name="nm_image_free_only_action">Naka-on ang libreng paggamit lamang at hindi napatunayang libre ang operasyong ito. Suriin ang filter sa Mga Modelo o pumili ng napatunayang libreng ruta para sa larawan.</string>
     <string name="nm_image_permission_needed">Walang pahintulot para sa kahilingang ito. Suriin ang Mga Pahintulot at payagan ang isang pagtatangka kung tanggap mo ang posibleng singil.</string>
     <string name="nm_image_capability_missing">Wala sa modelong ito ang kailangang kakayahan para sa larawan. Suriin ang mga modalidad sa Mga Modelo.</string>
+    <string name="nm_habitat_ready_looks">Mga handang avatar</string>
+    <string name="nm_habitat_follow_profile">Gamitin ang avatar ng profile</string>
+    <string name="nm_habitat_original_pip">Orihinal na Pip</string>
+    <string name="nm_habitat_looks_hint">Sa Habitat lang na ito ang pagbabago. Mga hindi gumagalaw na larawan ang mga handang avatar. Hindi nagbabago ang avatar at mga clip ng profile.</string>
+    <string name="nm_habitat_invite">Anyayahang maglibot si Pip</string>
+    <string name="nm_habitat_room_gesture">I-tap ang sahig para tawagin si Pip. Pindutin nang matagal o haplusin si Pip.</string>
     <string name="nm_habitat_pet_touch">Haplusin si Pip</string>
     <string name="nm_reference_edit_append_hint">Ipapadala ang pag-edit ng larawan bilang bagong mensahe. Mananatili ang mga naunang mensahe.</string>
 </resources>

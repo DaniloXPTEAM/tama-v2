@@ -5,6 +5,7 @@ import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import ai.tama.pet.HabitatDecoration
+import ai.tama.pet.HabitatLook
 import ai.tama.pet.HabitatMonitor
 import ai.tama.pet.HabitatPreferences
 import ai.tama.pet.HabitatRoom
@@ -13,6 +14,9 @@ import com.openminis.app.BuildConfig
 import com.openminis.app.ui.theme.MinisTheme
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.assertIsDisplayed
@@ -20,6 +24,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -162,6 +167,62 @@ class PetScreenInstrumentedTest {
         tap(R.string.nm_habitat_evolve)
         compose.onNodeWithText(context.getString(R.string.nm_habitat_evolution)).assertIsDisplayed()
         compose.runOnIdle { assertEquals(before.progress, PetStore.state.value.progress) }
+    }
+
+    @Test fun bottomHabitatActionOpensExistingDestinationAndPreservesSelectedTab() {
+        assumeTrue(habitat)
+        PetStore.load(context)
+        compose.setContent {
+            val nav = rememberNavController()
+            val results = checkNotNull(LocalActivityResultRegistryOwner.current)
+            val haze = dev.chrisbanes.haze.rememberHazeState()
+            CompositionLocalProvider(LocalContext provides context, LocalActivityResultRegistryOwner provides results) {
+                MinisTheme {
+                    NavHost(nav, startDestination = "fixture_home") {
+                        composable("fixture_home") {
+                            io.github.nanomuse.ui.home.MuseBottomBar(
+                                selected = io.github.nanomuse.ui.home.HomeTab.IDEAS, hazeState = haze,
+                                onSelect = { error("Habitat must not select a tab") },
+                                onOpenHabitat = { nav.navigate(ROUTE_PET) },
+                            )
+                        }
+                        composable(ROUTE_PET) { PetScreen(onBack = { nav.popBackStack() }) }
+                    }
+                }
+            }
+        }
+        fun habitatIcon() = compose.onNodeWithContentDescription(context.getString(R.string.nm_habitat_title))
+        habitatIcon().assertIsDisplayed().performClick()
+        compose.onNodeWithTag(ai.tama.pet.PIP_FIGURE_TAG).assertIsDisplayed()
+        compose.onNodeWithContentDescription(context.getString(R.string.nm_back)).performClick()
+        habitatIcon().assertIsDisplayed()
+        compose.onNodeWithContentDescription(context.getString(R.string.nm_tab_ideas)).assertIsSelected()
+    }
+
+    @Test fun readyPortraitSelectionStaysInHabitatAndSurvivesReopening() {
+        assumeTrue(habitat)
+        PetStore.load(context)
+        val before = PetStore.state.value
+        val profile = io.github.nanomuse.avatar.AvatarStore.current.value
+        val clips = io.github.nanomuse.avatar.AvatarMotion.clips.value
+        showPet()
+        fun tap(label: Int) = compose.onNodeWithText(context.getString(label)).performClick()
+        tap(R.string.nm_avatar_title)
+        compose.onNodeWithText(context.getString(R.string.nm_habitat_looks_hint)).assertIsDisplayed()
+        tap(R.string.nm_avatar_preset_moss_name)
+        compose.onNodeWithTag(ai.tama.pet.PIP_FIGURE_TAG).assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(HabitatLook.MOSS, HabitatPreferences.read(context).look)
+            assertEquals(profile, io.github.nanomuse.avatar.AvatarStore.current.value)
+            assertEquals(clips, io.github.nanomuse.avatar.AvatarMotion.clips.value)
+            assertEquals(before.progress, PetStore.state.value.progress)
+            assertEquals(before.needs, PetStore.state.value.needs)
+            assertEquals(before.memory, PetStore.state.value.memory)
+        }
+        tap(R.string.nm_avatar_title)
+        compose.onNodeWithText(context.getString(R.string.nm_avatar_preset_moss_name)).assertIsSelected()
+        tap(R.string.nm_habitat_original_pip)
+        compose.onNodeWithTag(ai.tama.pet.PIP_FIGURE_TAG).assertIsDisplayed()
     }
 
     @Test fun memorialHasNoCareControlsAndTheNextGenerationStartsFresh() {

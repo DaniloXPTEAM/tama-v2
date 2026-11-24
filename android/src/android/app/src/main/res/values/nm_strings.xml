@@ -1721,5 +1721,11 @@
     <string name="nm_image_free_only_action">Free-only is on and free image use is not verified. Review that setting in Models, or choose an image route with verified free use.</string>
     <string name="nm_image_permission_needed">Permission for this image request was not granted. Check Permissions and allow one attempt only if you accept the possible charge.</string>
     <string name="nm_image_capability_missing">This model lacks the required image capabilities. Check its modalities in Models.</string>
+    <string name="nm_habitat_ready_looks">Ready avatars</string>
+    <string name="nm_habitat_follow_profile">Use profile avatar</string>
+    <string name="nm_habitat_original_pip">Original Pip</string>
+    <string name="nm_habitat_looks_hint">Changes only this Habitat. Ready portraits are still images. Your profile avatar and clips stay as they are.</string>
+    <string name="nm_habitat_invite">Invite Pip to explore</string>
+    <string name="nm_habitat_room_gesture">Tap the floor to call Pip. Hold or stroke Pip to pet.</string>
     <string name="nm_habitat_pet_touch">Pet Pip</string>
 </resources>

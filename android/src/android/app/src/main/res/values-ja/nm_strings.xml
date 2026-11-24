@@ -1670,6 +1670,12 @@
     <string name="nm_image_free_only_action">無料のみが有効ですが、この画像処理が無料かどうかは確認できません。モデル設定でフィルターを見直すか、無料と確認済みの画像経路を選んでください。</string>
     <string name="nm_image_permission_needed">この画像リクエストは許可されていません。権限を確認し、料金が発生する可能性を受け入れる場合に限り、1 回の試行を許可してください。</string>
     <string name="nm_image_capability_missing">このモデルには必要な画像機能がありません。モデル設定で入出力の種類を確認してください。</string>
+    <string name="nm_habitat_ready_looks">用意済みのアバター</string>
+    <string name="nm_habitat_follow_profile">プロフィールのアバターを使う</string>
+    <string name="nm_habitat_original_pip">オリジナルの Pip</string>
+    <string name="nm_habitat_looks_hint">変更はこの部屋だけに適用されます。用意済みのアバターは静止画です。プロフィールのアバターとクリップは変わりません。</string>
+    <string name="nm_habitat_invite">Pip に探索を促す</string>
+    <string name="nm_habitat_room_gesture">床をタップして Pip を呼びます。長押しするか、なでてください。</string>
     <string name="nm_habitat_pet_touch">ピップをなでる</string>
     <string name="nm_reference_edit_append_hint">写真の編集は新しいメッセージとして送信されます。以前のメッセージは残ります。</string>
 </resources>

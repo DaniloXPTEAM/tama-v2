@@ -1,28 +1,33 @@
 # Habitat do TAMA V2 Test
 
-A tela do pet no pacote `ai.tama.assistant.tamav2test` usa o layout Habitat. Abra o pet no mesmo lugar de antes. O atalho de volta e a navegação do restante do app não mudaram. A edição Android normal continua abrindo a tela anterior.
+O Habitat é a tela do pet no pacote Android `ai.tama.assistant.tamav2test`. Abra **Habitat** pelo ícone de casa ao lado das cinco abas da barra inferior. Você também pode continuar usando os acessos anteriores. Ao voltar, o app mostra a mesma aba. O Android Normal continua com o percurso anterior.
 
-## Presença do Pip (P1)
+No Habitat, o botão **Avatar** troca apenas a figura exibida neste cenário. Você pode manter o avatar do perfil, escolher o Pip original ou experimentar um dos quatro retratos prontos no app. Esses retratos são estáticos. A seleção fica salva no Test sem adotar, gerar ou sincronizar um avatar, nem substituir a foto, o emoji ou os clipes do perfil.
 
-O Pip usa a mesma arte das seis fases. Ele respira, pisca em intervalos variados e olha na direção de um toque. Toque no personagem para um carinho visual: isso não conta como Brincar e não muda humor, vínculo, XP ou necessidades registrados. A ampliação mantém o ritmo do Pip e não repete um resultado de tarefa. Foto, emoji e vídeo escolhidos não recebem um novo rosto.
+## Da P1 ao cenário habitado
 
-| Contexto | Resposta do Pip |
-|---|---|
-| Repouso | Respiração leve, pequenos olhares e movimento discreto de asas e cauda. Com bom humor, o repouso fica mais aberto, sem confundir isso com uma tarefa concluída. |
-| Toque ou retorno | Olha para o ponto tocado e se inclina brevemente. Ao voltar para a tela, ergue a cabeça. Não registra lembranças novas. |
-| Cansaço | Olhos pesados, um bocejo na transição e, com energia muito baixa, postura de sono e respiração lenta. |
-| Tarefa em curso | Atenção voltada ao trabalho, sem alterar a execução do agente. |
-| Resultado registrado | Sucesso tem uma comemoração curta. Erro dá um recuo suave. Cancelamento ou resultado desconhecido volta ao repouso sem comemorar. |
+A P1 trouxe respiração, piscada e reações, mas mantinha o Pip praticamente fixo. As seis imagens mostram o Pip em uma pose de três quartos, com patas sobrepostas e uma sombra clara pintada. A malha muda pequenas regiões da figura; não fornece passos articulados ou vistas de outros ângulos. Nesta revisão, as artes, a malha, as curvas da animação corporal e os clipes do perfil permanecem os mesmos. A mudança está no cenário: o ponto de contato, a escala por distância e a sombra acompanham a silhueta enquanto ela se desloca. Não é uma marcha nova.
 
-A presença lê as necessidades e os resultados já existentes. Não muda a regra de morte, decadência, renascimento, cuidados ou recompensas; a pose é recalculada quando a tela volta. Não chama modelos nem gera vídeos. A deformação usa um buffer reaproveitado por figura, e a janela recebe uma imagem comum, sem malha acelerada. A animação local fica limitada a 30 atualizações por segundo, para ao sair de vista ou pausar a tela e respeita a opção de desligar animações do Android. Não foram adicionados controles, atividades ou recompensas da P2 em diante.
+| Etapa | O que mudou | Arquivos-chave |
+|---|---|---|
+| Chão e perspectiva | Faixas de chão para os cinco cenários e uma faixa neutra para fotos. A sombra segue o ponto de apoio calibrado por fase. | `HabitatVisuals.kt`, `HabitatChoreography.kt` |
+| Deslocamento e pausa | Pip muda de posição e profundidade, visita pontos da pintura e para para observar. Jovens fazem trajetos curtos; o cansaço leva ao cantinho ou interrompe as voltas. Humor, energia, vínculo e curiosidade mudam o ritmo e as escolhas. | `HabitatChoreography.kt`, `PipFigure.kt` |
+| Interação e precedência | Toque aponta o olhar, toque repetido pode variar a resposta e segurar ou deslizar de lado dá um carinho visual. O toque no chão ou no ponto de interesse convida Pip, quando disposto. Trabalho, sucesso e erro interrompem o passeio; Stop volta ao repouso, sem uma comemoração. | `PipFigure.kt`, `HabitatVisuals.kt`, `HabitatScreen.kt` |
+| Acesso e visuais | Atalho do Test usa `ROUTE_PET`, sem criar uma aba. Os visuais persistem nas preferências do ambiente, separados do perfil. | `MuseBottomBar.kt`, `NanoMuseHome.kt`, `HabitatLooks.kt`, `HabitatPreferences.kt` |
 
-### Estado da verificação P1
+Pip cumprimenta na reentrada. Há uma única rotina de cena enquanto ele está visível em primeiro plano, inclusive na ampliação. Ela reutiliza a figura e a sombra, limita a frequência e para quando a cena sai de vista ou é coberta. Com a redução de movimento ligada, não há passeios e o toque ainda tem retorno visual estático. Caminhar, explorar ou tocar não concedem XP, não recuperam necessidades e não escrevem memória. Os cuidados explícitos continuam com as regras existentes.
 
-A [execução isolada `45270850702`](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45270850702) no Android 15 `x86_64` (`9648a99`) gravou a demo real com a rede do guest restrita a loopback. Controle, demo, 8 testes de persistência e movimento reduzido passaram. As suítes de presença (retorno da satisfação ao sono) e Habitat (atividade e restauração de cenário) ainda têm falhas. Na gravação, CPU do processo de 774 ms em 3.220 ms de repouso, PSS de 265.445 KiB e 143 de 148 quadros com jank em `gfxinfo`. A renderização por software e a gravação concorrente não isolam o desempenho do Pip no aparelho. A P1 não foi aprovada; a P2 não começou.
+**Ovo.** Despertar já é a primeira fase do Pip nascido. Não há estado nem arte oficial de ovo no app. Um ovo saltitante dependeria de aprovar uma apresentação à parte; esta revisão não cria incubação, não muda o nascimento e não altera nenhuma das seis fases.
+
+### Verificação
+
+- **P1 histórica, não aprovada:** a [execução `45270850702`](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45270850702), no Android 15 `x86_64` (`9648a99`), produziu um vídeo curto na rede restrita a loopback. Controle, demo, persistência e movimento reduzido passaram; presença e Habitat tiveram falhas. A amostra anterior de CPU, PSS e quadros foi obtida com o gravador concorrente no `swangle`, não é um perfil de aparelho.
+- **Revisão atual:** o ensaio de Android usa o Test e dados sintéticos no emulador descartável, com egresso IPv4/IPv6 bloqueado, exceto loopback. O roteiro prevê dois cortes em tempo real, 60 segundos sem interação e um trecho curto de toques, carinho, trabalho, sucesso, erro, Stop e cansaço. CPU, PSS e quadros são amostrados antes de iniciar o gravador. Compilar ou passar testes no host não comprova a aparência dos movimentos.
+- **Status:** gravações novas e métricas do Android pendentes. Nenhum APK publicado ou instalado em aparelho. Plano e critérios em [Habitat do Pip](planos/TAMA_V2_HABITAT_IMERSIVO.md).
 
 ## Cuidado e progresso
 
-- O cartão principal mostra o nome, o nível, o XP real e o avatar do pet. O botão no canto amplia o cenário. Uma foto, emoji ou vídeo já configurado como avatar continua sendo usado.
+- O cartão principal mostra o nome, o nível, o XP real e a figura escolhida. O botão no canto amplia o cenário. **Usar avatar do perfil** mantém a foto, o emoji ou o vídeo já configurado.
 - **Alimentar**, **Brincar** e **Descansar** chamam os mesmos cuidados de antes. A faixa abaixo dos botões mostra o humor e o prazo para alimentar e abre as necessidades detalhadas.
 - **Higiene** dá um banho de espuma visual. Não muda necessidades, XP nem o prazo da alimentação.
 - **Evoluir** abre a evolução, as fases e as missões. Não concede XP nem avança o nível por toque. A área de trabalho abre as atividades e os minijogos que já existiam. O menu mantém acesso ao histórico quando há gerações anteriores.
@@ -36,7 +41,7 @@ A [execução isolada `45270850702`](https://github.com/DaniloXPTEAM/tama-v2/act
 
 ## Conferência no aparelho
 
-1. Abra o Habitat e confira nome, fase, nível, XP e avatar em relação ao pet já existente. Teste a ampliação e o retorno.
+1. Abra **Habitat** pela barra inferior e confira nome, fase, nível, XP e avatar. Use **Avatar** para testar um retrato e volte ao Pip. Confira a ampliação e a volta à mesma aba.
 2. Troque os cinco cenários, importe uma imagem do seletor e reabra a tela. Restaure o cenário padrão e confira que tapete, luz, decoração e XP não foram reiniciados.
 3. Toque em Higiene e em Evoluir. O primeiro só exibe o banho; o segundo abre o progresso. Teste os cuidados existentes e os minijogos em uma instalação de teste separada.
 4. Confira o modo escuro, texto ampliado e o memorial sem controles de cuidado. Não limpe dados, altere o relógio nem use uma instalação de uso pessoal para simular o memorial.

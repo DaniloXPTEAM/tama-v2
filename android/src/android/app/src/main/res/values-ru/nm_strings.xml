@@ -1682,6 +1682,12 @@
     <string name="nm_image_free_only_action">Включён режим только бесплатных моделей, но бесплатность этой операции не подтверждена. Проверьте фильтр в разделе «Модели» или выберите подтверждённый бесплатный маршрут.</string>
     <string name="nm_image_permission_needed">Запрос изображения не был разрешён. Проверьте разрешения и допустите одну попытку, только если согласны с возможной оплатой.</string>
     <string name="nm_image_capability_missing">У модели нет необходимых функций работы с изображениями. Проверьте модальности в разделе «Модели».</string>
+    <string name="nm_habitat_ready_looks">Готовые аватары</string>
+    <string name="nm_habitat_follow_profile">Использовать аватар профиля</string>
+    <string name="nm_habitat_original_pip">Оригинальный Пип</string>
+    <string name="nm_habitat_looks_hint">Меняется только этот домик. Готовые портреты неподвижны. Аватар и ролики профиля не меняются.</string>
+    <string name="nm_habitat_invite">Позвать Пипа исследовать домик</string>
+    <string name="nm_habitat_room_gesture">Коснитесь пола, чтобы позвать Пипа. Удерживайте палец или погладьте Пипа.</string>
     <string name="nm_habitat_pet_touch">Погладить Пипа</string>
     <string name="nm_reference_edit_append_hint">Редактирование фото будет отправлено новым сообщением. Предыдущие сообщения сохранятся.</string>
 </resources>
