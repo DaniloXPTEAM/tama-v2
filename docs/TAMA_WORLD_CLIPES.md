@@ -62,3 +62,7 @@ sintético. As contagens de `gfxinfo` são de quadros da janela, não FPS da mí
 ou fluidez no POCO. O H.264 empregado **na gravação de tela** não é a rota de sobreposição do Pip.
 A revisão visual continua pendente antes de ligar o pack no Test comum. Gemini Live fica em
 `LIVE_NOT_IMPLEMENTED_IN_TAMA_V2`, uma pendência independente desta mudança.
+
+Para repetir só a evidência visual após alterar a captura, sem repetir o A/B e as fixtures de ovo,
+`[tama-world-care-capture-only]` pode acompanhar as três marcas acima. Essa execução não atesta
+novamente as suítes omitidas. Cite o SHA do run completo separado.

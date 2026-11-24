@@ -43,6 +43,7 @@ jobs:
       TAMA_WORLD_UPGRADE_ONLY: ${{ contains(github.event.head_commit.message, '[tama-world-upgrade-only]') }}
       TAMA_WORLD_CLIPS_ONLY: ${{ contains(github.event.head_commit.message, '[tama-world-clips-only]') }}
       TAMA_HABITAT_CARE_PREVIEW: ${{ contains(github.event.head_commit.message, '[tama-world-care-preview]') }}
+      TAMA_WORLD_CARE_CAPTURE_ONLY: ${{ contains(github.event.head_commit.message, '[tama-world-care-capture-only]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -35,6 +35,8 @@ upgrade_only=${TAMA_WORLD_UPGRADE_ONLY:-false}
 clips_only=${TAMA_WORLD_CLIPS_ONLY:-false}
 care_preview=${TAMA_HABITAT_CARE_PREVIEW:-false}
 if [[ $care_preview == true ]]; then [[ $clips_only == true ]]; fi
+care_capture_only=${TAMA_WORLD_CARE_CAPTURE_ONLY:-false}
+if [[ $care_capture_only == true ]]; then [[ $care_preview == true && $clips_only == true ]]; fi
 if [[ $clips_only == true ]]; then
     [[ ${TAMA_WORLD_REHEARSAL:-false} == true && $upgrade_only != true && ${TAMA_WORLD_UI_ONLY:-false} != true && ${TAMA_WORLD_PROFILE_ONLY:-false} != true ]]
 fi
@@ -213,46 +215,52 @@ if [[ $upgrade_only == true ]]; then
     exit "$fail"
 fi
 if [[ $clips_only == true ]]; then
-    printf 'scope=habitat_clip_receipts_and_gif_avc_only\n' >> "$out/test-summary.txt"
-    clip=io.github.nanomuse.isolated.PipClipHabitatInstrumentedTest
-    probe=io.github.nanomuse.isolated.PipClipPlaybackInstrumentedTest
     fail=0
-    run_test clips-habitat "$clip#careReceiptsPlayOnceAndReturnToIdle,$clip#pauseCancelsAnEventAndResumeDoesNotReplayIt" 2 || fail=1
-    run_test clips-egg io.github.nanomuse.isolated.PipClipEggInstrumentedTest 2 || fail=1
-    guest shell settings put global animator_duration_scale 0
-    run_test clips-reduced "$clip#reducedMotionKeepsCareButNeverStartsTheDecoder" 1 || fail=1
-    guest shell settings put global animator_duration_scale 1
-    run_test portraits io.github.nanomuse.pet.PetScreenInstrumentedTest#readyPortraitSelectionsStayInHabitatAndSurviveReopening 1 || fail=1
-    collect_clip_probe() {
-        guest shell -T run-as "$app" cat cache/tama-clip-probe.txt > "$out/$1.txt" || return 1
-        grep -q '^disposed=pass$' "$out/$1.txt"
-    }
-    if run_test clips-ab "$probe" 1; then
-        collect_clip_probe clip-probe || fail=1
+    if [[ $care_capture_only == true ]]; then
+        # The same app code passed the clip regressions in a full run. Retry just the
+        # compositor/gait evidence when only the capture protocol has changed.
+        printf 'scope=habitat_care_capture_only\n' >> "$out/test-summary.txt"
     else
-        collect_clip_probe clip-probe || true
-        fail=1
+        printf 'scope=habitat_clip_receipts_and_gif_avc_only\n' >> "$out/test-summary.txt"
+        clip=io.github.nanomuse.isolated.PipClipHabitatInstrumentedTest
+        probe=io.github.nanomuse.isolated.PipClipPlaybackInstrumentedTest
+        run_test clips-habitat "$clip#careReceiptsPlayOnceAndReturnToIdle,$clip#pauseCancelsAnEventAndResumeDoesNotReplayIt" 2 || fail=1
+        run_test clips-egg io.github.nanomuse.isolated.PipClipEggInstrumentedTest 2 || fail=1
+        guest shell settings put global animator_duration_scale 0
+        run_test clips-reduced "$clip#reducedMotionKeepsCareButNeverStartsTheDecoder" 1 || fail=1
+        guest shell settings put global animator_duration_scale 1
+        run_test portraits io.github.nanomuse.pet.PetScreenInstrumentedTest#readyPortraitSelectionsStayInHabitatAndSurviveReopening 1 || fail=1
+        collect_clip_probe() {
+            guest shell -T run-as "$app" cat cache/tama-clip-probe.txt > "$out/$1.txt" || return 1
+            grep -q '^disposed=pass$' "$out/$1.txt"
+        }
+        if run_test clips-ab "$probe" 1; then
+            collect_clip_probe clip-probe || fail=1
+        else
+            collect_clip_probe clip-probe || true
+            fail=1
+        fi
+        fence
+        guest shell -T run-as "$app" rm -f cache/tama-clip-probe.txt
+        guest shell rm -f /data/local/tmp/tama-clip-probe.mp4
+        guest shell screenrecord --size 720x1280 --time-limit 100 --bit-rate 1800000 /data/local/tmp/tama-clip-probe.mp4 > "$raw/clip-rec.log" 2>&1 &
+        recorder=$!
+        sleep 2
+        if run_test clips-ab-recorded "$probe" 1; then
+            collect_clip_probe clip-probe-recorded || fail=1
+        else
+            collect_clip_probe clip-probe-recorded || true
+            fail=1
+        fi
+        stop_recorder || fail=1
+        if ! wait "$recorder" || ! guest shell 'test -s /data/local/tmp/tama-clip-probe.mp4'; then
+            rm -f "$out/clip-probe-recorded.txt"
+            printf 'clip_probe_recording=not_verified\n' >> "$out/test-summary.txt"
+            fail=1
+        fi
+        # The A/B probe recorder is only load; the care preview has its own validated captures.
+        guest shell rm -f /data/local/tmp/tama-clip-probe.mp4
     fi
-    fence
-    guest shell -T run-as "$app" rm -f cache/tama-clip-probe.txt
-    guest shell rm -f /data/local/tmp/tama-clip-probe.mp4
-    guest shell screenrecord --size 720x1280 --time-limit 100 --bit-rate 1800000 /data/local/tmp/tama-clip-probe.mp4 > "$raw/clip-rec.log" 2>&1 &
-    recorder=$!
-    sleep 2
-    if run_test clips-ab-recorded "$probe" 1; then
-        collect_clip_probe clip-probe-recorded || fail=1
-    else
-        collect_clip_probe clip-probe-recorded || true
-        fail=1
-    fi
-    stop_recorder || fail=1
-    if ! wait "$recorder" || ! guest shell 'test -s /data/local/tmp/tama-clip-probe.mp4'; then
-        rm -f "$out/clip-probe-recorded.txt"
-        printf 'clip_probe_recording=not_verified\n' >> "$out/test-summary.txt"
-        fail=1
-    fi
-    # The A/B probe recorder is only load; the care preview has its own validated captures.
-    guest shell rm -f /data/local/tmp/tama-clip-probe.mp4
     if [[ $care_preview == true ]]; then
         visual=io.github.nanomuse.isolated.PipCareArtInstrumentedTest
         capture_preview() {
