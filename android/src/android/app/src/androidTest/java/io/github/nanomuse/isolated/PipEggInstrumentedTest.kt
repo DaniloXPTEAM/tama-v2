@@ -187,12 +187,17 @@ private fun EggStage(art: EggArt, sample: EggSample) {
                 val x = size.width * .50f
                 val y = size.height * .91f
                 val side = size.height * .79f
+                val frame = sample.frame
                 val k = side / clip.height
                 drawOval(Color(0x42241D14), Offset(x - side * .37f, y - side * .038f), Size(side * .74f, side * .094f))
+                // The last two paintings put the newborn in front of the same anchored nest.
+                if (phase != EggPhase.INTACT && frame >= 7) {
+                    drawOval(Color(0x42241D14), Offset(x - side * .033f, y + side * .017f), Size(side * .45f, side * .064f))
+                }
                 val left = x - clip.anchorX * k
                 val top = y - clip.anchorY * k
                 dst.set(left, top, left + clip.width * k, top + side)
-                drawIntoCanvas { it.nativeCanvas.drawBitmap(clip.bitmap, clip.frames[sample.frame], dst, paint) }
+                drawIntoCanvas { it.nativeCanvas.drawBitmap(clip.bitmap, clip.frames[frame], dst, paint) }
             }
             Column(Modifier.align(Alignment.TopStart).padding(10.dp)) {
                 EggLabel("ENSAIO ISOLADO  /  OVO E ECLOSÃO")

@@ -89,7 +89,7 @@ def bake(path: Path, output: Path) -> None:
                 )
                 assert gif.size == dimensions and gif.n_frames == clip["frames"] == 9
                 width, height = dimensions
-                # One static texture per clip. One pixeled gutter on each tile edge for filtering.
+                # One static texture per clip. One clear pixel on each tile edge for filtering.
                 stride_x, stride_y = width + 2, height + 2
                 sheet = Image.new("RGBA", (3 * stride_x, 3 * stride_y))
                 for i in range(gif.n_frames):

@@ -28,7 +28,7 @@ internal class PipRig private constructor(atlas: Bitmap, art: JSONObject) {
     private val legs = art.getJSONArray("legs").let { list -> Array(list.length()) { Leg(atlas, list.getJSONObject(it)) } }
     private val hipY = legs.minOf { it.joint }
     private val fourPaws = legs.size == 4
-    private val seatHip = legs.minOf { it.supportLength } * (if (fourPaws) .37f else .49f)
+    private val seatHip = legs.minOf { it.supportLength } * (if (fourPaws) .35f else .40f)
     private val crouchHip = legs.minOf { it.supportLength } * .24f
     private val seatChest = height * (if (fourPaws) .086f else .146f)
     private val crouchChest = height * .069f
@@ -51,6 +51,10 @@ internal class PipRig private constructor(atlas: Bitmap, art: JSONObject) {
     private val crouchRows = FloatArray(ROWS + 1) { sag(it * height / ROWS, crouchHip, crouchChest) }
 
     init {
+        for (leg in legs) leg.weldRest(
+            seat = { sag(it, seatHip, seatChest) },
+            crouch = { sag(it, crouchHip, crouchChest) },
+        )
         val leftEye = eyes.getJSONArray(0)
         val rightEye = eyes.getJSONArray(1)
         for (i in 0 until BODY_VERTICES) {
@@ -111,8 +115,8 @@ internal class PipRig private constructor(atlas: Bitmap, art: JSONObject) {
             val roll = (walk?.flex(i) ?: 0f) * .23f * if (walk != null && walk.look < 0f) -1f else 1f
             // Hips flex over anchored soles. The knee splays without moving the contact point.
             val knee = if (foot.x < 0f) -1f else 1f
-            val tuck = (if (fourPaws) .019f else .043f) * seat
-            legs[i].pose(dx, dy, air, roll, hipDrop, tuck * knee * height)
+            val tuck = if (fourPaws) .012f else .026f
+            legs[i].pose(dx, dy, air, roll, seat, crouch, tuck * knee * height)
             legs[i].skin.draw(canvas, paint)
         }
         val close = lid.coerceIn(0f, 1f)
@@ -203,7 +207,26 @@ internal class PipRig private constructor(atlas: Bitmap, art: JSONObject) {
 
         val supportLength = ankle - pivot
 
-        fun pose(dx: Float, planeY: Float, air: Float, roll: Float, hipDrop: Float, kneeSplay: Float) {
+        private val seatedRows = FloatArray(LEG_ROWS + 1)
+        private val crouchedRows = FloatArray(LEG_ROWS + 1)
+        private val kneeRows = FloatArray(LEG_ROWS + 1)
+
+        fun weldRest(seat: (Float) -> Float, crouch: (Float) -> Float) {
+            // Follow the torso through the overlap band. Flex only the exposed ankle, so the
+            // two textures cannot slide away from each other across a visible hip edge.
+            val seam = minOf(joint + 4f, ankle - supportLength * .59f)
+            val seatAtSeam = seat(seam)
+            val crouchAtSeam = crouch(seam)
+            for (row in 0..LEG_ROWS) {
+                val y = skin.base[row * (LEG_COLS + 1) * 2 + 1]
+                val t = ((y - seam) / (ankle - seam)).coerceIn(0f, 1f)
+                seatedRows[row] = if (y <= seam) seat(y) else seatAtSeam * (1f - t)
+                crouchedRows[row] = if (y <= seam) crouch(y) else crouchAtSeam * (1f - t)
+                kneeRows[row] = 4f * t * (1f - t)
+            }
+        }
+
+        fun pose(dx: Float, planeY: Float, air: Float, roll: Float, seat: Float, crouch: Float, kneeSplay: Float) {
             val flex = roll * (1f - .6f * smooth(((air - planeY) / (ankle - pivot) - .36f) / .42f))
             val c = cos(flex)
             val s = sin(flex)
@@ -221,8 +244,10 @@ internal class PipRig private constructor(atlas: Bitmap, art: JSONObject) {
                 val toe = smooth((y - ankle + 20f) / 27f)
                 val rx = x - soleX
                 val ry = y - soleY
-                skin.vertices[2 * i] = x + (kneeX + kneeSplay) * bend + dx * reach + (rx * c - ry * s - rx) * toe
-                skin.vertices[2 * i + 1] = y + hipDrop * (1f - reach) + (planeY - air) * reach + (rx * s + ry * c - ry) * toe
+                val row = i / (LEG_COLS + 1)
+                val restDrop = seat * seatedRows[row] + crouch * crouchedRows[row]
+                skin.vertices[2 * i] = x + kneeX * bend + seat * kneeSplay * kneeRows[row] + dx * reach + (rx * c - ry * s - rx) * toe
+                skin.vertices[2 * i + 1] = y + restDrop + (planeY - air) * reach + (rx * s + ry * c - ry) * toe
             }
         }
         private fun skinReach(t: Float): Float = when {
@@ -241,7 +266,7 @@ internal class PipRig private constructor(atlas: Bitmap, art: JSONObject) {
         private const val BODY_VERTICES = (COLS + 1) * (ROWS + 1)
         // Report the maximum (quadruped) storage; the biped uses two smaller meshes.
         const val VERTICES = BODY_VERTICES + 4 * (LEG_COLS + 1) * (LEG_ROWS + 1)
-        const val GRID_BYTES = (BODY_VERTICES * (2 + 2 + 6) + (VERTICES - BODY_VERTICES) * 4 + (ROWS + 1) * 2) * 4
+        const val GRID_BYTES = (BODY_VERTICES * (2 + 2 + 6) + (VERTICES - BODY_VERTICES) * 4 + (ROWS + 1) * 2 + 4 * (LEG_ROWS + 1) * 3) * 4
 
         fun load(assets: AssetManager, stage: PetStage): PipRig {
             val key = stage.name.lowercase(Locale.ROOT)
