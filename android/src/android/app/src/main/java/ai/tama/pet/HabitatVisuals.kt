@@ -275,19 +275,23 @@ internal fun HabitatHero(
     val floor = HabitatFloor.forRoom(room)
     val pip = showsPip(appearance.look)
     val invite = stringResource(R.string.nm_habitat_invite)
-    val floorGesture = if (pip && clips == null && front && pose.resting && !pose.tired) Modifier.pointerInput(scene, floor) {
+    val preview = clips?.standIn != null
+    val walking = preview && scene.previewWalking
+    fun visit(x: Float, y: Float): Boolean = if (preview && clips != null) scene.invitePreview(x, y, clips.controller)
+        else scene.invite(x, y)
+    val floorGesture = if (pip && (clips == null || preview) && front && pose.resting && !pose.tired) Modifier.pointerInput(scene, floor, clips) {
         detectTapGestures { point ->
             val w = size.width.coerceAtLeast(1).toFloat()
             val h = size.height.coerceAtLeast(1).toFloat()
             val x = point.x / w
             val y = point.y / h
             when {
-                y >= .76f -> scene.invite(x, y)
-                floor.hitsLandmark(x, y, w / h) -> scene.invite(floor.landmark, floor.back)
+                y >= .76f -> visit(x, y)
+                floor.hitsLandmark(x, y, w / h) -> visit(floor.landmark, floor.back)
             }
         }
     }.semantics {
-        onClick(invite) { scene.invite(floor.landmark, floor.back) }
+        onClick(invite) { visit(floor.landmark, floor.back) }
     } else Modifier
     BoxWithConstraints(modifier.testTag(if (expanded) "habitat_scene_expanded" else "habitat_scene")
         .clip(RoundedCornerShape(24.dp)).background(Color(0xFF1C3B39)).then(floorGesture)) {
@@ -301,7 +305,7 @@ internal fun HabitatHero(
         HabitatRoomArt(room, photo, revision, Modifier.matchParentSize())
         HabitatSceneLayers(appearance, room, Modifier.matchParentSize())
         if (clips == null || clips.standIn != null) {
-            HabitatContact(scene, pip, front, actorWidth, Modifier.matchParentSize(), articulated = clips == null)
+            HabitatContact(scene, pip, front, actorWidth, Modifier.matchParentSize(), articulated = clips == null || walking)
         }
         HabitatPet(
             state, mood, pose, scene, front, appearance.look, pip, floor, projection,
@@ -312,7 +316,7 @@ internal fun HabitatHero(
                 scaleY = scaleX
                 translationX = roomWidth * ((location?.x ?: .558f) - .5f)
                 translationY = roomHeight * ((location?.y ?: .915f) - 1f)
-                if (clips?.standIn != null) translationY += actorWidth * scaleY * PIP_CARE_FLOOR_PAD
+                if (preview && !scene.previewWalking) translationY += actorWidth * scaleY * PIP_CARE_FLOOR_PAD
             },
             clips,
         )

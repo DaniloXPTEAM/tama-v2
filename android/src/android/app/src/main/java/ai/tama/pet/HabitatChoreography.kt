@@ -113,6 +113,11 @@ internal class HabitatChoreography(seed: Long) {
         cueAt = time - 2_000L
     }
 
+    fun interruptPreviewVisit() {
+        park()
+        stop(HabitatBeat.OBSERVE, 1_050L)
+    }
+
     fun invite(x: Float, y: Float) {
         if (!x.isFinite() || !y.isFinite()) return
         pendingX = x
@@ -127,7 +132,10 @@ internal class HabitatChoreography(seed: Long) {
 
     fun bathe() { bath = true }
 
-    fun step(elapsedMs: Long, room: HabitatFloor, stage: PetStage, pose: PipPose, needs: PetNeeds, curiosity: Int) {
+    fun step(
+        elapsedMs: Long, room: HabitatFloor, stage: PetStage, pose: PipPose, needs: PetNeeds,
+        curiosity: Int, requestedOnly: Boolean = false,
+    ) {
         time += elapsedMs.coerceIn(1L, 80L)
         if (room != floor) {
             floor = room
@@ -167,7 +175,7 @@ internal class HabitatChoreography(seed: Long) {
                 val x = pendingX.coerceIn(floor.left, floor.right)
                 val z = floor.depth(pendingY)
                 cue(HabitatCue.PLACE, x, floor.y(z))
-                travel(x, z, HabitatBeat.INVESTIGATE, stage)
+                travel(x, z, HabitatBeat.INVESTIGATE, stage, requestedOnly)
             }
             blocking.beat == HabitatBeat.TRAVEL -> {
                 val t = ((time - started).toFloat() / duration).coerceIn(0f, 1f)
@@ -181,7 +189,7 @@ internal class HabitatChoreography(seed: Long) {
                     }
                 }
             }
-            time >= next -> choose(stage, pose, needs, curiosity.coerceIn(0, 100))
+            !requestedOnly && time >= next -> choose(stage, pose, needs, curiosity.coerceIn(0, 100))
         }
         blocking.seat = if (blocking.beat == HabitatBeat.SEATED) {
             PipApprovedBeats.seat(time - sitStarted, next - time)
@@ -236,13 +244,13 @@ internal class HabitatChoreography(seed: Long) {
         else -> random.nextLong(850L, 1_950L) + if (stage == PetStage.AWAKENING) 420L else 0L
     }
 
-    private fun travel(target: Float, targetDepth: Float, end: HabitatBeat, stage: PetStage) {
+    private fun travel(target: Float, targetDepth: Float, end: HabitatBeat, stage: PetStage, explicitPreview: Boolean = false) {
         x0 = blocking.x
         z0 = depth
         x1 = target.coerceIn(floor.left, floor.right)
         z1 = targetDepth.coerceIn(0f, 1f)
         // The stage limits the length, not the art or animation attached to that stage.
-        if (stage == PetStage.AWAKENING) x1 = x0 + (x1 - x0).coerceIn(-.17f, .17f)
+        if (!explicitPreview && stage == PetStage.AWAKENING) x1 = x0 + (x1 - x0).coerceIn(-.17f, .17f)
         val distance = hypot(x1 - x0, (z1 - z0) * (floor.front - floor.back))
         if (distance < .023f) {
             stop(end, dwell(end, stage))

@@ -44,10 +44,24 @@ Apenas o build x86_64 `tamaTest` de instrumentação com `-PtamaHabitatCarePrevi
 `src/tamaHabitatCarePreview/assets/pet/pip-care/`. Nem Test padrão nem Normal incluem o pack. A
 prévia escolhe apenas o Pip com arte **Despertar**, sem fase biológica conhecida ou `HATCHLING`,
 sem atribuir fase a um pet legado. API 26/27 e as demais aparências mantêm a apresentação anterior.
-No modo de revisão com clipes, não movemos o recorte parado pela sala: a caminhada é examinada
-separadamente com o rig 2,5D existente e a prévia desligada. Não se ativam locomoção, nome, idade
-ou cuidados a partir de um quadro animado. As fontes opacas ficam fora do Git e dos artefatos;
-`manifest.json` registra as proveniências e os bytes dos recortes efetivamente empacotados.
+No modo de revisão, um toque no chão solicita uma visita do Pip quando ele está em repouso.
+O rig de duas patas deriva do pôster neutro do próprio pack. A posição dos apoios é calculada
+no plano do quarto e reaproveitada pelo desenhista. Não se desliza um recorte parado nem se usa
+um WebP de repouso como marcha. Depois que ele fecha os apoios, o player retoma no mesmo ponto.
+O rig padrão continua separado. Os cuidados aguardam uma visita em curso, com uma fila visual
+de uma ação aceita. O motor não espera a animação para confirmar o cuidado.
+
+Os três WebP aprovados e o pôster continuam byte a byte. No banho o player nativo lê o prefixo
+exato até a última pose na banheira (5.315 ms na mídia). Após o callback nativo, as cinco poses
+existentes de saída são exibidas no mesmo retângulo, entre o hold da banheira e o neutro. A
+espera de 150 ms por pose começa no commit de quadro da janela (API 29+, hardware) ou no draw
+(API 28). Commit não equivale a apresentação na tela. O teste diferencia callback e timeout,
+confere a âncora e registra índices. As fontes opacas ficam fora do Git e dos artefatos;
+`manifest.json` continua descrevendo a arte aprovada. Para refazer apenas as peças derivadas:
+
+```sh
+python3 scripts/android/build-pip-care-motion.py /caminho/pip-care /tmp/pip-motion
+```
 
 Para reproduzir localmente (Pillow 11.3/libwebp, NumPy 2.2.6, OpenCV 4.12, três fontes privadas):
 
@@ -55,14 +69,24 @@ Para reproduzir localmente (Pillow 11.3/libwebp, NumPy 2.2.6, OpenCV 4.12, três
 python3 scripts/android/build-pip-care-preview.py /privado/lote.zip /privado/comer.gif /privado/banho.gif /tmp/pip-care
 ```
 
-`[tama-world-f1] [tama-world-clips-only] [tama-world-care-preview]` acrescenta os testes de arte e
-marcha aos oito ensaios aprovados de `4cc7377`. Mede separadamente com e sem `screenrecord`,
-registra amostras do compositor e dos apoios do solver e guarda apenas capturas do convidado
-sintético. As contagens de `gfxinfo` são de quadros da janela, não FPS da mídia, latência de GPU,
-ou fluidez no POCO. O H.264 empregado **na gravação de tela** não é a rota de sobreposição do Pip.
-A revisão visual continua pendente antes de ligar o pack no Test comum. Gemini Live fica em
-`LIVE_NOT_IMPLEMENTED_IN_TAMA_V2`, uma pendência independente desta mudança.
+`[tama-world-f1] [tama-world-clips-only] [tama-world-care-preview]` mantém os oito
+ensaios de `4cc7377`, testa o rig original no modo sem pack e ensaia o percurso completo com o
+pack, sem e com `screenrecord`. O vídeo esperado é uma tomada contínua: repouso, chegada à
+esquerda, chegada à direita, alimentação, banho, repouso. O Android Test exige o ID e alvo de
+cada solicitação, a chegada inclusive na saída de `TRAVEL`, os apoios alternados e a deriva dos
+contatos, posições desenhadas e os recibos de cuidado. Traços de teste sobrevivem a falhas; só
+um ensaio gravado aprovado pode produzir um vídeo marcado como verificado. O H.264 é só da
+captura, não do overlay.
 
-Para repetir só a evidência visual após alterar a captura, sem repetir o A/B e as fixtures de ovo,
-`[tama-world-care-capture-only]` pode acompanhar as três marcas acima. Essa execução não atesta
-novamente as suítes omitidas. Cite o SHA do run completo separado.
+A fluidez é medida em ensaios próprios sem `screenrecord` e sem screenshots, duas repetições em
+ordem invertida. Os controles comparam WebP e bitmap em canvas fora da janela, janela lisa,
+quarto, quarto e bitmap RGBA, quarto e WebP nativo, e quarto/bitmap com atualização de texto e
+layout. O mesmo protocolo roda com swangle e SwiftShader em guests distintos. Os resultados
+registram custos de CPU, percentis de layout/draw, emissão/swap e GPU quando disponíveis, perdas
+do listener e prazos excedidos. O controle de UI não é uma medição da tela Compose inteira; a
+comparação nativa/bitmap acrescenta decodificação, uploads e troca de conteúdo juntos. Nenhum
+conta FPS pela taxa de exportação MP4 nem atesta fluidez no POCO.
+
+`[tama-world-care-capture-only]` repete a evidência visual sem reexecutar os oito ensaios ou os
+controles de fluidez. Cite separadamente o SHA da execução completa. A prévia fica opt-in até
+aprovação visual. Gemini Live continua `LIVE_NOT_IMPLEMENTED_IN_TAMA_V2`.

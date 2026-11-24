@@ -92,19 +92,31 @@ internal class PipScene(seed: Long) {
     private var roomAvailable = false
     private var assets: AssetManager? = null
     private var rigStage: PetStage? = null
+    private var previewRig = false
     private var rig: PipRig? = null
     private val rigPreparation = Mutex()
     private var walk: PipWalk? = null
+    private var previewOwner: Any? = null
+    private var previewFloor = HabitatFloor.ATELIER
+    private var previewCare: PetClip? = null
+    var previewWalking by mutableStateOf(false)
+        private set
+    // Assigned only by the disposable guest's tests. No logging or observation in a user build.
+    var stepProbe: ((HabitatBlocking, PipWalk, Long) -> Unit)? = null
+    var drawProbe: ((HabitatBlocking, PipWalk) -> Unit)? = null
 
-    fun preparedRig(assets: AssetManager, stage: PetStage): PipRig? =
-        rig.takeIf { this.assets === assets && rigStage == stage }
+    fun preparedRig(assets: AssetManager, stage: PetStage, preview: Boolean): PipRig? =
+        rig.takeIf { this.assets === assets && rigStage == stage && previewRig == preview }
 
     // The compact and expanded Habitat share one prepared rig. Decode and construct the meshes
     // off the UI thread, then publish them on the caller's UI dispatcher before starting motion.
-    suspend fun prepareRig(assets: AssetManager, stage: PetStage): PipRig = rigPreparation.withLock {
-        preparedRig(assets, stage) ?: withContext(Dispatchers.IO) { PipRig.load(assets, stage) }.also {
+    suspend fun prepareRig(assets: AssetManager, stage: PetStage, preview: Boolean): PipRig = rigPreparation.withLock {
+        preparedRig(assets, stage, preview) ?: withContext(Dispatchers.IO) {
+            if (preview) PipRig.loadPreview(assets) else PipRig.load(assets, stage)
+        }.also {
             this.assets = assets
             rigStage = stage
+            previewRig = preview
             rig = it
             walk = PipWalk(it.feet)
             contactVersion++
@@ -126,6 +138,67 @@ internal class PipScene(seed: Long) {
         if (!roomAvailable) return false
         room.invite(x, y)
         return true
+    }
+
+    fun armPreviewVisit(owner: Any, floor: HabitatFloor, stage: PetStage, pose: PipPose, needs: PetNeeds) {
+        previewOwner = owner
+        previewFloor = floor
+        room.step(1L, floor, stage, pose, needs, 0, requestedOnly = true)
+        placementVersion++
+    }
+
+    fun invitePreview(x: Float, y: Float, controller: PetAnimationController): Boolean {
+        if (previewOwner == null || previewWalking || controller.playback.value?.clip != PetClip.IDLE) return false
+        val block = room.blocking
+        val destX = x.coerceIn(previewFloor.left, previewFloor.right)
+        val destY = y.coerceIn(previewFloor.back, previewFloor.front)
+        if (!destX.isFinite() || !destY.isFinite() || kotlin.math.hypot(destX - block.x, destY - block.y) < .023f) return false
+        room.invite(destX, destY)
+        previewWalking = true
+        return true
+    }
+
+    fun offerPreviewCare(clip: PetClip, controller: PetAnimationController) {
+        if (!previewWalking) controller.offer(clip)
+        else if (previewCare == null) previewCare = clip
+    }
+
+    fun endPreviewVisit(controller: PetAnimationController) {
+        previewWalking = false
+        previewCare?.let(controller::offer)
+        previewCare = null
+    }
+
+    fun disarmPreviewVisit(owner: Any) {
+        if (previewOwner !== owner) return
+        previewOwner = null
+        previewWalking = false
+        previewCare = null
+        room.interruptPreviewVisit()
+        walk?.reset()
+        placementVersion++
+    }
+
+    // Catch up with short simulation steps instead of dropping elapsed time at every slow draw.
+    // Cap debt so resume/busy emulators never teleport the actor or flood the UI thread.
+    fun stepPreviewVisit(
+        owner: Any, elapsed: Long, floor: HabitatFloor, projection: PipProjection,
+        stage: PetStage, pose: PipPose, needs: PetNeeds,
+    ): Boolean {
+        if (previewOwner !== owner || !previewWalking) return false
+        val block = room.blocking
+        val walker = walk ?: return false
+        val x = block.x
+        val y = block.y
+        advancePipVisit(elapsed) { dt ->
+            room.step(dt, floor, stage, pose, needs, 0, requestedOnly = true)
+            walker.step(dt, projection, floor, block)
+            stepProbe?.invoke(block, walker, dt)
+        }
+        if (x != block.x || y != block.y) placementVersion++
+        contactVersion++
+        version++
+        return block.beat == HabitatBeat.TRAVEL || !walker.stopped
     }
 
     fun bathe() {
@@ -171,7 +244,10 @@ internal class PipScene(seed: Long) {
             val hadCue = block.cueOpacity > .02f
             room.step(dt, floor, stage, pose, needs, curiosity)
             val activeFeet = walk?.stopped == false
-            walk?.step(dt, projection, floor, block)
+            walk?.let { walker ->
+                walker.step(dt, projection, floor, block)
+                stepProbe?.invoke(block, walker, dt.coerceIn(1L, 80L))
+            }
             val moved = x != block.x || y != block.y || scale != block.scale
             if (moved) placementVersion++
             motion.step(
@@ -238,13 +314,16 @@ internal fun PipFigure(
     val owner = remember { Any() }
     val pip = custom == null
     val assets = LocalContext.current.assets
-    var rig by remember(scene, assets, stage, pip, clips) {
-        mutableStateOf(if (pip && clips == null) scene.preparedRig(assets, stage) else null)
+    val preview = clips?.standIn != null
+    val walking = preview && scene.previewWalking
+    val needsRig = pip && (clips == null || preview)
+    var rig by remember(scene, assets, stage, needsRig, preview) {
+        mutableStateOf(if (needsRig) scene.preparedRig(assets, stage, preview) else null)
     }
-    LaunchedEffect(scene, assets, stage, pip, clips) {
-        if (pip && clips == null && rig == null) {
+    LaunchedEffect(scene, assets, stage, needsRig, preview) {
+        if (needsRig && rig == null) {
             try {
-                rig = scene.prepareRig(assets, stage)
+                rig = scene.prepareRig(assets, stage, preview)
             } catch (_: IOException) {
                 AppLogger.warning("PipFigure", "Test Habitat art could not be loaded")
             } catch (_: JSONException) {
@@ -308,6 +387,32 @@ internal fun PipFigure(
             }
         }
     }
+    if (preview && clips != null) {
+        LaunchedEffect(scene, clips, active, rig, floor, stage) {
+            if (!active || rig == null) return@LaunchedEffect
+            val rate = currentCoroutineContext()[MotionDurationScale]
+            snapshotFlow { (rate?.scaleFactor ?: 1f) > 0f }.collectLatest { useMotion ->
+                if (!useMotion || !ValueAnimator.areAnimatorsEnabled()) return@collectLatest
+                scene.armPreviewVisit(owner, floor, stage, nextPose, nextNeeds)
+                try {
+                    snapshotFlow { scene.previewWalking }.collectLatest { visit ->
+                        if (!visit) return@collectLatest
+                        var last = SystemClock.uptimeMillis()
+                        while (isActive) {
+                            val now = SystemClock.uptimeMillis()
+                            if (!scene.stepPreviewVisit(owner, now - last, nextFloor,
+                                    nextProjection, nextStage, nextPose, nextNeeds)) {
+                                scene.endPreviewVisit(clips.controller)
+                                break
+                            }
+                            last = now
+                            delay(33L)
+                        }
+                    }
+                } finally { scene.disarmPreviewVisit(owner) }
+            }
+        }
+    }
     val animate = active && ready && moving
     LaunchedEffect(tapCount) {
         if (tapCount == 0) return@LaunchedEffect
@@ -368,14 +473,31 @@ internal fun PipFigure(
     ) {
         if (custom == null && clips != null) {
             PetClipActor(
-                clips, if (pose == PipPose.DOZING) PetClip.SLEEP else PetClip.IDLE, active,
+                clips, when {
+                    walking -> PetClip.WALK // No stationary WebP is used for travel.
+                    pose == PipPose.DOZING -> PetClip.SLEEP
+                    else -> PetClip.IDLE
+                }, active,
                 // The care pack already includes sitting in its ambient loop.
                 vary = clips.standIn == null && (pose == PipPose.CALM || pose == PipPose.CONTENT),
                 modifier = Modifier.matchParentSize(),
+                usePoster = walking,
             ) {
-                val poster = remember(clips) { clips.standIn?.asImageBitmap() }
-                if (poster != null) Image(poster, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-                else Image(painterResource(stage.habitatDrawable()), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                val walkingRig = rig
+                if (walking && walkingRig != null) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        val frame = scene.frame()
+                        val walker = scene.walker()
+                        drawIntoCanvas { draw ->
+                            walkingRig.draw(draw.nativeCanvas, size.width, size.height, frame, frame.lid, walker)
+                            if (walker != null) scene.drawProbe?.invoke(scene.blocking(observe = false), walker)
+                        }
+                    }
+                } else {
+                    val poster = remember(clips) { clips.standIn?.asImageBitmap() }
+                    if (poster != null) Image(poster, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                    else Image(painterResource(stage.habitatDrawable()), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                }
             }
         } else if (custom == null) {
             val drawing = rig
@@ -386,9 +508,11 @@ internal fun PipFigure(
             } else {
                 Canvas(Modifier.fillMaxSize()) {
                     val frame = if (animate) scene.frame() else stillFrame
+                    val walker = if (animate) scene.walker() else null
                     drawIntoCanvas { canvas ->
                         drawing.draw(canvas.nativeCanvas, size.width, size.height, frame,
-                            if (animate) scene.lid() else frame.lid, if (animate) scene.walker() else null)
+                            if (animate) scene.lid() else frame.lid, walker)
+                        if (walker != null) scene.drawProbe?.invoke(scene.blocking(observe = false), walker)
                     }
                 }
             }

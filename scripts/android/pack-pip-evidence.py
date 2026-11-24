@@ -36,6 +36,11 @@ EGG_NAMES = ("pip-ovo-e-eclosao",)
 EGG_CUES = ("EGG", "NOTICE", "BIRTH", "HATCHED", "REOPENED", "STILL_SAVED")
 WORLD_NAMES = ("pip-ciclo-f1",)
 CARE_CAPTURES = {
+    "care-sequence": (
+        "pip-habitat-f1-continuo",
+        ("REPOUSO", "ESQUERDA", "CHEGOU_ESQUERDA", "DIREITA", "CHEGOU_DIREITA", "COMER",
+         "VOLTOU_DO_COMER", "BANHO", "VOLTOU_DO_BANHO"),
+    ),
     "care-art": (
         "pip-cuidados-f1",
         ("REPOUSO", "COMER", "VOLTOU_DO_COMER", "BANHO", "VOLTOU_DO_BANHO"),
@@ -239,7 +244,11 @@ def package(
         times = read_cues(raw, out, labels, f"{care}-cues.txt", first_limit_ms=28_000)
         # Real-time Android actions and at least one visible final hold. This is not a storyboard.
         intervals = [b - a for a, b in zip(times, times[1:], strict=False)]
-        minimum = (6300, 5400, 650, 5400) if care == "care-art" else (650, 2350, 2350)
+        minimum = {
+            "care-sequence": (6300, 1200, 650, 1800, 650, 5400, 650, 6350),
+            "care-art": (6300, 5400, 650, 5400),
+            "care-walk": (650, 2350, 2350),
+        }[care]
         require(
             all(x >= y for x, y in zip(intervals, minimum, strict=True)),
             "Care capture lost a phase.",
@@ -264,6 +273,8 @@ def package(
     )
     end_margin = 820 if care else 1_450 if world else 450 if egg else 2_600
     lower, upper = (9, 62) if care else (34, 79) if world else (65, 104)
+    if care == "care-sequence":
+        lower, upper = 22, 95
     require(
         lower < length < upper and times[-1] + end_margin < length * 1_000,
         f"Recording did not cover the final cue: duration_s={length:.3f} final_ms={times[-1]}.",
@@ -277,6 +288,10 @@ def package(
         (out / f"{care}-cues.txt").write_text(
             "".join(f"{time - start_ms} {cue}\n" for time, cue in zip(times, labels, strict=True))
         )
+        if care == "care-sequence":
+            (out / "care-sequence-timeline.txt").write_text(
+                f"cut_start_ms={start_ms} source_duration_s={length:.3f} source_width={width} source_height={height}\n"
+            )
     elif world:
         names = WORLD_NAMES
         cuts = ((0.650, (times[-1] + end_margin) / 1_000 - 0.650),)
@@ -330,7 +345,9 @@ def package(
                     preview.write_bytes(payload)
                     break
             else:
-                raise EvidenceError("Compact copy exceeds the portable evidence budget.")
+                if care != "care-sequence":
+                    raise EvidenceError("Compact copy exceeds the portable evidence budget.")
+                print("::notice title=Pip evidence::Portable budget exceeded; full continuous artifact retained.")
         except EvidenceError as err:
             preview.unlink(missing_ok=True)
             print(f"::warning title=Pip portable video::{name}: {err} Full recording retained.")

@@ -242,10 +242,15 @@ internal fun HabitatScreen(
         }
     }
 
+    fun offerClip(clip: PetClip) {
+        val session = clips ?: return
+        if (session.standIn != null) scene.offerPreviewCare(clip, session.controller) else session.controller.offer(clip)
+    }
+
     fun care(action: PetCareAction) {
         val receipt = PetStore.performCare(context, action, expectedGeneration = state.life.generation)
         if (receipt.accepted) {
-            clips?.controller?.offer(when (action) {
+            offerClip(when (action) {
                 PetCareAction.FEED -> PetClip.EAT
                 PetCareAction.REST -> PetClip.SIT
                 PetCareAction.PLAY -> PetClip.PLAY
@@ -299,7 +304,7 @@ internal fun HabitatScreen(
                                 onExpand = { expanded = true }, modifier = Modifier.fillMaxWidth().aspectRatio(sceneRatio),
                             )
                         }
-                        if (pip && clips == null) Text(
+                        if (pip && (clips == null || clips.standIn != null)) Text(
                             stringResource(R.string.nm_habitat_room_gesture), fontSize = 11.sp,
                             color = palette.muted, lineHeight = 14.sp, modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
                         )
@@ -308,7 +313,7 @@ internal fun HabitatScreen(
                                 HabitatCare.FEED -> care(PetCareAction.FEED)
                                 HabitatCare.BATH -> if (pose.resting) {
                                     if (PetStore.wash(context, state.life.generation)) {
-                                        if (clips != null) clips.controller.offer(PetClip.BATH) else {
+                                        if (clips != null) offerClip(PetClip.BATH) else {
                                             scene.bathe()
                                             ++bath
                                         }

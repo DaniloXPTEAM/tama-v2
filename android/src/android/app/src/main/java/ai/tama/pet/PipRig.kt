@@ -268,6 +268,12 @@ internal class PipRig private constructor(atlas: Bitmap, art: JSONObject) {
         const val VERTICES = BODY_VERTICES + 4 * (LEG_COLS + 1) * (LEG_ROWS + 1)
         const val GRID_BYTES = (BODY_VERTICES * (2 + 2 + 6) + (VERTICES - BODY_VERTICES) * 4 + (ROWS + 1) * 2 + 4 * (LEG_ROWS + 1) * 3) * 4
 
+        fun loadPreview(assets: AssetManager): PipRig {
+            val spec = assets.open("pet/pip-care/gait.json").bufferedReader().use { JSONObject(it.readText()) }
+            val bitmap = assets.open("pet/pip-care/gait.webp").use { checkNotNull(BitmapFactory.decodeStream(it)) }
+            return try { PipRig(bitmap, spec) } finally { bitmap.recycle() }
+        }
+
         fun load(assets: AssetManager, stage: PetStage): PipRig {
             val key = stage.name.lowercase(Locale.ROOT)
             val spec = assets.open("pip/rig.json").bufferedReader().use { JSONObject(it.readText()).getJSONObject(key) }

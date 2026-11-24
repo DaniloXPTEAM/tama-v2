@@ -12,6 +12,7 @@ import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Looper
+import android.os.SystemClock
 import android.widget.ImageView
 import androidx.annotation.ChecksSdkIntAtLeast
 import androidx.annotation.RequiresApi
@@ -36,17 +37,22 @@ import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.viewinterop.AndroidView
 import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** The artwork, including its anchor, is baked on a common square canvas. No user/profile paths. */
-internal data class PetAnimatedAsset(val assets: AssetManager, val file: String, val durationMs: Long) {
+internal data class PetAnimatedAsset(
+    val assets: AssetManager, val file: String, val durationMs: Long, val bathExit: Boolean = false,
+) {
     init {
         require(file.matches(assetPath))
         require(durationMs in 1L..15_000L)
+        require(!bathExit || file == "pet/pip-care/bath.webp")
     }
 
     private companion object {
@@ -74,6 +80,7 @@ internal fun PetClipActor(
     vary: Boolean,
     modifier: Modifier = Modifier,
     onHatchFinished: () -> Unit = {},
+    usePoster: Boolean = false,
     poster: @Composable () -> Unit,
 ) {
     val owner = remember { Any() }
@@ -106,7 +113,7 @@ internal fun PetClipActor(
         }
     }
     Box(modifier) {
-        if (nativePetAnimationAvailable() && item != null && media != null) {
+        if (!usePoster && nativePetAnimationAvailable() && item != null && media != null) {
             PetAnimationPlayer(media, item, Modifier.matchParentSize(), onFinished = { playback, failed ->
                 if (controller.finished(playback, failed) && playback.clip == PetClip.EGG_HATCH) completeHatch()
             }, poster = poster)
@@ -131,6 +138,7 @@ internal fun PetAnimationPlayer(
     var actorView by remember { mutableStateOf<PetAnimatedView?>(null) }
     var visibleFrame by remember(actorView) { mutableStateOf<PetPlayback?>(null) }
     val finished by rememberUpdatedState(onFinished)
+    val bathProbe by rememberUpdatedState(LocalPipBathProbe.current)
     DisposableEffect(actorView) {
         val current = actorView
         onDispose { current?.release() }
@@ -141,25 +149,55 @@ internal fun PetAnimationPlayer(
         // that decoded the asset. A Compose effect can inherit a caller/test coroutine context.
         withContext(Dispatchers.Main.immediate) {
             view.hold()
-            val next = withContext(Dispatchers.IO) { decodePetAnimation(asset) }
-            if (next == null) {
+            val prepared = withContext(Dispatchers.IO) { preparePetAnimation(asset) }
+            if (prepared == null) {
                 finished(playback, true)
                 return@withContext
             }
+            val exit = prepared.second
+            val ended = CompletableDeferred<Unit>()
+            val started = SystemClock.uptimeMillis()
+            if (exit.isNotEmpty()) bathProbe?.invoke(PipBathEvent.DECODED, -1)
             try {
-                view.play(next, playback.clip.loop, {
+                view.play(prepared.first, playback.clip.loop, {
                     visibleFrame = playback
-                }, { finished(playback, false) })
+                }, {
+                    if (exit.isEmpty()) finished(playback, false) else ended.complete(Unit)
+                })
             } catch (_: IllegalStateException) {
                 view.hold()
                 finished(playback, true)
                 return@withContext
             }
-            // Native onAnimationEnd is authoritative; a missing callback must not wedge the queue.
-            if (!playback.clip.loop) {
+            if (playback.clip.loop) return@withContext
+            if (exit.isEmpty()) {
                 delay(asset.durationMs + 3_000L)
                 finished(playback, true)
+                return@withContext
             }
+            // Use the callback, not a nominal frame number based on wall time. The guest can
+            // take much longer than the asset timeline when its renderer falls behind.
+            val natural = withTimeoutOrNull(asset.durationMs + 12_000L) {
+                ended.await()
+                true
+            } == true
+            bathProbe?.invoke(if (natural) PipBathEvent.NATIVE_END else PipBathEvent.NATIVE_TIMEOUT,
+                (SystemClock.uptimeMillis() - started).toInt())
+            if (natural) {
+                view.hold()
+                for ((index, pose) in exit.withIndex()) {
+                    if (!view.submitPose(pose)) {
+                        bathProbe?.invoke(PipBathEvent.EXIT_TIMEOUT, index)
+                        finished(playback, false)
+                        return@withContext
+                    }
+                    bathProbe?.invoke(PipBathEvent.EXIT_FRAME, index)
+                    // Starts after commit (or draw on API 28), not when decoding requested it.
+                    delay(PipBathExit.HOLD_MS)
+                }
+                bathProbe?.invoke(PipBathEvent.FINISHED, exit.size)
+            }
+            finished(playback, !natural)
         }
     }
     Box(modifier.semantics { if (visibleFrame == playback) this[PetClipVisibleKey] = playback.clip }) {
@@ -169,8 +207,18 @@ internal fun PetAnimationPlayer(
 }
 
 @RequiresApi(28)
+private fun preparePetAnimation(asset: PetAnimatedAsset): Pair<AnimatedImageDrawable, List<Bitmap>>? = try {
+    decodePetAnimation(asset)?.let { it to if (asset.bathExit) PipBathExit.poses(asset) else emptyList() }
+} catch (_: IOException) {
+    null
+} catch (_: IllegalArgumentException) {
+    null
+}
+
+@RequiresApi(28)
 internal fun decodePetAnimation(asset: PetAnimatedAsset): AnimatedImageDrawable? = try {
-    ImageDecoder.decodeDrawable(ImageDecoder.createSource(asset.assets, asset.file)) { _, header, _ ->
+    val source = if (asset.bathExit) PipBathExit.source(asset) else ImageDecoder.createSource(asset.assets, asset.file)
+    ImageDecoder.decodeDrawable(source) { _, header, _ ->
         require(header.isAnimated && header.size.width == header.size.height && header.size.width in 1..512)
     } as? AnimatedImageDrawable
 } catch (_: IOException) {
@@ -206,6 +254,30 @@ internal class PetAnimatedView(context: Context) : ImageView(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         firstDraw?.let { firstDraw = null; it() }
+    }
+
+    suspend fun submitPose(bitmap: Bitmap): Boolean {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        val submitted = CompletableDeferred<Unit>()
+        val observer = viewTreeObserver
+        val needCommit = Build.VERSION.SDK_INT >= 29 && isHardwareAccelerated && observer.isAlive
+        var drawn = false
+        val onCommit = Runnable { if (drawn) submitted.complete(Unit) }
+        val onDraw: () -> Unit = {
+            drawn = true
+            if (!needCommit) submitted.complete(Unit)
+        }
+        // ViewRoot gathers callbacks before recording the draw commands for this traversal.
+        if (Build.VERSION.SDK_INT >= 29 && needCommit) observer.registerFrameCommitCallback(onCommit)
+        firstDraw = onDraw
+        setImageBitmap(bitmap)
+        invalidate()
+        return try {
+            withTimeoutOrNull(2_500L) { submitted.await(); true } == true
+        } finally {
+            if (firstDraw === onDraw) firstDraw = null
+            if (Build.VERSION.SDK_INT >= 29 && needCommit && observer.isAlive) observer.unregisterFrameCommitCallback(onCommit)
+        }
     }
 
     fun hold() {

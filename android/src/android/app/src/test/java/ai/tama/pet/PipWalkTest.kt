@@ -58,6 +58,52 @@ class PipWalkTest {
         }
     }
 
+    @Test fun previewVisitsReachBothRequestedTargetsUnderLateTicksAndRemainThere() {
+        val floor = HabitatFloor.NIGHT
+        val room = HabitatChoreography(59)
+        val block = room.blocking
+        val walk = PipWalk(listOf(PipFoot(-27f / 320, -5f / 320), PipFoot(27f / 320, 0f)))
+        val late = longArrayOf(33, 167, 72, 220, 100, 45)
+        fun advance(ms: Long) = advancePipVisit(ms) { dt ->
+            room.step(dt, floor, PetStage.AWAKENING, PipPose.CALM, PetNeeds(), 50, requestedOnly = true)
+            walk.step(dt, view, floor, block)
+        }
+        advance(1L)
+        for (x in listOf(.31f, .72f)) {
+            val id = block.travelId + 1
+            val origin = block.x
+            room.invite(x, .90f)
+            val seen = mutableListOf<Int>()
+            for (i in 0..47) {
+                advancePipVisit(late[i % late.size]) { dt ->
+                    advance(dt)
+                    if (block.travelId == id && block.beat == HabitatBeat.TRAVEL) {
+                        val mask = walk.plants.mapIndexed { j, p -> if (p.air > .018f) 1 shl j else 0 }.sum()
+                        if (mask != 0 && seen.lastOrNull() != mask) seen += mask
+                    }
+                }
+            }
+            assertEquals(x, block.x, .0001f)
+            assertEquals(.90f, block.y, .0001f)
+            assertEquals(id, block.travelId)
+            assertEquals(HabitatBeat.INVESTIGATE, block.beat)
+            assertTrue(walk.stopped && abs(x - origin) >= .12f)
+            assertEquals(setOf(1, 2), seen.toSet())
+            assertTrue(seen.size >= 3)
+        }
+    }
+
+    @Test fun previewClockDoesNotDiscardEveryLateTickOrReplayASuspension() {
+        val small = mutableListOf<Long>()
+        advancePipVisit(167L) { small += it }
+        assertEquals(167L, small.sum())
+        assertTrue(small.all { it in 1L..32L })
+        val suspension = mutableListOf<Long>()
+        advancePipVisit(4_000L) { suspension += it }
+        assertEquals(240L, suspension.sum())
+        assertTrue(suspension.all { it in 1L..32L })
+    }
+
     @Test fun interruptionStopsTheBodyAndFinishesOrClosesOnlyMovingSoles() {
         val walk = PipWalk(biped)
         val room = HabitatChoreography(15)

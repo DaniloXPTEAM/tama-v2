@@ -27,7 +27,11 @@ packages=$(guest shell pm list packages | tr -d '\r')
 printf 'Fresh emulator API 35 x86_64, IPv4 and IPv6 egress fenced before installation.\n'
 raw=$(mktemp -d "$RUNNER_TEMP/tama-pip-raw.XXXXXX")
 trap 'rm -rf -- "$raw"' EXIT
+renderer=${TAMA_PIP_RENDERER:-swangle}
+profile_only=${TAMA_WORLD_CARE_PROFILE_ONLY:-false}
+[[ $renderer == swangle || $renderer == swiftshader ]]
 out="$RUNNER_TEMP/tama-pip-evidence"
+if [[ $profile_only == true ]]; then out="$RUNNER_TEMP/tama-pip-perf-$renderer"; fi
 mkdir -- "$out"
 app=ai.tama.assistant.tamav2test
 apks=android/src/android/app/build/outputs/apk
@@ -36,7 +40,7 @@ clips_only=${TAMA_WORLD_CLIPS_ONLY:-false}
 care_preview=${TAMA_HABITAT_CARE_PREVIEW:-false}
 if [[ $care_preview == true ]]; then [[ $clips_only == true ]]; fi
 care_capture_only=${TAMA_WORLD_CARE_CAPTURE_ONLY:-false}
-if [[ $care_capture_only == true ]]; then [[ $care_preview == true && $clips_only == true ]]; fi
+if [[ $care_capture_only == true || $profile_only == true ]]; then [[ $care_preview == true && $clips_only == true ]]; fi
 if [[ $clips_only == true ]]; then
     [[ ${TAMA_WORLD_REHEARSAL:-false} == true && $upgrade_only != true && ${TAMA_WORLD_UI_ONLY:-false} != true && ${TAMA_WORLD_PROFILE_ONLY:-false} != true ]]
 fi
@@ -79,7 +83,8 @@ import zipfile
 from pathlib import Path
 p = Path('android/src/android/app/src/tamaHabitatCarePreview/assets/pet/pip-care')
 with zipfile.ZipFile(sys.argv[1]) as apk:
-    names = {'idle.webp', 'eat.webp', 'bath.webp', 'neutral.webp', 'manifest.json'}
+    names = {'idle.webp', 'eat.webp', 'bath.webp', 'neutral.webp', 'manifest.json',
+             'gait.webp', 'gait.json', 'bath-exit.webp'}
     assert {s.split('/')[-1] for s in apk.namelist() if s.startswith('assets/pet/pip-care/')} == names
     for name in sorted(names):
         content = apk.read('assets/pet/pip-care/' + name)
@@ -132,7 +137,8 @@ run_test() {
         demo) opts=(-e tama_pip_demo true) ;;
         assistant-chat) opts=(-e tama_loopback_fenced true) ;;
         upgrade-before|upgrade-after) opts=(-e tama_upgrade_fixture true) ;;
-        care-art-recorded|care-walk-recorded)
+        care-perf) opts=(-e tama_pip_renderer "$renderer") ;;
+        care-sequence-recorded)
             [[ ${record_origin:-} =~ ^[0-9]+$ ]] || return 1
             opts=(-e tama_profile_recorded true -e tama_profile_capture_start_ms "$record_origin") ;;
         world-profile-recorded|clips-ab-recorded) opts=(-e tama_profile_recorded true) ;;
@@ -214,6 +220,21 @@ if [[ $upgrade_only == true ]]; then
     printf 'network_after_tests=loopback_only_ipv4_ipv6\n' >> "$out/test-summary.txt"
     exit "$fail"
 fi
+run_care_profile() {
+    local status=0
+    run_test care-perf io.github.nanomuse.isolated.PipCarePerformanceInstrumentedTest 1 || status=1
+    guest shell -T run-as "$app" cat cache/tama-care-perf.txt > "$out/care-perf-$renderer.txt" || return 1
+    grep -qx 'controls=pass' "$out/care-perf-$renderer.txt" || return 1
+    return "$status"
+}
+if [[ $profile_only == true ]]; then
+    fail=0
+    printf 'scope=care_performance_only\nrenderer=%s\n' "$renderer" >> "$out/test-summary.txt"
+    run_care_profile || fail=1
+    fence
+    printf 'network_after_tests=loopback_only_ipv4_ipv6\n' >> "$out/test-summary.txt"
+    exit "$fail"
+fi
 if [[ $clips_only == true ]]; then
     fail=0
     if [[ $care_capture_only == true ]]; then
@@ -263,56 +284,58 @@ if [[ $clips_only == true ]]; then
     fi
     if [[ $care_preview == true ]]; then
         visual=io.github.nanomuse.isolated.PipCareArtInstrumentedTest
-        capture_preview() {
-            local mode=$1 method=$2 video=$3 remote="/data/local/tmp/tama-$1.mp4" dir="$raw/$1"
-            guest shell -T run-as "$app" rm -f "cache/tama-$mode.txt" "cache/tama-$mode-cues.txt" || return 1
-            if run_test "$mode" "$visual#$method" 1; then
-                guest shell -T run-as "$app" cat "cache/tama-$mode.txt" > "$out/$mode.txt" || return 1
-                grep -qx 'recorder=false' "$out/$mode.txt" || return 1
-            else
-                fail=1 # Run the independent recorded trial even if the first one fails.
-            fi
-            if [[ $mode == care-walk ]]; then
-                guest shell -T run-as "$app" cat cache/tama-care-walk-diagnostic.txt > "$out/care-walk-diagnostic.txt" || true
-                guest shell -T run-as "$app" rm -f cache/tama-care-walk-diagnostic.txt || return 1
-            fi
+        sequence="$visual#playContinuousPreviewThroughBothVisitsAndCare"
+        collect_trial() {
+            local mode=$1 label=$2
+            guest shell -T run-as "$app" cat "cache/tama-$mode.txt" > "$out/$label.txt" || return 1
+            guest shell -T run-as "$app" cat "cache/tama-$mode-trace.txt" > "$out/$label-trace.txt" || return 1
+        }
+        capture_sequence() {
+            local remote=/data/local/tmp/tama-care-sequence.mp4 dir="$raw/care-sequence"
             mkdir -- "$dir" || return 1
             local record_origin recorder trial_status=0 recorder_status=0
             guest shell rm -f "$remote" || return 1
-            # Use the guest boot clock, shared with SystemClock.elapsedRealtime(). The packer
-            # trims only the launch lead-in, keeping continuous footage from the first cue.
             record_origin=$(guest shell -T cat /proc/uptime | awk 'NR==1 && $1 ~ /^[0-9]+[.][0-9]+$/ {printf "%.0f", 1000*$1}')
             [[ "$record_origin" =~ ^[0-9]+$ ]] || return 1
-            timeout 80 adb -s emulator-5554 shell screenrecord --size 540x960 --time-limit 65 --bit-rate 1800000 "$remote" > "$dir/recorder.log" 2>&1 &
+            timeout 110 adb -s emulator-5554 shell screenrecord --size 540x960 --time-limit 95 --bit-rate 1800000 "$remote" > "$dir/recorder.log" 2>&1 &
             recorder=$!
             sleep 1.2
             if kill -0 "$recorder" 2>/dev/null; then
-                run_test "$mode-recorded" "$visual#$method" 1 || trial_status=1
-                stop_recorder || trial_status=1
+                run_test care-sequence-recorded "$sequence" 1 || trial_status=1
+                stop_recorder || recorder_status=1
             else
-                trial_status=1
+                recorder_status=1
             fi
             wait "$recorder" || recorder_status=$?
-            if [[ $mode == care-walk ]]; then
-                guest shell -T run-as "$app" cat cache/tama-care-walk-diagnostic.txt > "$out/care-walk-diagnostic-recorded.txt" || true
-            fi
+            fence || return 1
+            collect_trial care-sequence care-sequence-recorded || trial_status=1
             if (( trial_status != 0 || recorder_status != 0 )); then
-                printf '::error title=Pip care recorder::Android capture did not finish for %s (recorder status %s).\n' "$mode" "$recorder_status"
+                printf '::error title=Pip care recorder::Verification failed (test=%s recorder=%s). No video is marked verified.\n' "$trial_status" "$recorder_status"
+                guest shell rm -f "$remote" || true
                 return 1
             fi
-            fence || return 1
             guest pull "$remote" "$dir/recording.mp4" >/dev/null 2>&1 || return 1
-            guest shell -T run-as "$app" cat "cache/tama-$mode-cues.txt" > "$dir/cues.txt" || return 1
-            guest shell -T run-as "$app" cat "cache/tama-$mode.txt" > "$out/$mode-recorded.txt" || return 1
-            grep -qx 'recorder=true' "$out/$mode-recorded.txt" || return 1
-            python3 scripts/android/pack-pip-evidence.py "$dir" "$out" "$mode" || return 1
             guest shell rm -f "$remote" || return 1
-            touch "$out/$video-verified"
+            guest shell -T run-as "$app" cat cache/tama-care-sequence-cues.txt > "$dir/cues.txt" || return 1
+            grep -qx 'recorder=true' "$out/care-sequence-recorded.txt" || return 1
+            grep -qx 'functional=pass' "$out/care-sequence-recorded.txt" || return 1
+            python3 scripts/android/pack-pip-evidence.py "$dir" "$out" care-sequence || return 1
+            touch "$out/pip-habitat-f1-continuo-verified"
         }
+        clear_trial() {
+            guest shell -T run-as "$app" rm -f "cache/tama-$1.txt" "cache/tama-$1-trace.txt" "cache/tama-$1-cues.txt"
+        }
+        clear_trial care-walk
+        run_test care-walk "$visual#inspectLegacyGaitWithThePackOff" 1 || fail=1
+        collect_trial care-walk care-walk || fail=1
+        clear_trial care-sequence
+        run_test care-sequence "$sequence" 1 || fail=1
+        collect_trial care-sequence care-sequence || fail=1
+        clear_trial care-sequence
         guest shell settings put system show_touches 1
-        capture_preview care-art playActualCareClipsOverTheHabitat pip-cuidados-f1 || fail=1
-        capture_preview care-walk inspectLegacyGaitWithThePackOff pip-marcha-f1 || fail=1
+        capture_sequence || fail=1
         guest shell settings put system show_touches 0
+        if [[ $care_capture_only != true ]]; then run_care_profile || fail=1; fi
     fi
     fence
     printf 'network_after_tests=loopback_only_ipv4_ipv6\n' >> "$out/test-summary.txt"

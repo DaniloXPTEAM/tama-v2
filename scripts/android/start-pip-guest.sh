@@ -5,6 +5,8 @@ umask 077
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REPOSITORY:-} == DaniloXPTEAM/tama-v2 ]]
 [[ ${GITHUB_REF:-} == refs/heads/arena/a4704b56-tama-v2 && $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
 [[ -c /dev/kvm ]]
+renderer=${TAMA_PIP_RENDERER:-swangle}
+[[ $renderer == swangle || $renderer == swiftshader ]]
 serial=emulator-5554
 avd=tama-pip-disposable
 work=$(mktemp -d "$RUNNER_TEMP/tama-pip-guest.XXXXXX")
@@ -30,7 +32,7 @@ avdmanager create avd --force --name "$avd" --package 'system-images;android-35;
 config="$ANDROID_AVD_HOME/$avd.avd/config.ini"
 sed -i '/^hw.ramSize[ =]/d; /^vm.heapSize[ =]/d; /^disk.dataPartition.size[ =]/d' "$config"
 printf '\nhw.ramSize=4096\nvm.heapSize=512\ndisk.dataPartition.size=6G\n' >> "$config"
-"$ANDROID_HOME/emulator/emulator" -avd "$avd" -port 5554 -no-window -gpu swangle \
+"$ANDROID_HOME/emulator/emulator" -avd "$avd" -port 5554 -no-window -gpu "$renderer" \
     -accel on -feature -Vulkan -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none \
     > "$work/emulator.log" 2>&1 &
 pid=$!
@@ -44,13 +46,13 @@ report() {
     fi
     state=$(timeout 3 adb -s "$serial" get-state 2>/dev/null || true)
     [[ "$state" =~ ^(device|offline|unauthorized)$ ]] || state=unreachable
-    python3 - "$work/emulator.log" "$exit_code" "$state" <<'PY'
+    python3 - "$work/emulator.log" "$exit_code" "$state" "$renderer" <<'PY'
 import re
 import sys
 from pathlib import Path
 
 text = Path(sys.argv[1]).read_text(errors='replace')[-180_000:]
-facts = [f'emulator_process={sys.argv[2]}', f'adb={sys.argv[3]}', 'renderer=swangle']
+facts = [f'emulator_process={sys.argv[2]}', f'adb={sys.argv[3]}', f'renderer={sys.argv[4]}']
 if version := re.search(r'Android emulator version ([0-9.]+)', text):
     facts.append(f'version={version[1]}')
 for name, pattern in {

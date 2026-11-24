@@ -10,6 +10,7 @@ on:
       - 'scripts/android/pack-pip-evidence.py'
       - 'scripts/android/build-pip-egg-fixture.py'
       - 'scripts/android/build-pip-clip-probe.py'
+      - 'scripts/android/build-pip-care-motion.py'
       - 'scripts/android/build-pip-decoder-probe.py'
       - 'scripts/android/build-pip-upgrade-baseline.sh'
       - 'android/src/android/app/build.gradle.kts'
@@ -68,6 +69,7 @@ jobs:
           export PATH="$(go env GOPATH)/bin:$PATH"
           bash scripts/android/build-natives.sh
       - name: Build debug-signed emulator APKs and run only pet JUnit tests
+        id: android_build
         timeout-minutes: 25
         working-directory: android/src/android
         run: |
@@ -141,6 +143,13 @@ jobs:
       - name: Run the selected isolated Android Test evidence suite
         timeout-minutes: 17
         run: bash scripts/android/start-pip-guest.sh
+      - name: Repeat the unrecorded performance controls on SwiftShader
+        if: ${{ !cancelled() && steps.android_build.outcome == 'success' && env.TAMA_HABITAT_CARE_PREVIEW == 'true' && env.TAMA_WORLD_CARE_CAPTURE_ONLY != 'true' }}
+        timeout-minutes: 9
+        env:
+          TAMA_PIP_RENDERER: swiftshader
+          TAMA_WORLD_CARE_PROFILE_ONLY: 'true'
+        run: bash scripts/android/start-pip-guest.sh
       - name: Remove the temporary debug APKs from this runner
         if: ${{ always() }}
         working-directory: android/src/android/app
@@ -151,11 +160,31 @@ jobs:
         id: pip_report
         run: |
           d="$RUNNER_TEMP/tama-pip-evidence"
-          for f in test-summary metrics metrics-recorded cues egg-metrics egg-cues world-apk world-profile world-profile-recorded world-cycle-cues clip-probe clip-probe-recorded care-art care-art-recorded care-art-cues care-walk care-walk-recorded care-walk-cues care-walk-diagnostic care-walk-diagnostic-recorded; do
+          for f in test-summary metrics metrics-recorded cues egg-metrics egg-cues world-apk world-profile world-profile-recorded world-cycle-cues clip-probe clip-probe-recorded care-walk care-sequence care-sequence-recorded care-sequence-cues care-sequence-timeline; do
             if [[ ! -s "$d/$f.txt" ]]; then continue; fi
             value=$(<"$d/$f.txt")
             printf '::notice title=tama-pip-%s::%s\n' "$f" "${value//$'\n'/%0A}"
           done
+          for renderer in swangle swiftshader; do
+            f="$d/care-perf-$renderer.txt"
+            if [[ $renderer == swiftshader ]]; then f="$RUNNER_TEMP/tama-pip-perf-swiftshader/care-perf-swiftshader.txt"; fi
+            if [[ -s "$f" ]]; then
+              # Keep each controlled workload below the annotation size limit.
+              python3 - "$f" "$renderer" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          text = Path(sys.argv[1]).read_text()
+          for i, block in enumerate(re.split(r'\n(?=\[[a-z0-9_]+\])', text)):
+              print(f'::notice title=tama-pip-care-perf-{sys.argv[2]}-{i:02}::{block.strip().replace(chr(10), "%0A")}')
+          PY
+            fi
+          done
+          if [[ -s "$RUNNER_TEMP/tama-pip-perf-swiftshader/test-summary.txt" ]]; then
+            value=$(<"$RUNNER_TEMP/tama-pip-perf-swiftshader/test-summary.txt")
+            printf '::notice title=tama-pip-care-perf-swiftshader-summary::%s\n' "${value//$'\n'/%0A}"
+          fi
           if [[ -f "$d/capture-verified" ]]; then
             echo 'media=true' >> "$GITHUB_OUTPUT"
           else
@@ -171,24 +200,36 @@ jobs:
           else
             rm -f -- "$d/pip-ciclo-f1.mp4" "$d/pip-ciclo-f1.portable.json"
           fi
-          for care in cuidados marcha; do
-            if [[ -f "$d/pip-$care-f1-verified" ]]; then
-              echo 'media=true' >> "$GITHUB_OUTPUT"
-            else
-              rm -f -- "$d/pip-$care-f1.mp4" "$d/pip-$care-f1.portable.json"
-            fi
-          done
+          if [[ -f "$d/pip-habitat-f1-continuo-verified" ]]; then
+            echo 'media=true' >> "$GITHUB_OUTPUT"
+          else
+            rm -f -- "$d/pip-habitat-f1-continuo.mp4" "$d/pip-habitat-f1-continuo.portable.json"
+          fi
           clips=$(python3 - "$d" <<'PY'
           import json
           import sys
           from pathlib import Path
 
           d = Path(sys.argv[1])
-          names = ('pip-habitat-60s', 'pip-habitat-interacoes', 'pip-ovo-e-eclosao', 'pip-ciclo-f1', 'pip-cuidados-f1', 'pip-marcha-f1')
+          names = ('pip-habitat-60s', 'pip-habitat-interacoes', 'pip-ovo-e-eclosao', 'pip-ciclo-f1', 'pip-habitat-f1-continuo')
           print(json.dumps([name for name in names if (d / f'{name}.portable.json').is_file()]))
           PY
           )
           printf 'clips=%s\n' "$clips" >> "$GITHUB_OUTPUT"
+      - name: Retain opt-in numeric evidence independently of capture success
+        if: ${{ !cancelled() && env.TAMA_HABITAT_CARE_PREVIEW == 'true' && steps.android_build.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pip-care-tests-and-timing
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/tama-pip-evidence/care-*.txt
+            ${{ runner.temp }}/tama-pip-evidence/clip-probe*.txt
+            ${{ runner.temp }}/tama-pip-evidence/world-apk.txt
+            ${{ runner.temp }}/tama-pip-evidence/test-summary.txt
+            ${{ runner.temp }}/tama-pip-perf-swiftshader/care-perf-swiftshader.txt
+            ${{ runner.temp }}/tama-pip-perf-swiftshader/test-summary.txt
       - name: Retain the synthetic emulator video, never APKs
         if: ${{ !cancelled() && steps.pip_report.outputs.media == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -201,9 +242,9 @@ jobs:
             ${{ runner.temp }}/tama-pip-evidence/pip-habitat-interacoes.mp4
             ${{ runner.temp }}/tama-pip-evidence/pip-ovo-e-eclosao.mp4
             ${{ runner.temp }}/tama-pip-evidence/pip-ciclo-f1.mp4
-            ${{ runner.temp }}/tama-pip-evidence/pip-cuidados-f1.mp4
-            ${{ runner.temp }}/tama-pip-evidence/pip-marcha-f1.mp4
-            ${{ runner.temp }}/tama-pip-evidence/care-*.txt
+            ${{ runner.temp }}/tama-pip-evidence/pip-habitat-f1-continuo.mp4
+            ${{ runner.temp }}/tama-pip-evidence/care-sequence-cues.txt
+            ${{ runner.temp }}/tama-pip-evidence/care-sequence-timeline.txt
             ${{ runner.temp }}/tama-pip-evidence/world-cycle-cues.txt
             ${{ runner.temp }}/tama-pip-evidence/egg-metrics.txt
             ${{ runner.temp }}/tama-pip-evidence/egg-cues.txt

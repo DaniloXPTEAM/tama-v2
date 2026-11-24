@@ -4,6 +4,17 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.sin
 
+// Keep stance arithmetic running in small chunks even on a renderer that misses frames.
+// Bound the work from a single late tick (e.g. after the app was suspended).
+internal inline fun advancePipVisit(elapsedMs: Long, tick: (Long) -> Unit) {
+    var remaining = elapsedMs.coerceIn(1L, 240L)
+    while (remaining > 0L) {
+        val dt = minOf(remaining, 32L)
+        tick(dt)
+        remaining -= dt
+    }
+}
+
 /** Sole offsets from the pelvis's floor anchor, in neutral body heights. Back limbs draw first. */
 internal data class PipFoot(val x: Float, val y: Float)
 

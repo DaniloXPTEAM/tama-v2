@@ -22,6 +22,8 @@ internal fun matchesPipCareArt(stage: PetStage, species: PetWorldSpecies?, growt
 
 internal class PipCarePreview(val media: Map<PetClip, PetAnimatedAsset>, val standIn: Bitmap)
 
+private val requiredCareArt = setOf("idle.webp", "eat.webp", "bath.webp", "neutral.webp", "gait.webp", "gait.json", "bath-exit.webp")
+
 /** Only the opt-in Test build has this pack. The regular Test and Normal do not read its assets. */
 @Composable
 internal fun rememberPipCarePreview(context: Context, compatible: Boolean): PipCarePreview? {
@@ -31,7 +33,7 @@ internal fun rememberPipCarePreview(context: Context, compatible: Boolean): PipC
         value = withContext(Dispatchers.IO) {
             val root = "pet/pip-care"
             try {
-                if (!assets.list(root)?.toSet().orEmpty().containsAll(listOf("idle.webp", "eat.webp", "bath.webp", "neutral.webp"))) {
+                if (!assets.list(root)?.toSet().orEmpty().containsAll(requiredCareArt)) {
                     return@withContext null
                 }
                 val poster = assets.open("$root/neutral.webp").use { BitmapFactory.decodeStream(it) }
@@ -42,7 +44,7 @@ internal fun rememberPipCarePreview(context: Context, compatible: Boolean): PipC
                     PetClip.IDLE to idle,
                     PetClip.SIT to idle,
                     PetClip.EAT to PetAnimatedAsset(assets, "$root/eat.webp", 5_830L),
-                    PetClip.BATH to PetAnimatedAsset(assets, "$root/bath.webp", 5_830L),
+                    PetClip.BATH to PetAnimatedAsset(assets, "$root/bath.webp", PipBathExit.BODY_MS, bathExit = true),
                 ), poster)
             } catch (_: IOException) {
                 null // The normal Habitat rig stays available if the optional pack is missing.
