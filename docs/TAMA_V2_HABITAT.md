@@ -1,16 +1,16 @@
 # Habitat do TAMA V2 Test
 
-
 A revisão do personagem e a comparação com o recorte anterior estão em
 [Pip: recorte, marcha e reações](TAMA_V2_PIP_ANIMACAO.md). Os registros abaixo descrevem
 a rodada de Habitat anterior, não a aprovação da animação.
+
 O Habitat é a tela do pet no pacote Android `ai.tama.assistant.tamav2test`. Abra **Habitat** pelo ícone de casa ao lado das cinco abas da barra inferior. Você também pode continuar usando os acessos anteriores. Ao voltar, o app mostra a mesma aba. O Android Normal continua com o percurso anterior.
 
 No Habitat, o botão **Avatar** troca apenas a figura exibida neste cenário. Você pode manter o avatar do perfil, escolher o Pip original ou experimentar um dos quatro retratos prontos no app. Esses retratos são estáticos. A seleção fica salva no Test sem adotar, gerar ou sincronizar um avatar, nem substituir a foto, o emoji ou os clipes do perfil.
 
 ## Da P1 ao cenário habitado
 
-A P1 trouxe respiração, piscada e reações, mas mantinha o Pip praticamente fixo. As seis imagens mostram o Pip em uma pose de três quartos, com patas sobrepostas e uma sombra clara pintada. A malha muda pequenas regiões da figura; não fornece passos articulados ou vistas de outros ângulos. Nesta revisão, as artes, a malha, as curvas da animação corporal e os clipes do perfil permanecem os mesmos. A mudança está no cenário: o ponto de contato, a escala por distância e a sombra acompanham a silhueta enquanto ela se desloca. Não é uma marcha nova.
+A P1 trouxe respiração, piscada e reações, mas mantinha o Pip praticamente fixo. As seis imagens mostram o Pip em uma pose de três quartos, com patas sobrepostas e uma sombra clara pintada. A malha muda pequenas regiões da figura; não fornece passos articulados ou vistas de outros ângulos. Na rodada anterior, as artes, a malha, as curvas da animação corporal e os clipes do perfil permanecem os mesmos. A mudança está no cenário: o ponto de contato, a escala por distância e a sombra acompanham a silhueta enquanto ela se desloca. Não é uma marcha nova.
 
 | Etapa | O que mudou | Arquivos-chave |
 |---|---|---|
@@ -46,7 +46,7 @@ Pip cumprimenta na reentrada. Há uma única rotina de cena enquanto ele está v
 
 </details>
 
-As seis artes, `PipMotion.kt`, `PipRig.kt`, o player de avatar e as regras em `io.github.nanomuse.pet` ficaram intactos. Sem merge, novo APK publicado ou instalação em aparelho. Plano em [Habitat do Pip](planos/TAMA_V2_HABITAT_IMERSIVO.md).
+Nessa rodada anterior, as seis artes, `PipMotion.kt`, `PipRig.kt`, o player de avatar e as regras em `io.github.nanomuse.pet` ficaram intactos. Sem merge, novo APK publicado ou instalação em aparelho. Plano em [Habitat do Pip](planos/TAMA_V2_HABITAT_IMERSIVO.md).
 
 
 ## Cuidado e progresso
