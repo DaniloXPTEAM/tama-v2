@@ -36,6 +36,7 @@ jobs:
       NDK_VERSION: 27.2.12479018
       TAMA_WORLD_REHEARSAL: ${{ contains(github.event.head_commit.message, '[tama-world-f1]') }}
       TAMA_WORLD_PROFILE_ONLY: ${{ contains(github.event.head_commit.message, '[tama-world-profile-only]') }}
+      TAMA_WORLD_UI_ONLY: ${{ contains(github.event.head_commit.message, '[tama-world-ui-only]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

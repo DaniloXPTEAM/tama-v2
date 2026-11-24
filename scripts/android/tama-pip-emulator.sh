@@ -59,6 +59,7 @@ run_test() {
     local label="$1" tests="$2" count="$3" opts=() status=0 facts state available oom kernel_fault kernel_log
     case "$label" in
         demo) opts=(-e tama_pip_demo true) ;;
+        assistant-chat) opts=(-e tama_loopback_fenced true) ;;
         world-profile-recorded) opts=(-e tama_profile_recorded true) ;;
     esac
     fence || exit 1
@@ -129,7 +130,10 @@ if [[ ${TAMA_WORLD_REHEARSAL:-false} == true ]]; then
     world=io.github.nanomuse.isolated.PipWorldInstrumentedTest
     cold=io.github.nanomuse.isolated.PipWorldColdStartInstrumentedTest
     profile=io.github.nanomuse.isolated.PipWorldProfileInstrumentedTest
-    if [[ ${TAMA_WORLD_PROFILE_ONLY:-false} != true ]]; then
+    ui_only=${TAMA_WORLD_UI_ONLY:-false}
+    profile_only=${TAMA_WORLD_PROFILE_ONLY:-false}
+    [[ $ui_only != true || $profile_only != true ]] || exit 1
+    if [[ $profile_only != true && $ui_only != true ]]; then
         run_test world "$world" 4 || fail=1
         if run_test birth-before-process-death "$cold#commitBirth" 1; then
             guest shell am force-stop "$app"
@@ -138,7 +142,6 @@ if [[ ${TAMA_WORLD_REHEARSAL:-false} == true ]]; then
             fail=1
         fi
         run_test habitat io.github.nanomuse.pet.PetScreenInstrumentedTest 5 || fail=1
-        run_test assistant-chat "io.github.nanomuse.isolated.ReferenceRegressionInstrumentedTest#tamaTestChatSendsAndRendersOnLoopback" 1 || fail=1
         run_test presence "$cls#foregroundMotionTouchAndReentryDoNotChangeProgressOrCare,$cls#workAndConfirmedResultsInterruptDozingButStopNeverCelebrates,$cls#aRecordedSuccessLiftsTheVisiblePipButReentryDoesNotReplayIt,$cls#allSixApprovedStageBitmapsCanBlinkWithoutBeingReplaced" 4 || fail=1
         run_test persistence io.github.nanomuse.pet.PetPersistenceInstrumentedTest 8 || fail=1
         guest shell settings put global animator_duration_scale 0
@@ -146,6 +149,11 @@ if [[ ${TAMA_WORLD_REHEARSAL:-false} == true ]]; then
         guest shell settings put global animator_duration_scale 1
 
         capture_habitat || fail=1
+    fi
+    if [[ $profile_only != true ]]; then
+        if [[ $ui_only == true ]]; then printf 'scope=world_ui_only\n' >> "$out/test-summary.txt"; fi
+        ref=io.github.nanomuse.isolated.ReferenceRegressionInstrumentedTest
+        run_test assistant-chat "$ref#tamaTestChatBlocksUnapprovedLoopback,$ref#tamaTestChatSendsAndRendersOnLoopback" 2 || fail=1
         if run_test world-cycle io.github.nanomuse.isolated.PipWorldHabitatInstrumentedTest 1; then
             fence
             mkdir -- "$raw/world"
@@ -163,6 +171,11 @@ if [[ ${TAMA_WORLD_REHEARSAL:-false} == true ]]; then
         fi
     else
         printf 'scope=renderer_comparison_only\n' >> "$out/test-summary.txt"
+    fi
+    if [[ $ui_only == true ]]; then
+        fence
+        printf 'network_after_tests=loopback_only_ipv4_ipv6\n' >> "$out/test-summary.txt"
+        exit "$fail"
     fi
     pull_profile() {
         # These files contain only fixture labels, numeric timings and renderer counters.

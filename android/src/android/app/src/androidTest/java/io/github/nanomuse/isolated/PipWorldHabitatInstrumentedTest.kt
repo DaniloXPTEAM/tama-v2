@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
@@ -108,7 +109,9 @@ private fun WorldEgg(art: EggArt, beat: PipIncubationBeat, hatch: () -> Unit, fi
 @Composable
 private fun WorldRehearsalLabel(time: Long) {
     val state by PetStore.state.collectAsState()
-    Column(Modifier.fillMaxWidth()) {
+    // Reserve the same space before and after committing the hatch. The test banner must not
+    // move the real Habitat (and with it the nest) as its extra labels appear.
+    Column(Modifier.fillMaxWidth().height(88.dp)) {
         EggLabel("F1 | ENSAIO COM RELÓGIO SINTÉTICO")
         EggLabel(when {
             state.life.grieving -> "Memorial"
@@ -204,7 +207,7 @@ class PipWorldHabitatInstrumentedTest {
         PetStore.forgetForTests()
         var host = open()
         try {
-            visible(WAIT)
+            val nestTop = Rect().also(visible(WAIT)::getBoundsInScreen).top
             val egg = checkNotNull(PetStore.state.value.world)
             assertEquals(PetGrowthStage.EGG, egg.stage)
             val at = checkNotNull(egg.hatchAt)
@@ -226,7 +229,8 @@ class PipWorldHabitatInstrumentedTest {
                 visible(HATCH)
                 cue("PRONTO", 1_600L)
                 tap(HATCH)
-                visible("Eclosão única")
+                assertEquals("The incubation area must not shift when the hatch is committed", nestTop,
+                    Rect().also(visible("Eclosão única")::getBoundsInScreen).top)
                 cue("ECLOSAO", 0L)
                 visible(target.getString(R.string.tama_pet_face_description))
                 visible(BABY)

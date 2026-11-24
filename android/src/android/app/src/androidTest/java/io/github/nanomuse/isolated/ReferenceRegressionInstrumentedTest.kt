@@ -1,5 +1,6 @@
 package io.github.nanomuse.isolated
 
+import ai.tama.diagnostics.DiagnosticReport
 import ai.tama.media.AgnesImages
 import ai.tama.media.ImageShortcutRunner
 import ai.tama.media.ImageToolStream
@@ -26,6 +27,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.openminis.app.BuildConfig
@@ -41,6 +43,7 @@ import com.openminis.app.data.model.ProviderType
 import com.openminis.app.offload.OffloadPermissionManager
 import com.openminis.app.provider.openai.OpenAIProvider
 import com.openminis.app.ui.chat.ChatScreen
+import com.openminis.app.ui.chat.ChatViewModel
 import com.openminis.app.ui.chat.ChatViewModelStore
 import com.openminis.app.ui.chat.LocalMarkdownSessionId
 import com.openminis.app.ui.chat.OffloadPermissionDialog
@@ -82,8 +85,18 @@ class ReferenceRegressionInstrumentedTest {
 
     @Test fun tamaTestChatSendsAndRendersOnLoopback() = chatSendsAndRendersOnLoopback("ai.tama.assistant.tamav2test")
 
-    private fun chatSendsAndRendersOnLoopback(expectedPackage: String) {
+    @Test fun tamaTestChatBlocksUnapprovedLoopback() =
+        chatSendsAndRendersOnLoopback("ai.tama.assistant.tamav2test", approveIsolatedSend = false)
+
+    private fun chatSendsAndRendersOnLoopback(expectedPackage: String, approveIsolatedSend: Boolean = true) {
         assertEquals(expectedPackage, BuildConfig.APPLICATION_ID)
+        val parallel = expectedPackage == "ai.tama.assistant.tamav2test"
+        if (parallel) {
+            assertEquals("The chat fixture requires the fenced guest runner", "true",
+                InstrumentationRegistry.getArguments().getString("tama_loopback_fenced"))
+            assertFalse(ModelCostGuard.permits())
+            assertFalse(AutoModelStore.allowUnverifiedAutomaticCost(context))
+        }
         val app = app()
         val providers = app.providerRepository
         val chats = app.chatRepository
@@ -107,8 +120,31 @@ class ReferenceRegressionInstrumentedTest {
                 }
                 sid = id
                 compose.setContent { MinisTheme { if (shown) ChatScreen(id, chats, providers, onBack = { shown = false }) } }
+                compose.waitUntil(15_000) { ChatViewModelStore.activeSessionId == id }
+                val vm = compose.runOnIdle {
+                    ViewModelProvider(ChatViewModelStore.ownerFor(id),
+                        ChatViewModel.factory(id, chats, providers, context.applicationContext, null, null))[ChatViewModel::class.java]
+                }
+                compose.waitUntil(15_000) { vm.activeEntryId.value == entry.id }
                 compose.onNode(hasSetTextAction()).performTextInput(LocalOpenAiFixture.PROMPT)
+                if (parallel && approveIsolatedSend) {
+                    // Simulate a person's temporary consent only in this fenced, keyless fixture.
+                    // The real guard must also refuse this route if consent is not supplied.
+                    val active = providers.config.value.instances.single()
+                    assertEquals(server.baseUrl + "/v1", active.customBaseURL)
+                    assertEquals("", providers.usableApiKey(active))
+                    ModelCostGuard.setAllowedForCurrentProcess(true)
+                }
                 compose.onNodeWithContentDescription("Send").performClick()
+                if (!approveIsolatedSend) {
+                    compose.waitUntil(25_000) {
+                        vm.nmDiagnosticFailure.value?.kind == DiagnosticReport.FailureKind.MODEL_COST_UNVERIFIED &&
+                            !vm.isStreaming.value
+                    }
+                    assertTrue("A refused turn must not reach the fixture", server.posts.isEmpty())
+                    assertFalse(ModelCostGuard.permits())
+                    return@use
+                }
                 compose.waitUntil(25_000) {
                     runCatching { compose.onNodeWithText(LocalOpenAiFixture.REPLY).assertIsDisplayed() }.isSuccess
                 }
@@ -124,6 +160,7 @@ class ReferenceRegressionInstrumentedTest {
                 assertFalse(AutoModelStore.enabled(context))
                 if (expectedPackage == "ai.tama.assistant") ReferenceEmulatorEvidence(context).screen(compose, "normal-chat")
             } finally {
+                if (parallel) ModelCostGuard.setAllowedForCurrentProcess(false)
                 compose.runOnUiThread { shown = false }
                 sid?.let { id ->
                     compose.runOnIdle { ChatViewModelStore.release(id) }
