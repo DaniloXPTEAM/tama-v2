@@ -94,17 +94,21 @@ if [[ ${TAMA_WORLD_REHEARSAL:-false} == true ]]; then
     world=io.github.nanomuse.isolated.PipWorldInstrumentedTest
     cold=io.github.nanomuse.isolated.PipWorldColdStartInstrumentedTest
     profile=io.github.nanomuse.isolated.PipWorldProfileInstrumentedTest
-    run_test world "$world" 4 || fail=1
-    if run_test birth-before-process-death "$cold#commitBirth" 1; then
-        guest shell am force-stop "$app"
-        run_test birth-after-process-death "$cold#recoverBirthInAnotherProcess" 1 || fail=1
+    if [[ ${TAMA_WORLD_PROFILE_ONLY:-false} != true ]]; then
+        run_test world "$world" 4 || fail=1
+        if run_test birth-before-process-death "$cold#commitBirth" 1; then
+            guest shell am force-stop "$app"
+            run_test birth-after-process-death "$cold#recoverBirthInAnotherProcess" 1 || fail=1
+        else
+            fail=1
+        fi
+        run_test habitat-wash "io.github.nanomuse.pet.PetScreenInstrumentedTest#habitatChangesStayCosmeticAndOnlyTheBackgroundResets" 1 || fail=1
     else
-        fail=1
+        printf 'scope=renderer_comparison_only\n' >> "$out/test-summary.txt"
     fi
-    run_test habitat-wash "io.github.nanomuse.pet.PetScreenInstrumentedTest#habitatChangesStayCosmeticAndOnlyTheBackgroundResets" 1 || fail=1
     pull_profile() {
         # These files contain only fixture labels, numeric timings and renderer counters.
-        guest shell -T run-as "$app" cat cache/tama-world-profile.txt > "$out/$1.txt"
+        guest shell -T run-as "$app" cat cache/tama-world-profile.txt > "$out/$1.txt" || return 1
         grep -q '^\[apng4android_webp\]$' "$out/$1.txt"
     }
     if run_test world-profile "$profile" 1; then
@@ -126,6 +130,8 @@ if [[ ${TAMA_WORLD_REHEARSAL:-false} == true ]]; then
         fi
         guest shell rm -f /data/local/tmp/tama-world-profile.mp4
     else
+        # Preserve isolated measurements from earlier modes even if a later player failed.
+        pull_profile world-profile || true
         fail=1
     fi
     fence

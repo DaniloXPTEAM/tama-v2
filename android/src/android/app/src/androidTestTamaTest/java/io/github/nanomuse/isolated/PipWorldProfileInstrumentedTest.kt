@@ -9,6 +9,7 @@ import android.graphics.Canvas
 import android.graphics.ImageDecoder
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.drawable.Animatable
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
@@ -21,6 +22,8 @@ import androidx.activity.ComponentActivity
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.penfeizhou.animation.io.StreamReader
+import com.github.penfeizhou.animation.loader.Loader
 import com.github.penfeizhou.animation.webp.WebPDrawable
 import com.openminis.app.R
 import io.github.nanomuse.pet.PetStage
@@ -60,20 +63,30 @@ class PipWorldProfileInstrumentedTest {
         assertEquals(0, still.getPixel(0, 0) ushr 24)
         assertTrue(still.getPixel(128, 128) ushr 24 > 0)
         val rig = timed("decode_and_prepare_mesh") { PipRig.load(app.assets, PetStage.AWAKENING) }
-        val native = timed("prepare_native") {
-            ImageDecoder.decodeDrawable(ImageDecoder.createSource(assets, file)) as AnimatedImageDrawable
-        }
-        val apng = timed("prepare_apng_metadata") {
-            WebPDrawable.fromAsset(instrumentation.context, file).apply {
-                setAutoPlay(false)
-                setLoopLimit(0)
-                check(intrinsicWidth == 256 && intrinsicHeight == 256)
-            }
-        }
         for (mode in listOf("room", "bitmap_alpha", "mesh", "native_webp", "apng4android_webp")) {
+            val drawable = when (mode) {
+                "native_webp" -> timed("prepare_native") {
+                    ImageDecoder.decodeDrawable(ImageDecoder.createSource(assets, file)) as AnimatedImageDrawable
+                }
+                "apng4android_webp" -> timed("prepare_apng_metadata") {
+                    // AssetStreamLoader calls getApplicationContext(), which can point at the
+                    // target (not test) APK. Give the original decoder the exact same test bytes.
+                    WebPDrawable(Loader { StreamReader(assets.open(file)) }).apply {
+                        setAutoPlay(false)
+                        setLoopLimit(0)
+                        val until = SystemClock.uptimeMillis() + 2_000L
+                        var width = intrinsicWidth
+                        while (width == 0 && SystemClock.uptimeMillis() < until) {
+                            SystemClock.sleep(25)
+                            width = intrinsicWidth
+                        }
+                        check(width == 256 && intrinsicHeight == 256)
+                    }
+                }
+                else -> null
+            }
             lateinit var view: ProbeView
             activity.scenario.onActivity { host ->
-                val drawable = when (mode) { "native_webp" -> native; "apng4android_webp" -> apng; else -> null }
                 view = ProbeView(host, room, still.takeIf { mode == "bitmap_alpha" }, rig.takeIf { mode == "mesh" }, drawable)
                 host.setContentView(view)
                 if (drawable is AnimatedImageDrawable) {
@@ -83,6 +96,9 @@ class PipWorldProfileInstrumentedTest {
             }
             try {
                 SystemClock.sleep(1_200)
+                activity.scenario.onActivity {
+                    if (drawable is Animatable) assertTrue("Player did not start in $mode", drawable.isRunning)
+                }
                 val gfx = "dumpsys gfxinfo ${app.packageName}"
                 shell("$gfx reset")
                 activity.scenario.onActivity { view.resetSample() }
@@ -100,8 +116,10 @@ class PipWorldProfileInstrumentedTest {
             } finally {
                 activity.scenario.onActivity { view.finish() }
             }
+            activity.scenario.onActivity {
+                if (drawable is Animatable) assertTrue("Player did not stop in $mode", !drawable.isRunning)
+            }
         }
-        assertTrue(!native.isRunning && !apng.isRunning)
     }
 
     private class ProbeView(
