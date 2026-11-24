@@ -31,6 +31,8 @@ internal enum class PipPose {
     }
 }
 
+internal enum class PipGesture { LEGACY, TAP, CARESS }
+
 /** Pixels are calibrated by the renderer. Values here are independent of resolution and refresh rate. */
 internal class PipFrame {
     var stretch = 0f
@@ -67,14 +69,16 @@ internal class PipMotion(seed: Long) {
     private var roamY = 0f
     private var touchAt = Long.MIN_VALUE / 2
     private var enterAt = Long.MIN_VALUE / 2
+    private var gesture = PipGesture.LEGACY
     private var touchX = 0f
     private var touchY = 0f
 
     fun enter() { enterAt = time }
 
-    fun touch(x: Float, y: Float) {
+    fun touch(x: Float, y: Float, kind: PipGesture = PipGesture.LEGACY) {
         // Mashing the surface doesn't stack reactions or integrate extra movement.
         touchAt = time
+        gesture = kind
         touchX = x.coerceIn(-1f, 1f)
         touchY = y.coerceIn(-1f, 1f)
     }
@@ -99,8 +103,19 @@ internal class PipMotion(seed: Long) {
         val warmth = bond.coerceIn(0, 100) / 100f
         val interest = curiosity.coerceIn(0, 100) / 100f
 
-        val tap = envelope(time - touchAt, if (tired) 1_460L else 1_230L, 140L, 520L)
-        val cuddle = if (next.resting && !sleeping) envelope(time - touchAt - 185L, 680L, 155L, 295L) else 0f
+        val touchAge = time - touchAt
+        val tap = when (gesture) {
+            PipGesture.TAP -> envelope(touchAge, 860L, 85L, 570L)
+            PipGesture.CARESS -> 0f
+            PipGesture.LEGACY -> envelope(touchAge, if (tired) 1_460L else 1_230L, 140L, 520L)
+        }
+        val cuddle = if (next.resting && !sleeping) when (gesture) {
+            PipGesture.CARESS -> envelope(touchAge, 1_540L, 240L, 530L)
+            PipGesture.LEGACY -> envelope(touchAge - 185L, 680L, 155L, 295L)
+            PipGesture.TAP -> 0f
+        } else 0f
+        val nuzzle = if (gesture == PipGesture.CARESS) cuddle else 0f
+        val flinch = if (gesture == PipGesture.TAP) tap else 0f
         val greeting = if (next.resting) envelope(time - enterAt - 100L, 1_100L, 225L, 510L) else 0f
         val yawn = if (tired) envelope(age - 760L, 1_150L, 320L, 515L) * (1f - tap) else 0f
         val nod = if (working) envelope(age, 520L, 145L, 300L) else 0f
@@ -117,8 +132,8 @@ internal class PipMotion(seed: Long) {
             roamY = (variation.nextFloat() - .58f) * .65f
         }
         val focus = if (working) .54f else if (subdued) .18f else 1f
-        val lookX = (if (working) .48f else roamX * focus) * (1f - tap) + tap * touchX
-        val lookY = (if (working) .13f else roamY * focus) * (1f - tap) + tap * touchY
+        val lookX = (if (working) .48f else roamX * focus) * (1f - tap - nuzzle) + (tap + nuzzle) * touchX
+        val lookY = (if (working) .13f else roamY * focus) * (1f - tap - nuzzle) + tap * touchY - nuzzle * .37f
 
         phase += dt * (if (sleeping) .00134f else if (working) .00213f else .00167f)
         if (phase >= TAU) phase -= TAU
@@ -130,25 +145,25 @@ internal class PipMotion(seed: Long) {
             PipPose.SUBDUED -> .16f
             else -> if (working) .13f else 0f
         } * (1f - tap * .68f - greeting * .18f)
-        frame.lid = approach(frame.lid, maxOf(restLid, cuddle * .85f, delight * .53f, wince * .69f, yawn * .66f), ease)
+        frame.lid = approach(frame.lid, maxOf(restLid, maxOf(cuddle * .85f, nuzzle * .99f), delight * .53f, wince * .69f, yawn * .66f), ease)
         // Blink itself is quick; don't low-pass it into a prolonged squint.
         blinkLid = maxOf(frame.lid, blink)
         frame.gazeX = approach(frame.gazeX, lookX, ease)
         frame.gazeY = approach(frame.gazeY, lookY, ease)
-        frame.headX = approach(frame.headX, lookX * .020f + tap * touchX * (.010f + warmth * .008f), ease)
+        frame.headX = approach(frame.headX, lookX * .020f + tap * touchX * (.010f + warmth * .008f) + nuzzle * (.018f + touchX * .018f), ease)
         frame.headY = approach(frame.headY, (if (sleeping) .026f else if (tired) .014f else 0f) + wince * .022f +
-            nod * .016f - greeting * .013f - yawn * .012f - cuddle * .008f, ease)
+            nod * .016f - greeting * .013f - yawn * .012f - cuddle * .008f + nuzzle * .036f - flinch * .025f, ease)
         frame.stretch = approach(frame.stretch, breath * (if (sleeping) .012f else .016f) +
-            tap * (.010f + warmth * .018f) + delight * .028f - wince * .026f - if (tired) .027f else 0f, ease)
+            tap * (.010f + warmth * .018f) - nuzzle * .040f + delight * .028f - wince * .026f - if (tired) .027f else 0f, ease)
         frame.lift = hop * .054f - wince * .012f
         frame.shift = approach(frame.shift, tap * touchX * (.024f + .014f * warmth) +
             if (working) .014f else -wince * .013f, ease)
-        frame.tilt = approach(frame.tilt, lookX * (if (subdued) 1.2f else 1.8f) + tap * touchX * 2.9f - wince * 1.7f, ease)
+        frame.tilt = approach(frame.tilt, lookX * (if (subdued) 1.2f else 1.8f) + tap * touchX * 2.9f - wince * 1.7f + nuzzle * 3.3f, ease)
         frame.yawn = yawn
         frame.wing = approach(frame.wing, breath * (if (subdued) .16f else .31f) + hop * .77f +
-            tap * .24f - wince * .30f, ease)
+            tap * .24f + flinch * .38f - nuzzle * .43f - wince * .30f, ease)
         frame.tail = approach(frame.tail, sin(phase + 1.35f) * (if (subdued) .19f else .49f) +
-            (if (next == PipPose.CONTENT) .16f else 0f) * roamX + tap * touchX * .30f, ease)
+            (if (next == PipPose.CONTENT) .16f else 0f) * roamX + tap * touchX * .30f + nuzzle * sin(touchAge * .010f) * .88f, ease)
     }
 
     var blinkLid = 0f

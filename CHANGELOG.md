@@ -3,6 +3,7 @@
 All notable changes to nanoMuse. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/). Unreleased changes are on `main`.
 
 ## [Unreleased]
+- Cleaned Pip’s cutout and gave it articulated steps with planted paws, contact shadows, and distinct tap and caress reactions in Android Test. Left Habitat rooms and other avatars unchanged.
 
 - Added a bottom-bar shortcut to Habitat in Android Test, a room-only avatar picker, and floor exploration for Pip. Kept the existing avatar animations and care rules.
 

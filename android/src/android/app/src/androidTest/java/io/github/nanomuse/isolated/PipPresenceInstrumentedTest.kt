@@ -6,7 +6,6 @@ import ai.tama.pet.PipMotionRunningKey
 import ai.tama.pet.PipPose
 import ai.tama.pet.PipPoseKey
 import ai.tama.pet.PipRig
-import ai.tama.pet.habitatDrawable
 import android.animation.ValueAnimator
 import android.content.ComponentName
 import android.content.Context
@@ -14,7 +13,6 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Rect
 import android.os.Bundle
@@ -261,17 +259,17 @@ class PipPresenceInstrumentedTest {
 
     @Test fun allSixApprovedStageBitmapsCanBlinkWithoutBeingReplaced() {
         for (stage in PetStage.entries) {
-            val source = checkNotNull(BitmapFactory.decodeResource(fixture.target.resources, stage.habitatDrawable()))
-            val rig = PipRig(source, stage)
+            val rig = PipRig.load(fixture.target.assets, stage)
+            assertEquals(if (stage == PetStage.EVOLVED) 4 else 2, rig.feet.size)
             val open = Bitmap.createBitmap(220, 220, Bitmap.Config.ARGB_8888)
             val shut = Bitmap.createBitmap(220, 220, Bitmap.Config.ARGB_8888)
-            rig.draw(Canvas(open), 220f, 220f, PipFrame(), 0f)
-            rig.draw(Canvas(shut), 220f, 220f, PipFrame(), 1f)
+            rig.draw(Canvas(open), 220f, 220f, PipFrame(), 0f, null)
+            rig.draw(Canvas(shut), 220f, 220f, PipFrame(), 1f, null)
             assertFalse("${stage.name}: lids did not change pixels", open.sameAs(shut))
-            assertEquals("${stage.name}: background changed", open.getPixel(0, 219), shut.getPixel(0, 219))
+            assertEquals("${stage.name}: neutral corner isn't transparent", 0, open.getPixel(0, 219))
+            assertEquals("${stage.name}: blink changed transparency at the ground", open.getPixel(107, 219), shut.getPixel(107, 219))
             open.recycle()
             shut.recycle()
-            source.recycle()
         }
     }
 

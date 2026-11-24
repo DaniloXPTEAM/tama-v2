@@ -74,6 +74,24 @@ class PipMotionTest {
         assertEquals(0f, motion.frame.lift, 0f)
     }
 
+    @Test fun aPipTapLooksUpWhileCaressClosesTheEyesAndNuzzles() {
+        val tap = PipMotion(12)
+        val caress = PipMotion(12)
+        tap.touch(-.72f, -.4f, PipGesture.TAP)
+        caress.touch(-.72f, -.4f, PipGesture.CARESS)
+        repeat(20) {
+            tap.step(16, PipPose.CONTENT, 80, 55)
+            caress.step(16, PipPose.CONTENT, 80, 55)
+        }
+        assertTrue(tap.frame.headY < -.017f && tap.frame.lid < .15f)
+        assertTrue(caress.frame.headY > .018f && caress.frame.lid > .79f)
+        assertTrue(tap.frame.stretch - caress.frame.stretch > .029f)
+        assertEquals(0f, tap.frame.lift, 0f)
+        assertEquals(0f, caress.frame.lift, 0f)
+        repeat(70) { caress.step(16, PipPose.WORKING, 80, 55) }
+        assertTrue(caress.frame.lid < .2f)
+    }
+
     @Test fun lowEnergyYawnsOnceThenDozesWithSlowerBreathing() {
         val sleeping = PipMotion(12)
         var maxYawn = 0f

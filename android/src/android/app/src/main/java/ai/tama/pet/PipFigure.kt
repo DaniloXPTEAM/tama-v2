@@ -1,8 +1,7 @@
 package ai.tama.pet
 
 import android.animation.ValueAnimator
-import android.content.res.Resources
-import android.graphics.BitmapFactory
+import android.content.res.AssetManager
 import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.focusable
@@ -71,18 +70,19 @@ internal class PipScene(seed: Long) {
     private var contactVersion by mutableIntStateOf(0)
     private var owner: Any? = null
     private var roomAvailable = false
-    private var resources: Resources? = null
+    private var assets: AssetManager? = null
     private var rigStage: PetStage? = null
     private var rig: PipRig? = null
+    private var walk: PipWalk? = null
 
-    fun rigFor(resources: Resources, stage: PetStage): PipRig {
+    fun rigFor(assets: AssetManager, stage: PetStage): PipRig {
         val previous = rig
-        if (previous != null && this.resources === resources && rigStage == stage) return previous
-        val bitmap = checkNotNull(BitmapFactory.decodeResource(resources, stage.habitatDrawable()))
-        return PipRig(bitmap, stage).also {
-            this.resources = resources
+        if (previous != null && this.assets === assets && rigStage == stage) return previous
+        return PipRig.load(assets, stage).also {
+            this.assets = assets
             rigStage = stage
             rig = it
+            walk = PipWalk(it.feet)
         }
     }
 
@@ -93,7 +93,7 @@ internal class PipScene(seed: Long) {
 
     fun touch(x: Float, y: Float, stroke: Boolean) {
         if (owner == null || (roomAvailable && room.blocking.beat == HabitatBeat.BATH)) return
-        motion.touch(x, y)
+        motion.touch(x, y, if (!roomAvailable) PipGesture.LEGACY else if (stroke) PipGesture.CARESS else PipGesture.TAP)
         if (roomAvailable) room.touch(stroke)
     }
 
@@ -120,10 +120,11 @@ internal class PipScene(seed: Long) {
         roomAvailable = false
         motion.clearTouch()
         room.park()
+        walk?.reset()
         contactVersion++
     }
 
-    fun step(owner: Any, dt: Long, floor: HabitatFloor, stage: PetStage, pose: PipPose, needs: PetNeeds, curiosity: Int) {
+    fun step(owner: Any, dt: Long, floor: HabitatFloor, projection: PipProjection, stage: PetStage, pose: PipPose, needs: PetNeeds, curiosity: Int) {
         if (this.owner !== owner) return
         val beforeLift = motion.frame.lift
         if (roomAvailable) {
@@ -133,10 +134,13 @@ internal class PipScene(seed: Long) {
             val scale = block.scale
             val hadCue = block.cueOpacity > .02f
             room.step(dt, floor, stage, pose, needs, curiosity)
+            val activeFeet = walk?.stopped == false
+            walk?.step(dt, projection, floor, block)
             val moved = x != block.x || y != block.y || scale != block.scale
             if (moved) placementVersion++
             motion.step(dt, pose, needs.bond, curiosity)
-            if (moved || hadCue || block.cueOpacity > .02f || beforeLift != motion.frame.lift) contactVersion++
+            if (moved || activeFeet || walk?.stopped == false || hadCue || block.cueOpacity > .02f ||
+                beforeLift != motion.frame.lift) contactVersion++
         } else {
             motion.step(dt, pose, needs.bond, curiosity)
         }
@@ -147,7 +151,9 @@ internal class PipScene(seed: Long) {
     fun frame(): PipFrame { version; return motion.frame }
     fun blocking(observe: Boolean = true): HabitatBlocking { if (observe) placementVersion; return room.blocking }
     fun contact(observe: Boolean): HabitatBlocking { if (observe) contactVersion; return room.blocking }
-    fun lift(): Float = motion.frame.lift
+    fun walker(): PipWalk? = walk
+    fun pawWidth(index: Int): Float = rig?.pawWidth(index) ?: .16f
+    fun lift(): Float = if (walk?.stopped != false) motion.frame.lift else 0f
     fun lid(): Float = motion.blinkLid
 }
 
@@ -171,6 +177,7 @@ internal fun PipFigure(
     needs: PetNeeds,
     curiosity: Int,
     floor: HabitatFloor,
+    projection: PipProjection,
     scene: PipScene,
     front: Boolean,
     modifier: Modifier = Modifier,
@@ -188,6 +195,7 @@ internal fun PipFigure(
     val nextPose by rememberUpdatedState(pose)
     val nextNeeds by rememberUpdatedState(needs)
     val nextFloor by rememberUpdatedState(floor)
+    val nextProjection by rememberUpdatedState(projection)
     val nextStage by rememberUpdatedState(stage)
     val nextCuriosity by rememberUpdatedState(curiosity)
     val staticTouch = active && stillTouch && (pose.resting || !pip)
@@ -214,13 +222,13 @@ internal fun PipFigure(
             var last = SystemClock.uptimeMillis()
             try {
                 scene.play(owner, pip)
-                scene.step(owner, 1, nextFloor, nextStage, nextPose, nextNeeds, nextCuriosity)
+                scene.step(owner, 1, nextFloor, nextProjection, nextStage, nextPose, nextNeeds, nextCuriosity)
                 moving = true
                 while (isActive) {
                     // Slower clock when asleep. The layer/canvas, not the layout, sees the ticks.
                     delay(if (pip && nextPose == PipPose.DOZING) 66L else 33L)
                     val now = SystemClock.uptimeMillis()
-                    scene.step(owner, now - last, nextFloor, nextStage, nextPose, nextNeeds, nextCuriosity)
+                    scene.step(owner, now - last, nextFloor, nextProjection, nextStage, nextPose, nextNeeds, nextCuriosity)
                     last = now
                 }
             } finally {
@@ -280,12 +288,13 @@ internal fun PipFigure(
         contentAlignment = Alignment.BottomCenter,
     ) {
         if (custom == null) {
-            val resources = LocalContext.current.resources
-            val rig = remember(scene, resources, stage) { scene.rigFor(resources, stage) }
+            val assets = LocalContext.current.assets
+            val rig = remember(scene, assets, stage) { scene.rigFor(assets, stage) }
             Canvas(Modifier.fillMaxSize()) {
                 val frame = if (animate) scene.frame() else stillFrame
                 drawIntoCanvas { canvas ->
-                    rig.draw(canvas.nativeCanvas, size.width, size.height, frame, if (animate) scene.lid() else frame.lid)
+                    rig.draw(canvas.nativeCanvas, size.width, size.height, frame,
+                        if (animate) scene.lid() else frame.lid, if (animate) scene.walker() else null)
                 }
             }
         } else {

@@ -59,10 +59,13 @@ internal class HabitatBlocking {
     var cueY = .91f
     var cueOpacity = 0f
     var cue = HabitatCue.PLACE
+    var destinationX = x
+    var destinationY = y
+    var travelId = 0
 }
 
 /**
- * Room choreography, not an avatar animation. The existing rig supplies every body frame.
+ * Room choreography: destinations and projected root only. PipWalk owns the contacts.
  * Decisions are local and disposable; they cannot award XP, update needs or perform an action.
  */
 internal class HabitatChoreography(seed: Long) {
@@ -82,14 +85,12 @@ internal class HabitatChoreography(seed: Long) {
     private var finish = HabitatBeat.OBSERVE
     private var roaming = 0
     private var cueAt = -2_000L
-    private var lastTap = -2_500L
     private var pending = false
     private var bath = false
     private var pendingX = 0f
     private var pendingY = 0f
     private var touched = false
     private var stroked = false
-    private var taps = 0
 
     fun enter() {
         blocking.beat = HabitatBeat.GREET
@@ -102,7 +103,6 @@ internal class HabitatChoreography(seed: Long) {
         touched = false
         stroked = false
         bath = false
-        taps = 0
         blocking.cueOpacity = 0f
         cueAt = time - 2_000L
     }
@@ -153,11 +153,8 @@ internal class HabitatChoreography(seed: Long) {
             blocking.beat == HabitatBeat.BATH && time < next -> Unit
             pose == PipPose.DOZING -> stop(HabitatBeat.REST, 1_100L)
             hasTouch -> {
-                taps = if (time - lastTap < 2_200L) (taps + 1) % 3 else 1
-                lastTap = time
-                val cuddle = wasStroke || (needs.bond >= 64 && taps == 2)
-                stop(if (cuddle) HabitatBeat.AFFECTION else HabitatBeat.GREET, 1_400L)
-                cue(if (cuddle) HabitatCue.CARESS else HabitatCue.TOUCH, blocking.x, floor.y(depth))
+                stop(if (wasStroke) HabitatBeat.AFFECTION else HabitatBeat.GREET, 1_400L)
+                cue(if (wasStroke) HabitatCue.CARESS else HabitatCue.TOUCH, blocking.x, floor.y(depth))
             }
             hasInvite && needs.energy >= PetNeeds.CONTENT_THRESHOLD -> {
                 val x = pendingX.coerceIn(floor.left, floor.right)
@@ -236,7 +233,11 @@ internal class HabitatChoreography(seed: Long) {
         }
         duration = (680L + (distance * 4_800f).toLong()).coerceAtMost(2_600L)
         if (end == HabitatBeat.REST) duration += 500L
-        started = time
+        // Anticipation: let the first paw lead while the body is still over its support.
+        started = time + 140L
+        blocking.destinationX = x1
+        blocking.destinationY = floor.y(z1)
+        blocking.travelId++
         finish = end
         blocking.beat = HabitatBeat.TRAVEL
     }

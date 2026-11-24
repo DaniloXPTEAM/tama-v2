@@ -8,6 +8,7 @@ on:
       - 'scripts/android/tama-pip-emulator.sh'
       - 'scripts/android/start-pip-guest.sh'
       - 'scripts/android/pack-pip-evidence.py'
+      - 'android/src/android/app/src/tamaTest/assets/pip/**'
       - 'android/src/android/app/src/main/java/ai/tama/pet/**'
       - 'android/src/android/app/src/main/java/io/github/nanomuse/pet/**'
       - 'android/src/android/app/src/test/java/ai/tama/pet/**'

@@ -81,6 +81,7 @@ import io.github.nanomuse.ui.avatar.AgentMood
 import io.github.nanomuse.ui.home.MuseTones
 import java.io.File
 import java.text.NumberFormat
+import kotlin.math.roundToInt
 
 internal data class HabitatPalette(
     val sky: Color,
@@ -171,15 +172,15 @@ internal fun PetStage.habitatDrawable(): Int = when (this) {
 @Composable
 private fun HabitatPet(
     state: PetState, mood: AgentMood, pose: PipPose, scene: PipScene, front: Boolean,
-    look: HabitatLook, pip: Boolean, floor: HabitatFloor, modifier: Modifier,
+    look: HabitatLook, pip: Boolean, floor: HabitatFloor, projection: PipProjection, modifier: Modifier,
 ) {
     Box(modifier, contentAlignment = Alignment.BottomCenter) {
         if (pip) {
-            PipFigure(state.progress.stage, pose, state.needs, state.curiosity, floor, scene, front, Modifier.fillMaxSize())
+            PipFigure(state.progress.stage, pose, state.needs, state.curiosity, floor, projection, scene, front, Modifier.fillMaxSize())
         } else if (look == HabitatLook.CURRENT) {
             // The profile keeps its existing pose/clip player. Do not apply the Pip rig to it.
             PipFigure(
-                state.progress.stage, pose, state.needs, state.curiosity, floor, scene, front,
+                state.progress.stage, pose, state.needs, state.curiosity, floor, projection, scene, front,
                 Modifier.fillMaxSize(), custom = { PetStageLook(state.progress.stage, mood) },
             )
         } else {
@@ -290,22 +291,22 @@ internal fun HabitatHero(
         .clip(RoundedCornerShape(24.dp)).background(Color(0xFF1C3B39)).then(floorGesture)) {
         val actorSize = if (pip) minOf(maxHeight * .71f, maxWidth * .39f)
             else minOf(maxHeight * .84f, maxWidth * .43f)
-        val footOffset = if (pip) state.progress.stage.footCenterOffset() else 0f
         val density = LocalDensity.current
         val roomWidth = with(density) { maxWidth.toPx() }
         val roomHeight = with(density) { maxHeight.toPx() }
-        val actorWidth = with(density) { actorSize.toPx() }
+        val actorWidth = with(density) { actorSize.toPx() }.roundToInt().toFloat()
+        val projection = remember(roomWidth, roomHeight, actorWidth) { PipProjection(roomWidth, roomHeight, actorWidth) }
         HabitatRoomArt(room, photo, revision, Modifier.matchParentSize())
         HabitatSceneLayers(appearance, room, Modifier.matchParentSize())
         HabitatContact(scene, pip, front, actorWidth, Modifier.matchParentSize())
         HabitatPet(
-            state, mood, pose, scene, front, appearance.look, pip, floor,
+            state, mood, pose, scene, front, appearance.look, pip, floor, projection,
             Modifier.align(Alignment.BottomCenter).size(actorSize).graphicsLayer {
                 val location = if (pip) scene.blocking(observe = front) else null
                 transformOrigin = TransformOrigin(.5f, 1f)
                 scaleX = location?.scale ?: 1f
                 scaleY = scaleX
-                translationX = roomWidth * ((location?.x ?: .558f) - .5f) - footOffset * actorWidth * scaleX
+                translationX = roomWidth * ((location?.x ?: .558f) - .5f)
                 translationY = roomHeight * ((location?.y ?: .915f) - 1f)
             },
         )
@@ -357,18 +358,7 @@ private fun HabitatSceneLayers(appearance: HabitatAppearance, room: HabitatRoom,
     }
 }
 
-// Horizontal offset of the planted feet from the centre of the existing image, in art heights.
-// This is scene alignment only; the raster and every frame of the rig stay unchanged.
-private fun PetStage.footCenterOffset(): Float = when (this) {
-    PetStage.AWAKENING -> -.05f
-    PetStage.DISCOVERY -> -.06f
-    PetStage.LEARNING -> -.12f
-    PetStage.COMPANION -> -.12f
-    PetStage.EXPLORER -> .13f
-    PetStage.EVOLVED -> -.12f
-}
-
-/** One normalized shader follows the contact point; no new gradient or bitmap on a tick. */
+/** Body occlusion plus individual sole shadows on the same projected plane as the rig. */
 @Composable
 private fun HabitatContact(scene: PipScene, pip: Boolean, front: Boolean, actorWidth: Float, modifier: Modifier) {
     val soft = remember {
@@ -389,9 +379,23 @@ private fun HabitatContact(scene: PipScene, pip: Boolean, front: Boolean, actorW
             val saved = canvas.save()
             canvas.translate(x, y - actorWidth * .012f)
             canvas.scale(radius.coerceAtLeast(1f), (radius * .19f).coerceAtLeast(1f))
-            soft.alpha = (218f * (1f - air * 4f)).toInt()
+            soft.alpha = ((if (pip) 161f else 218f) * (1f - air * 4f)).toInt()
             canvas.drawCircle(0f, 0f, 1f, soft)
             canvas.restoreToCount(saved)
+            if (block != null) {
+                val projected = actorWidth * block.scale
+                val walker = scene.walker()
+                if (walker != null) for (i in walker.plants.indices) {
+                    val lifted = (walker.lift(i) + air).coerceIn(0f, .14f)
+                    val footRadius = projected * (scene.pawWidth(i) * .44f + lifted * .28f)
+                    val shadow = canvas.save()
+                    canvas.translate(x + walker.x(i) * projected, y + walker.y(i) * projected - .008f * projected)
+                    canvas.scale(footRadius, footRadius * .30f)
+                    soft.alpha = (204f * (1f - lifted * 6.3f)).toInt()
+                    canvas.drawCircle(0f, 0f, 1f, soft)
+                    canvas.restoreToCount(shadow)
+                }
+            }
             if (front && block != null && block.cueOpacity > .02f) {
                 val cx = block.cueX * size.width
                 val cy = block.cueY * size.height

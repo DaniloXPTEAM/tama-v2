@@ -1,5 +1,9 @@
 # Habitat do TAMA V2 Test
 
+
+A revisão do personagem e a comparação com o recorte anterior estão em
+[Pip: recorte, marcha e reações](TAMA_V2_PIP_ANIMACAO.md). Os registros abaixo descrevem
+a rodada de Habitat anterior, não a aprovação da animação.
 O Habitat é a tela do pet no pacote Android `ai.tama.assistant.tamav2test`. Abra **Habitat** pelo ícone de casa ao lado das cinco abas da barra inferior. Você também pode continuar usando os acessos anteriores. Ao voltar, o app mostra a mesma aba. O Android Normal continua com o percurso anterior.
 
 No Habitat, o botão **Avatar** troca apenas a figura exibida neste cenário. Você pode manter o avatar do perfil, escolher o Pip original ou experimentar um dos quatro retratos prontos no app. Esses retratos são estáticos. A seleção fica salva no Test sem adotar, gerar ou sincronizar um avatar, nem substituir a foto, o emoji ou os clipes do perfil.
