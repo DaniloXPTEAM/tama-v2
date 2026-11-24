@@ -163,8 +163,8 @@ object PetStore {
                 ),
                 life = PetLife(
                     generation = generation,
-                    bornAt = p.getLong(KEY_BORN, now).coerceAtLeast(0L),
-                    lastFedAt = p.getLong(KEY_LAST_FED, now).coerceAtLeast(0L),
+                    bornAt = if (world?.stage == PetGrowthStage.EGG) 0L else p.getLong(KEY_BORN, now).coerceAtLeast(0L),
+                    lastFedAt = if (world?.stage == PetGrowthStage.EGG) 0L else p.getLong(KEY_LAST_FED, now).coerceAtLeast(0L),
                     deathAt = p.getLong(KEY_DEATH, -1L).takeIf { it >= 0L },
                     name = p.getString(KEY_NAME, null)?.takeIf { it.isNotBlank() }
                         ?: if (worldEnabled && !existing) "Pip" else identity(context),
@@ -226,7 +226,8 @@ object PetStore {
                 aloneHours = 0L,
                 streak = if (nextWorld?.stage == PetGrowthStage.EGG) PetStreak() else PetStreak.afterVisit(PetStreak(), day),
                 memory = if (nextWorld?.stage == PetGrowthStage.EGG) PetMemory() else PetMemory().firstSeen(day),
-                life = PetLife(generation, now, now, null, if (worldEnabled) "Pip" else identity(context, life.name)),
+                life = if (nextWorld?.stage == PetGrowthStage.EGG) PetLife(generation = generation, name = "Pip")
+                    else PetLife(generation, now, now, null, if (worldEnabled) "Pip" else identity(context, life.name)),
                 daily = base.daily,
                 archives = before.archives + archive,
                 world = nextWorld,

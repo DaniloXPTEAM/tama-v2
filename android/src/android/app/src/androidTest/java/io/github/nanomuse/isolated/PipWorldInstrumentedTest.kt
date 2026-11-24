@@ -58,6 +58,10 @@ private fun read(context: Context, now: Long): PetState {
     return PetStore.state.value
 }
 
+// Zero-count missions are omitted at reset and read as explicit zeroes after reopening.
+// Presence/absence hours are calculated per observation, not persisted.
+private fun PetState.persisted() = copy(aloneHours = 0L, daily = daily.copy(missions = daily.missions.filterValues { it != 0 }))
+
 @RunWith(AndroidJUnit4::class)
 class PipWorldInstrumentedTest {
     private val filename = "tama_world_f1_${UUID.randomUUID()}"
@@ -81,6 +85,7 @@ class PipWorldInstrumentedTest {
         val initial = read(ctx, START)
         val egg = checkNotNull(initial.world)
         assertEquals(PetGrowthStage.EGG, egg.stage)
+        assertEquals(0L, initial.life.bornAt)
         val hatchAt = checkNotNull(egg.hatchAt)
         assertEquals(START + 2_000L, hatchAt)
         assertFalse(egg.awaitingBirthNotice(START + 1_399))
@@ -130,7 +135,7 @@ class PipWorldInstrumentedTest {
         assertEquals(0L, next.progress.xp)
         assertFalse(PetStore.hatch(ctx, egg.id, longAbsence + HOUR))
         PetStore.forgetForTests()
-        assertEquals(next, read(ctx, longAbsence + 3 * HOUR))
+        assertEquals(next.persisted(), read(ctx, longAbsence + 3 * HOUR).persisted())
         assertTrue(PetStore.hatch(ctx, nextEgg.id, longAbsence + 3 * HOUR))
         assertEquals(nextEgg.id, read(ctx, longAbsence + 3 * HOUR).world?.id)
         assertEquals(next.archives, PetStore.state.value.archives)
@@ -173,7 +178,7 @@ class PipWorldInstrumentedTest {
         PetStore.forgetForTests()
         val reopened = read(ctx, START)
         assertEquals("Pingo", reopened.life.name)
-        assertEquals(loaded.copy(life = loaded.life.copy(name = "Pingo")), reopened)
+        assertEquals(loaded.copy(life = loaded.life.copy(name = "Pingo")).persisted(), reopened.persisted())
         assertEquals(worldSaved, ctx.prefs.getString("tama.pet.world", null))
         assertEquals(oldArchive, ctx.prefs.getString("tama.pet.archives_v1", null))
         assertEquals(profile, NanoMuseIdentity.name(ctx))
@@ -215,7 +220,7 @@ class PipWorldInstrumentedTest {
         PetStore.forgetForTests()
         val clean = read(ctx, later)
         assertEquals(100, clean.world?.cleanliness(later))
-        assertEquals(dirty.copy(world = dirty.world?.copy(cleanSince = later), aloneHours = 0), clean)
+        assertEquals(dirty.copy(world = dirty.world?.copy(cleanSince = later)).persisted(), clean.persisted())
         assertTrue(PetStore.performCare(ctx, PetCareAction.REST, later, initial.life.generation).accepted)
         assertTrue(PetStore.performCare(ctx, PetCareAction.PLAY, later, initial.life.generation).accepted)
         assertEquals(START, PetStore.state.value.life.lastFedAt)
