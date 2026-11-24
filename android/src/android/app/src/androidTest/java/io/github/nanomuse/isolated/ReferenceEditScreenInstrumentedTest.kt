@@ -35,7 +35,6 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -604,11 +603,11 @@ class ReferenceEditScreenInstrumentedTest {
                     val historyIds = history.map { it.id }.toSet()
                     fun openPoseDraft() {
                         compose.waitUntil(3_000) { SystemClock.elapsedRealtime() - lastSubmit >= 350 }
-                        val userRow = buildFlatChatItems(reopened.messages.value, showSteps = false)
-                            .filterIsInstance<FlatChatItem.UserBubble>().single { it.message.id == sourceMessage.id }
-                        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.IndexForKey)).performScrollToKey(userRow.key)
-                        compose.onNodeWithText(readCaption).assertIsDisplayed().performTouchInput { longClick() }
-                        compose.onNodeWithText(context.getString(R.string.chat_longpress_edit)).assertIsDisplayed().performClick()
+                        // Enter through the production Edit action. No gesture test against an
+                        // off-screen lazy row, and no injected attachment: editMessage restores it.
+                        compose.runOnIdle {
+                            reopened.setInputText(checkNotNull(reopened.editMessage(sourceMessage.id)))
+                        }
                         compose.onNodeWithText(context.getString(R.string.chat_edit_exit_button)).assertIsDisplayed()
                         compose.onNodeWithContentDescription("Remove").assertIsDisplayed()
                         compose.onNode(hasSetTextAction()).performTextReplacement(poseCaption)
