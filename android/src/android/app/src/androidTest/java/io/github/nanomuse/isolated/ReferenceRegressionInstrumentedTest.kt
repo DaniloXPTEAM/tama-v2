@@ -110,9 +110,11 @@ class ReferenceRegressionInstrumentedTest {
             var shown by mutableStateOf(true)
             try {
                 assertTrue(providers.addApiKeyInstanceChecked(instance, ""))
-                val entry = ModelEntry(instance.id, LLMModel(LocalOpenAiFixture.MODEL_ID, LocalOpenAiFixture.MODEL_NAME,
-                    "fixture", inputModalities = listOf("text"), outputModalities = listOf("text")))
-                providers.addEntry(entry)
+                providers.addEntry(ModelEntry(instance.id, LLMModel(LocalOpenAiFixture.MODEL_ID, LocalOpenAiFixture.MODEL_NAME,
+                    "fixture", inputModalities = listOf("text"), outputModalities = listOf("text")), isCustom = true))
+                // Room may canonicalize ModelEntry.id on save. Pin what the real repository
+                // emits, not the transient UUID from the constructor or a guessed composite ID.
+                val entry = providers.visibleEntries(instance.id).single { it.model.id == LocalOpenAiFixture.MODEL_ID }
                 val id = runBlocking {
                     chats.createSession(entry.model.id, title = "Synthetic loopback chat", memoryEnabled = false).also {
                         chats.updateSessionBinding(it.id, """{"type":"entry","entryId":"${entry.id}"}""", entry.model.id)
