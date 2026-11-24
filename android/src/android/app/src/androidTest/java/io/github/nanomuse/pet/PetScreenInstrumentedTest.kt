@@ -164,7 +164,13 @@ class PetScreenInstrumentedTest {
 
     @Test fun habitatChangesStayCosmeticAndOnlyTheBackgroundResets() {
         assumeTrue(habitat)
-        PetStore.load(context)
+        val now = System.currentTimeMillis()
+        PetStore.load(context, now)
+        val world = checkNotNull(PetStore.state.value.world).copy(cleanSince = now - 2 * PetDecay.HOUR_MS)
+        assertTrue(context.getSharedPreferences("minis_settings", Context.MODE_PRIVATE).edit()
+            .putString("tama.pet.world", ai.tama.pet.PetWorldCodec.encode(world)).commit())
+        PetStore.forgetForTests()
+        PetStore.load(context, now)
         val before = PetStore.state.value
         showPet()
         fun tap(label: Int) {
@@ -199,6 +205,7 @@ class PetScreenInstrumentedTest {
             assertEquals(before.progress, PetStore.state.value.progress)
             assertEquals(before.needs, PetStore.state.value.needs)
             assertEquals(before.life.lastFedAt, PetStore.state.value.life.lastFedAt)
+            assertEquals(100, PetStore.state.value.world?.cleanliness(System.currentTimeMillis()))
         }
         tap(R.string.nm_habitat_evolve)
         compose.onNodeWithText(context.getString(R.string.nm_habitat_evolution)).assertIsDisplayed()

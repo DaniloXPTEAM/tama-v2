@@ -50,6 +50,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -182,8 +183,8 @@ internal fun HabitatScreen(
     }
 
     fun care(action: PetCareAction) {
-        val updated = PetStore.care(context, action, expectedGeneration = state.life.generation)
-        if (!updated.life.grieving && updated.life.generation == state.life.generation) {
+        val receipt = PetStore.performCare(context, action, expectedGeneration = state.life.generation)
+        if (receipt.accepted) {
             feedback(R.string.nm_habitat_care_done)
         }
     }
@@ -198,10 +199,14 @@ internal fun HabitatScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    HabitatHeader(onBack, !state.life.grieving, state.archives.isNotEmpty()) { panel = it }
-                    HabitatTitle(onLooks = { panel = HabitatPanel.LOOKS }, showLooks = !state.life.grieving)
+                    HabitatHeader(onBack, state.allowsCare, state.archives.isNotEmpty()) { panel = it }
+                    HabitatTitle(onLooks = { panel = HabitatPanel.LOOKS }, showLooks = state.allowsCare)
                     if (state.life.grieving) {
                         PetMemorial(state.life, now)
+                    } else if (state.incubating) {
+                        // A live egg uses approved media, not the rig or the old character art.
+                        // There is no egg policy/asset enabled in a distributable Test build yet.
+                        if (panel == HabitatPanel.ARCHIVES) PetArchiveCard(state.archives)
                     } else {
                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             HabitatSceneSummary(state, Modifier.fillMaxWidth())
@@ -219,9 +224,13 @@ internal fun HabitatScreen(
                             when (action) {
                                 HabitatCare.FEED -> care(PetCareAction.FEED)
                                 HabitatCare.BATH -> if (pose.resting) {
-                                    scene.bathe()
-                                    ++bath
-                                    feedback(R.string.nm_habitat_bath_done)
+                                    if (PetStore.wash(context, state.life.generation)) {
+                                        scene.bathe()
+                                        ++bath
+                                        feedback(R.string.nm_habitat_bath_done)
+                                    } else if (PetStore.state.value.allowsCare) {
+                                        panel = HabitatPanel.STATUS
+                                    }
                                 }
                                 HabitatCare.PLAY -> care(PetCareAction.PLAY)
                                 HabitatCare.REST -> care(PetCareAction.REST)
@@ -264,7 +273,7 @@ internal fun HabitatScreen(
     }
 
     // A transition into the memorial immediately removes all care and customization controls.
-    if (!state.life.grieving) {
+    if (state.allowsCare) {
         if (expanded) {
             Dialog(onDismissRequest = { expanded = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
                 BoxWithConstraints(Modifier.widthIn(max = 940.dp).padding(8.dp)) {
@@ -288,6 +297,11 @@ internal fun HabitatScreen(
                     HabitatPanel.STATUS -> {
                         PetFeedingNotice(state.life, now)
                         NeedsCard(state.needs)
+                        state.world?.let { creature ->
+                            HabitatPetDetails(state.life.name, creature, now) { name ->
+                                PetStore.rename(context, creature.id, name)
+                            }
+                        }
                         val today = PetStreak.dayOf(now)
                         val days = PetStreak.shownOn(state.streak, today)
                         Text(stringResource(R.string.tama_pet_days_known, state.memory.daysKnown(today)), color = palette.muted, fontSize = 13.sp)
@@ -432,6 +446,24 @@ private fun HabitatCareRow(onCare: (HabitatCare) -> Unit) {
             }
         }
     }
+}
+
+@Composable
+private fun HabitatPetDetails(name: String, creature: PetWorldCreature, now: Long, rename: (String) -> Boolean) {
+    var edit by rememberSaveable(creature.id, name) { mutableStateOf(name) }
+    val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
+    val percent = remember(locale) { java.text.NumberFormat.getPercentInstance(locale) }
+    val hygiene = creature.cleanliness(now)
+    Text("${stringResource(R.string.nm_habitat_hygiene)} · ${percent.format(hygiene / 100.0)}")
+    OutlinedTextField(
+        value = edit, onValueChange = { if (it.length <= 64) edit = it },
+        modifier = Modifier.fillMaxWidth(), singleLine = true,
+        label = { Text(stringResource(R.string.nm_profile_edit_name)) },
+    )
+    TextButton(
+        onClick = { if (rename(edit)) edit = edit.trim() },
+        enabled = PetWorldLifecycle.validName(edit)?.let { it != name } == true,
+    ) { Text(stringResource(R.string.nm_save)) }
 }
 
 @Composable

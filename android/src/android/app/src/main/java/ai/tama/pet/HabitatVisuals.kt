@@ -175,7 +175,7 @@ private fun HabitatPet(
 ) {
     Box(modifier, contentAlignment = Alignment.BottomCenter) {
         if (pip) {
-            PipFigure(state.progress.stage, pose, state.needs, state.curiosity, floor, projection, scene, front, Modifier.fillMaxSize())
+            PipFigure(state.progress.stage, pose, state.needs, PetWorldReactions.curiosity(state.curiosity, state.world?.trait), floor, projection, scene, front, Modifier.fillMaxSize())
         } else if (look == HabitatLook.CURRENT) {
             // The profile keeps its existing pose/clip player. Do not apply the Pip rig to it.
             PipFigure(

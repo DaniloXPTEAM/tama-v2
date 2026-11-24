@@ -386,5 +386,9 @@ dependencies {
         add("tamaTestImplementation", "androidx.compose.ui:ui-test-manifest")
     }
     androidTestImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+    // nanoMuse: comparative decoder probe only in the separate Test instrumentation APK.
+    if (providers.gradleProperty("tamaTestInstrumentation").orNull == "true") {
+        androidTestImplementation("com.github.penfeizhou.android.animation:awebp:3.0.5")
+    }
     androidTestImplementation("junit:junit:4.13.2")
 }

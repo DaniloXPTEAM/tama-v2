@@ -39,6 +39,15 @@ for pair in "tamaTest:$app" "androidTest/tamaTest:$app.test"; do
     package=$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
     [[ "$package" == "$expected" ]]
     "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$apk"
+    if [[ ${TAMA_WORLD_REHEARSAL:-false} == true ]]; then
+        cert=$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk" | awk '/^Signer #1 certificate SHA-256 digest:/ {print $NF}')
+        [[ "$cert" =~ ^[a-fA-F0-9]{64}$ ]]
+        apk_digest=$(sha256sum "$apk" | cut -d ' ' -f 1)
+        abis=$(unzip -Z1 "$apk" | awk -F/ '$1 == "lib" && $NF ~ /[.]so$/ {print $2}' | sort -u | paste -sd, -)
+        if [[ "$expected" == "$app" ]]; then [[ "$abis" == x86_64 ]]; fi
+        printf 'package=%s abi=%s apk_sha256=%s signer_sha256=%s
+' "$package" "${abis:-no_native_libs}" "$apk_digest" "$cert" >> "$out/world-apk.txt"
+    fi
     guest install "$apk" > "$raw/install.log" 2>&1
     grep -qx Success "$raw/install.log"
 done
@@ -81,6 +90,49 @@ run_test() {
 }
 cls=io.github.nanomuse.isolated.PipPresenceInstrumentedTest
 fail=0
+if [[ ${TAMA_WORLD_REHEARSAL:-false} == true ]]; then
+    world=io.github.nanomuse.isolated.PipWorldInstrumentedTest
+    cold=io.github.nanomuse.isolated.PipWorldColdStartInstrumentedTest
+    profile=io.github.nanomuse.isolated.PipWorldProfileInstrumentedTest
+    run_test world "$world" 4 || fail=1
+    if run_test birth-before-process-death "$cold#commitBirth" 1; then
+        guest shell am force-stop "$app"
+        run_test birth-after-process-death "$cold#recoverBirthInAnotherProcess" 1 || fail=1
+    else
+        fail=1
+    fi
+    run_test habitat-wash "io.github.nanomuse.pet.PetScreenInstrumentedTest#habitatChangesStayCosmeticAndOnlyTheBackgroundResets" 1 || fail=1
+    pull_profile() {
+        # These files contain only fixture labels, numeric timings and renderer counters.
+        guest shell -T run-as "$app" cat cache/tama-world-profile.txt > "$out/$1.txt"
+        grep -q '^\[apng4android_webp\]$' "$out/$1.txt"
+    }
+    if run_test world-profile "$profile" 1; then
+        pull_profile world-profile || fail=1
+        guest shell rm -f /data/local/tmp/tama-world-profile.mp4
+        guest shell screenrecord --size 720x1280 --time-limit 65 --bit-rate 1800000 /data/local/tmp/tama-world-profile.mp4 > "$raw/profile-recorder.log" 2>&1 &
+        recorder=$!
+        sleep 2
+        if run_test world-profile-recorded "$profile" 1; then
+            pull_profile world-profile-recorded || fail=1
+        else
+            fail=1
+        fi
+        if ! wait "$recorder" || ! guest shell 'test -s /data/local/tmp/tama-world-profile.mp4'; then
+            rm -f "$out/world-profile-recorded.txt"
+            printf 'profile_recording=not_verified
+' >> "$out/test-summary.txt"
+            fail=1
+        fi
+        guest shell rm -f /data/local/tmp/tama-world-profile.mp4
+    else
+        fail=1
+    fi
+    fence
+    printf 'network_after_tests=loopback_only_ipv4_ipv6
+' >> "$out/test-summary.txt"
+    exit "$fail"
+fi
 demo_cls=io.github.nanomuse.isolated.PipDemoInstrumentedTest
 run_test control "$demo_cls#controlFrameIsVisibleBeforeTestingHabitat" 1 || exit 1
 # Keep any validated recording as evidence even if a later independent assertion fails.

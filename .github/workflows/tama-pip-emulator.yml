@@ -9,6 +9,9 @@ on:
       - 'scripts/android/start-pip-guest.sh'
       - 'scripts/android/pack-pip-evidence.py'
       - 'scripts/android/build-pip-egg-fixture.py'
+      - 'scripts/android/build-pip-decoder-probe.py'
+      - 'android/src/android/app/build.gradle.kts'
+      - 'android/src/android/app/src/androidTestTamaTest/**'
       - 'android/src/android/app/src/tamaTest/assets/pip/**'
       - 'android/src/android/app/src/main/java/ai/tama/pet/**'
       - 'android/src/android/app/src/main/java/io/github/nanomuse/pet/**'
@@ -22,13 +25,14 @@ permissions:
 
 jobs:
   pip-emulator:
-    if: ${{ github.repository == 'DaniloXPTEAM/tama-v2' && contains(github.event.head_commit.message, '[tama-pip-p1]') }}
+    if: ${{ github.repository == 'DaniloXPTEAM/tama-v2' && (contains(github.event.head_commit.message, '[tama-pip-p1]') || contains(github.event.head_commit.message, '[tama-world-f1]')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 48
     outputs:
       media: ${{ steps.pip_report.outputs.media }}
     env:
       NDK_VERSION: 27.2.12479018
+      TAMA_WORLD_REHEARSAL: ${{ contains(github.event.head_commit.message, '[tama-world-f1]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -95,6 +99,7 @@ jobs:
           test -c /dev/kvm
           sudo chmod a+rw /dev/kvm
       - name: Prepare the screen recording tools
+        if: env.TAMA_WORLD_REHEARSAL != 'true'
         timeout-minutes: 4
         run: |
           set -euo pipefail
@@ -113,7 +118,7 @@ jobs:
           fetch_tool ffmpeg 4.1.0 b836abe532912ae6c3388dbe713952af293a3d005fc9e4d34d52f14da99dda71
           fetch_tool ffprobe 5.2.0 8b6b2e34bad5ea7cfbe1914185145f514f620f24203a1a421e8d00a698bf8e61
           printf '%s\n' "$tools" >> "$GITHUB_PATH"
-      - name: Record the real Habitat and the isolated egg scene
+      - name: Run the selected isolated Android Test evidence suite
         timeout-minutes: 17
         run: bash scripts/android/start-pip-guest.sh
       - name: Remove the temporary debug APKs from this runner
@@ -126,7 +131,7 @@ jobs:
         id: pip_report
         run: |
           d="$RUNNER_TEMP/tama-pip-evidence"
-          for f in test-summary metrics cues egg-metrics egg-cues; do
+          for f in test-summary metrics cues egg-metrics egg-cues world-apk world-profile world-profile-recorded; do
             if [[ ! -s "$d/$f.txt" ]]; then continue; fi
             value=$(<"$d/$f.txt")
             printf '::notice title=tama-pip-%s::%s\n' "$f" "${value//$'\n'/%0A}"
