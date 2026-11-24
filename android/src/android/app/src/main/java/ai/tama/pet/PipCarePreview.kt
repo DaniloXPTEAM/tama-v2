@@ -31,7 +31,7 @@ internal fun rememberPipCarePreview(context: Context, compatible: Boolean): PipC
         value = withContext(Dispatchers.IO) {
             val root = "pet/pip-care"
             try {
-                if (!assets.list(root).orEmpty().containsAll(listOf("idle.webp", "eat.webp", "bath.webp", "neutral.webp"))) {
+                if (!assets.list(root)?.toSet().orEmpty().containsAll(listOf("idle.webp", "eat.webp", "bath.webp", "neutral.webp"))) {
                     return@withContext null
                 }
                 val poster = assets.open("$root/neutral.webp").use { BitmapFactory.decodeStream(it) }
