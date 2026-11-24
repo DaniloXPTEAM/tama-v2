@@ -68,12 +68,19 @@ def make_gait(root: Path, out: Path) -> None:
                 if abs(x - sole[0]) > half:
                     texture.putpixel((x - x0, y - y0), (0, 0, 0, 0))
         atlas.paste(texture, (x0, SIZE))
-        legs.append({"rect": [x0, SIZE, x1 - x0, y1 - y0], "origin": [x0, y0], "sole": sole, "joint": 265})
+        legs.append(
+            {"rect": [x0, SIZE, x1 - x0, y1 - y0], "origin": [x0, y0], "sole": sole, "joint": 265}
+        )
     atlas.save(out / "gait.webp", lossless=True, exact=True, method=6)
     spec = {
-        "size": [SIZE, SIZE], "root": [160, 312], "neck": [155, 179],
-        "eyes": [[111, 127, 8, 11], [161, 129, 11, 12]], "mouth": [133, 147, 18, 6],
-        "tail": [223, 255, 241, 239], "wing": [202, 172, 258, 195], "legs": legs,
+        "size": [SIZE, SIZE],
+        "root": [160, 312],
+        "neck": [155, 179],
+        "eyes": [[111, 127, 8, 11], [161, 129, 11, 12]],
+        "mouth": [133, 147, 18, 6],
+        "tail": [223, 255, 241, 239],
+        "wing": [202, 172, 258, 195],
+        "legs": legs,
         "source_sha256": hashlib.sha256(poster.read_bytes()).hexdigest(),
     }
     (out / "gait.json").write_text(json.dumps(spec, separators=(",", ":")) + "\n")

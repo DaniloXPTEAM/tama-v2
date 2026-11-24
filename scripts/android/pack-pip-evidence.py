@@ -38,8 +38,17 @@ WORLD_NAMES = ("pip-ciclo-f1",)
 CARE_CAPTURES = {
     "care-sequence": (
         "pip-habitat-f1-continuo",
-        ("REPOUSO", "ESQUERDA", "CHEGOU_ESQUERDA", "DIREITA", "CHEGOU_DIREITA", "COMER",
-         "VOLTOU_DO_COMER", "BANHO", "VOLTOU_DO_BANHO"),
+        (
+            "REPOUSO",
+            "ESQUERDA",
+            "CHEGOU_ESQUERDA",
+            "DIREITA",
+            "CHEGOU_DIREITA",
+            "COMER",
+            "VOLTOU_DO_COMER",
+            "BANHO",
+            "VOLTOU_DO_BANHO",
+        ),
     ),
     "care-art": (
         "pip-cuidados-f1",
@@ -347,7 +356,9 @@ def package(
             else:
                 if care != "care-sequence":
                     raise EvidenceError("Compact copy exceeds the portable evidence budget.")
-                print("::notice title=Pip evidence::Portable budget exceeded; full continuous artifact retained.")
+                print(
+                    "::notice title=Pip evidence::Portable budget exceeded; full continuous artifact retained."
+                )
         except EvidenceError as err:
             preview.unlink(missing_ok=True)
             print(f"::warning title=Pip portable video::{name}: {err} Full recording retained.")

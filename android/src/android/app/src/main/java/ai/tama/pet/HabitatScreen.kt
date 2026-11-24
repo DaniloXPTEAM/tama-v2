@@ -304,7 +304,7 @@ internal fun HabitatScreen(
                                 onExpand = { expanded = true }, modifier = Modifier.fillMaxWidth().aspectRatio(sceneRatio),
                             )
                         }
-                        if (pip && (clips == null || clips.standIn != null)) Text(
+                        if (pip && clips == null) Text(
                             stringResource(R.string.nm_habitat_room_gesture), fontSize = 11.sp,
                             color = palette.muted, lineHeight = 14.sp, modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
                         )

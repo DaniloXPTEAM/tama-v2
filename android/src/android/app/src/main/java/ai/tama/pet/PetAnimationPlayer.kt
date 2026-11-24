@@ -68,6 +68,7 @@ internal class PetClipSession(media: Map<PetClip, PetAnimatedAsset>, val standIn
 // An explicit override supplies isolated instrumentation assets. Null uses the optional Test
 // care preview; an empty override keeps the legacy rig. Neither override changes pet state.
 internal val PetClipVisibleKey = SemanticsPropertyKey<PetClip>("PetClipVisible")
+internal val LocalPetClipDrawProbe = staticCompositionLocalOf<((PetClip) -> Unit)?> { null }
 internal data class PetClipCatalogKey(val species: PetWorldSpecies, val stage: PetGrowthStage)
 internal val LocalPipClipLibrary = staticCompositionLocalOf<Map<PetClipCatalogKey, Map<PetClip, PetAnimatedAsset>>?> { null }
 
@@ -139,6 +140,7 @@ internal fun PetAnimationPlayer(
     var visibleFrame by remember(actorView) { mutableStateOf<PetPlayback?>(null) }
     val finished by rememberUpdatedState(onFinished)
     val bathProbe by rememberUpdatedState(LocalPipBathProbe.current)
+    val clipProbe by rememberUpdatedState(LocalPetClipDrawProbe.current)
     DisposableEffect(actorView) {
         val current = actorView
         onDispose { current?.release() }
@@ -161,6 +163,7 @@ internal fun PetAnimationPlayer(
             try {
                 view.play(prepared.first, playback.clip.loop, {
                     visibleFrame = playback
+                    clipProbe?.invoke(playback.clip)
                 }, {
                     if (exit.isEmpty()) finished(playback, false) else ended.complete(Unit)
                 })

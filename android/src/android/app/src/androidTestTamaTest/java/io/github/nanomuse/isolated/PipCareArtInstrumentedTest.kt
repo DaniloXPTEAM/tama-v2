@@ -8,20 +8,19 @@ import ai.tama.pet.HabitatLook
 import ai.tama.pet.HabitatPreferences
 import ai.tama.pet.HabitatRoom
 import ai.tama.pet.HabitatScreen
+import ai.tama.pet.LocalPetClipDrawProbe
 import ai.tama.pet.LocalPipClipLibrary
 import ai.tama.pet.LocalPipBathProbe
-import ai.tama.pet.PIP_FIGURE_TAG
 import ai.tama.pet.PetAnimatedView
 import ai.tama.pet.PetClip
-import ai.tama.pet.PetClipVisibleKey
 import ai.tama.pet.PetGrowthStage
 import ai.tama.pet.PetWorldRehearsal
 import ai.tama.pet.PetWorldTiming
-import ai.tama.pet.PipMotionRunningKey
 import ai.tama.pet.PipBathEvent
 import ai.tama.pet.PipBathExit
 import ai.tama.pet.PipWalk
 import ai.tama.pet.PipScene
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -29,22 +28,25 @@ import android.graphics.Rect
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.test.SemanticsMatcher
-import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.click
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.openminis.app.BuildConfig
@@ -58,6 +60,7 @@ import io.github.nanomuse.ui.avatar.AgentMood
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -80,9 +83,12 @@ private class CareArtFixture(context: Context, key: String) : WorldPrefs(context
 /** Target-APK art in actual Habitat, using real taps and receipts. No provider or phone data. */
 @RunWith(AndroidJUnit4::class)
 class PipCareArtInstrumentedTest {
-    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    // This is a wall-clock capture. A Compose test clock does not advance LaunchedEffect delays
+    // during sleep/screenshot sampling (the previous gait test never consumed the left invite).
+    @get:Rule val activity = ActivityScenarioRule(ComponentActivity::class.java)
     private val runner = InstrumentationRegistry.getInstrumentation()
     private val target = runner.targetContext
+    private val clipDrawn = AtomicReference<PetClip?>(null)
     private val name = "tama_pip_visual_${UUID.randomUUID()}"
     private val fixture = CareArtFixture(target, name)
     private val recorded = InstrumentationRegistry.getArguments().getString("tama_profile_recorded") == "true"
@@ -91,6 +97,9 @@ class PipCareArtInstrumentedTest {
         requireIsolatedEmulator()
         assertEquals("ai.tama.assistant.tamav2test", target.packageName)
         assertTrue(BuildConfig.TAMA_HABITAT_CARE_PREVIEW)
+        runner.uiAutomation.serviceInfo = runner.uiAutomation.serviceInfo.apply {
+            flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+        }
         PetStore.forgetForTests()
         PetStore.load(fixture)
         val egg = checkNotNull(PetStore.state.value.world)
@@ -105,7 +114,7 @@ class PipCareArtInstrumentedTest {
     }
 
     @After fun discard() {
-        compose.activityRule.scenario.close()
+        activity.scenario.close()
         PetStore.forgetForTests()
         target.deleteSharedPreferences(name)
         target.deleteSharedPreferences("${name}_room")
@@ -113,22 +122,28 @@ class PipCareArtInstrumentedTest {
 
     private data class BathMark(val time: Long, val event: PipBathEvent, val value: Int, val x: Float, val y: Float)
 
+    @OptIn(ExperimentalComposeUiApi::class)
     private fun mount(scene: PipScene, preview: Boolean, bath: MutableList<BathMark> = mutableListOf()) {
-        HabitatPreferences.write(fixture, HabitatAppearance(room = HabitatRoom.NIGHT, look = HabitatLook.PIP))
-        compose.setContent {
-            val results = checkNotNull(LocalActivityResultRegistryOwner.current)
-            val state by PetStore.state.collectAsState()
-            CompositionLocalProvider(
-                LocalContext provides fixture, LocalActivityResultRegistryOwner provides results,
-                LocalPipClipLibrary provides if (preview) null else emptyMap(),
-                LocalPipBathProbe provides { event, value ->
-                    val block = scene.blocking(observe = false)
-                    bath += BathMark(SystemClock.elapsedRealtime(), event, value, block.x, block.y)
-                },
-            ) {
-                MinisTheme {
-                    HabitatScreen(state, fixture.worldClock.value, PetLive.Presence.RESTING,
-                        AgentMood.IDLE, R.string.tama_pet_action_rest, scene, onBack = {})
+        val room = if (preview) HabitatRoom.NIGHT else HabitatRoom.ATELIER
+        HabitatPreferences.write(fixture, HabitatAppearance(room = room, look = HabitatLook.PIP))
+        activity.scenario.onActivity { host ->
+            host.setContent {
+                val state by PetStore.state.collectAsState()
+                CompositionLocalProvider(
+                    LocalContext provides fixture, LocalActivityResultRegistryOwner provides host,
+                    LocalPipClipLibrary provides if (preview) null else emptyMap(),
+                    LocalPetClipDrawProbe provides { clipDrawn.set(it) },
+                    LocalPipBathProbe provides { event, value ->
+                        val block = scene.blocking(observe = false)
+                        bath += BathMark(SystemClock.elapsedRealtime(), event, value, block.x, block.y)
+                    },
+                ) {
+                    MinisTheme {
+                        Box(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
+                            HabitatScreen(state, fixture.worldClock.value, PetLive.Presence.RESTING,
+                                AgentMood.IDLE, R.string.tama_pet_action_rest, scene, onBack = host::finish)
+                        }
+                    }
                 }
             }
         }
@@ -149,11 +164,13 @@ class PipCareArtInstrumentedTest {
                 facts += watch("idle", startActor, startClear, 6_500L, 7)
                 val before = PetStore.state.value
                 cue("ESQUERDA")
+                clipDrawn.set(null)
                 traceVisit(scene, "left", .31f, .90f, captureStart, facts) { tapFloor(.31f, .90f) }
                 cue("CHEGOU_ESQUERDA")
                 awaitClip(PetClip.IDLE)
                 SystemClock.sleep(650L)
                 cue("DIREITA")
+                clipDrawn.set(null)
                 traceVisit(scene, "right", .72f, .90f, captureStart, facts) { tapFloor(.72f, .90f) }
                 cue("CHEGOU_DIREITA")
                 awaitClip(PetClip.IDLE)
@@ -209,19 +226,18 @@ class PipCareArtInstrumentedTest {
     @Test fun inspectLegacyGaitWithThePackOff() {
         val scene = PipScene(59L)
         val before = PetStore.state.value
+        val rigDrawn = AtomicBoolean(false)
+        runner.runOnMainSync { scene.drawProbe = { _, _ -> rigDrawn.set(true) } }
         mount(scene, false)
-        compose.waitUntil(12_000L) {
-            val moving = SemanticsMatcher.expectValue(PipMotionRunningKey, true)
-            compose.onAllNodes(hasTestTag(PIP_FIGURE_TAG) and moving, useUnmergedTree = true)
-                .fetchSemanticsNodes().isNotEmpty()
-        }
-        assertFalse(playing(PetClip.IDLE))
+        waitUntil(12_000L, "pack-off rig draws") { rigDrawn.get() }
+        runner.runOnMainSync { scene.drawProbe = null }
+        assertEquals(null, clipDrawn.get())
         // Witness the stage-limited endpoints, not the unbounded point the test invites it to.
         // Start promptly before any subsequent autonomous visit, rather than sleeping to a wall deadline.
         var primed = false
         runner.runOnMainSync { primed = scene.invite(.75f, .90f) }
         assertTrue(primed)
-        compose.waitUntil(10_000L) {
+        waitUntil(10_000L, "pack-off rig gets to the starting side") {
             var ready = false
             runner.runOnMainSync {
                 val now = scene.blocking(observe = false)
@@ -244,17 +260,54 @@ class PipCareArtInstrumentedTest {
         }
     }
 
-    private fun tapFloor(x: Float, y: Float) = compose.onNodeWithTag("habitat_scene").performTouchInput {
-        click(Offset(width * x, height * y))
+    private fun bounds(matches: (AccessibilityNodeInfo) -> Boolean): Rect {
+        fun find(node: AccessibilityNodeInfo): Rect? {
+            if (node.isVisibleToUser && matches(node)) {
+                val rect = Rect().also(node::getBoundsInScreen)
+                if (!rect.isEmpty) return rect
+            }
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                find(child)?.let { return it }
+            }
+            return null
+        }
+        var result: Rect? = null
+        waitUntil(8_000L, "visible Habitat control") {
+            val root = runner.uiAutomation.rootInActiveWindow
+            result = root?.takeIf { it.packageName?.toString() == target.packageName }?.let(::find)
+            result != null
+        }
+        return checkNotNull(result)
     }
 
-    private fun tap(label: Int) = compose.onNodeWithText(target.getString(label)).performTouchInput { click() }
+    private fun tap(box: Rect, x: Float, y: Float) {
+        val at = SystemClock.uptimeMillis()
+        for (action in intArrayOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(at, SystemClock.uptimeMillis(), action,
+                box.left + box.width() * x, box.top + box.height() * y, 0)
+            event.source = InputDevice.SOURCE_TOUCHSCREEN
+            try { runner.sendPointerSync(event) } finally { event.recycle() }
+        }
+    }
 
-    private fun playing(clip: PetClip): Boolean = compose.onAllNodes(
-        SemanticsMatcher.expectValue(PetClipVisibleKey, clip), useUnmergedTree = true,
-    ).fetchSemanticsNodes().isNotEmpty()
+    private fun tapFloor(x: Float, y: Float) = tap(bounds { it.viewIdResourceName == "habitat_scene" }, x, y)
 
-    private fun awaitClip(clip: PetClip, timeout: Long = 12_000L) = compose.waitUntil(timeout) { playing(clip) }
+    private fun tap(label: Int) {
+        val text = target.getString(label)
+        tap(bounds { it.text?.toString() == text || it.contentDescription?.toString() == text }, .5f, .5f)
+    }
+
+    private fun waitUntil(timeout: Long, label: String, predicate: () -> Boolean) {
+        val end = SystemClock.elapsedRealtime() + timeout
+        do {
+            if (predicate()) return
+            SystemClock.sleep(25L)
+        } while (SystemClock.elapsedRealtime() < end)
+        error("Timed out waiting for $label")
+    }
+
+    private fun awaitClip(clip: PetClip, timeout: Long = 12_000L) = waitUntil(timeout, clip.name) { clipDrawn.get() == clip }
 
     private fun nativeActor(view: View): PetAnimatedView? {
         if (view is PetAnimatedView && view.drawable != null && view.isShown) return view
@@ -264,7 +317,7 @@ class PipCareArtInstrumentedTest {
 
     private fun actorBounds(): Rect {
         val out = Rect()
-        compose.activityRule.scenario.onActivity { host ->
+        activity.scenario.onActivity { host ->
             val view = checkNotNull(nativeActor(host.window.decorView))
             val at = IntArray(2)
             view.getLocationOnScreen(at)
