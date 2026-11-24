@@ -44,7 +44,8 @@ de locomover um pet interativo.
    permanece no lugar. Há um passo de antecipação antes do corpo sair e passinhos de ajuste ao
    chegar ou ser interrompido. O caminho, os destinos e os limites de piso da sala não foram refeitos.
 3. `PipRig` usa texturas separadas para as patas com sobreposição oculta no quadril. O joelho dobra
-   menos que o deslocamento da sola; os dedos rolam no ar e ficam planos em contato. Peito respira
+   menos que o deslocamento da sola; os dedos rolam no ar e ficam planos em contato. Um complemento
+   da textura sob a coxa fecha a junção com a cauda quando a pata revela essa área. Peito respira
    sobre o apoio; olhar, cabeça, asa e cauda têm pesos locais. A sombra geral é suave e cada sola tem
    um contato que perde intensidade ao levantar. É uma articulação 2D em perspectiva fixa, não um modelo
    3D que sabe virar de costas. Extensões e oclusões continuam limitadas à arte vista em ¾.

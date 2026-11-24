@@ -81,7 +81,6 @@ import io.github.nanomuse.ui.avatar.AgentMood
 import io.github.nanomuse.ui.home.MuseTones
 import java.io.File
 import java.text.NumberFormat
-import kotlin.math.roundToInt
 
 internal data class HabitatPalette(
     val sky: Color,
@@ -294,7 +293,7 @@ internal fun HabitatHero(
         val density = LocalDensity.current
         val roomWidth = with(density) { maxWidth.toPx() }
         val roomHeight = with(density) { maxHeight.toPx() }
-        val actorWidth = with(density) { actorSize.toPx() }.roundToInt().toFloat()
+        val actorWidth = with(density) { if (pip) actorSize.roundToPx().toFloat() else actorSize.toPx() }
         val projection = remember(roomWidth, roomHeight, actorWidth) { PipProjection(roomWidth, roomHeight, actorWidth) }
         HabitatRoomArt(room, photo, revision, Modifier.matchParentSize())
         HabitatSceneLayers(appearance, room, Modifier.matchParentSize())

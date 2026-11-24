@@ -36,6 +36,8 @@ def matte(texture: np.ndarray, guide: np.ndarray, art: dict) -> np.ndarray:
     # yellow pixel opaque. The latter leaves a studio-colored fringe around the wings/horns.
     inside = cv2.erode(((warm > base + 15) & near).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
     confident = core | inside
+    for x, y, w, h in art.get('gaps', []):
+        confident[y:y+h, x:x+w] &= warm[y:y+h, x:x+w] > bg + 25
     _, labels = cv2.distanceTransformWithLabels((~confident).astype(np.uint8), cv2.DIST_L2, 5,
                                                 labelType=cv2.DIST_LABEL_PIXEL)
     palette = np.vstack([np.zeros((1, 3), np.float32), rgb[confident]])
@@ -56,6 +58,31 @@ def matte(texture: np.ndarray, guide: np.ndarray, art: dict) -> np.ndarray:
     rgb[alpha < .97] = edge[alpha < .97]
     rgb[alpha == 0] = 0
     return np.dstack((rgb, alpha * 255)).round().clip(0, 255).astype(np.uint8)
+
+
+def tail_join(torso: np.ndarray, spec: list[int]) -> tuple[Image.Image, int, int]:
+    """Extend the visible tail root behind the moving thigh, not out into the silhouette."""
+    seam, top, bottom, side, overlap = spec
+    fill = np.zeros_like(torso)
+    width = torso.shape[1]
+    for y in range(top, bottom):
+        # From the split, find the first uncut tail pixel. Extend its shade underneath the
+        # legs; the rounded taper is visible only when a leg reveals that occluded area.
+        targets = [seam + side * u for u in range(2, 21)]
+        found = next((x for x in targets if 0 <= x < width and torso[y, x, 3] >= 224), None)
+        if found is None:
+            continue
+        curve = np.sin(np.pi * (y + .5 - top) / (bottom - top)) ** .65
+        extent = 1 + int(overlap * curve)
+        color = torso[y, found, :3]
+        for u in range(-extent, 8):
+            x = found + side * u
+            if 0 <= x < width:
+                alpha = min(1, (u + extent + .5) / 2, (8 - u) / 3)
+                fill[y, x] = [*color, round(255 * alpha)]
+    indices = np.where(fill[:, :, 3] > 0)
+    left, right = max(0, indices[1].min() - 1), min(width, indices[1].max() + 2)
+    return Image.fromarray(fill[top:bottom, left:right]), int(left), top
 
 
 def bake(stage: str, art: dict, output: Path, preview: Path | None) -> dict:
@@ -101,18 +128,28 @@ def bake(stage: str, art: dict, output: Path, preview: Path | None) -> dict:
                                           cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))[lower:]
     torso[torso[:, :, 3] == 0, :3] = 0
 
-    atlas = Image.new('RGBA', (max(w, sum(part.width + 2 for part, *_ in pieces)),
-                               h + 2 + max(part.height for part, *_ in pieces)))
+    join = tail_join(torso, art['tail_join']) if 'tail_join' in art else None
+    textures = [part for part, *_ in pieces] + ([join[0]] if join else [])
+    atlas = Image.new('RGBA', (max(w, sum(part.width + 2 for part in textures)),
+                               h + 2 + max(part.height for part in textures)))
     atlas.paste(Image.fromarray(torso), (0, 0))
     metadata = {k: art[k] for k in ('root', 'neck', 'eyes', 'mouth', 'tail', 'wing')}
     metadata.update(size=[w, h], legs=[], source_sha256=sha256(source.read_bytes()).hexdigest(),
                     guide_sha256=sha256(old.read_bytes()).hexdigest())
     cursor = 0
-    for part, left, top, sole, cut in pieces:
+
+    def pack(part: Image.Image) -> list[int]:
+        nonlocal cursor
+        rect = [cursor, h + 2, part.width, part.height]
         atlas.paste(part, (cursor, h + 2))
-        metadata['legs'].append(dict(rect=[cursor, h + 2, part.width, part.height],
-                                     origin=[int(left), int(top)], sole=sole, joint=cut))
         cursor += part.width + 2
+        return rect
+
+    for part, left, top, sole, cut in pieces:
+        metadata['legs'].append(dict(rect=pack(part), origin=[int(left), int(top)], sole=sole, joint=cut))
+    if join:
+        part, left, top = join
+        metadata['tail_join'] = dict(rect=pack(part), origin=[left, top])
     atlas.save(output / f'{stage}.webp', lossless=True, method=6)
     if preview is not None:
         Image.fromarray(clean).save(preview / f'{stage}-matte.png')

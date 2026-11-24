@@ -24,6 +24,7 @@ internal class PipRig private constructor(atlas: Bitmap, art: JSONObject) {
     private val tail = art.getJSONArray("tail")
     private val wing = art.getJSONArray("wing")
     private val body = Skin(Bitmap.createBitmap(atlas, 0, 0, width.toInt(), height.toInt()), COLS, ROWS)
+    private val tailJoint = art.optJSONObject("tail_join")?.let { JointTexture(atlas, it) }
     private val legs = art.getJSONArray("legs").let { list -> Array(list.length()) { Leg(atlas, list.getJSONObject(it)) } }
     private val hipY = legs.minOf { it.joint }
     val feet = legs.map { PipFoot((it.soleX - root.f(0)) / height, (it.soleY - root.f(1)) / height) }
@@ -82,12 +83,13 @@ internal class PipRig private constructor(atlas: Bitmap, art: JSONObject) {
         canvas.translate(viewWidth * .5f, viewHeight)
         canvas.scale(fit, fit)
         canvas.translate(-root.f(0), -root.f(1) - jump * height)
+        tailJoint?.draw(canvas, paint)
         for (i in legs.indices) {
             val foot = feet[i]
             val dx = ((walk?.x(i) ?: foot.x) - foot.x) * height
             val dy = ((walk?.y(i) ?: foot.y) - foot.y) * height
             val air = (walk?.lift(i) ?: 0f) * height
-            val roll = (walk?.flex(i) ?: 0f) * .36f * if (walk != null && walk.look < 0f) -1f else 1f
+            val roll = (walk?.flex(i) ?: 0f) * .23f * if (walk != null && walk.look < 0f) -1f else 1f
             legs[i].pose(dx, dy, air, roll)
             legs[i].skin.draw(canvas, paint)
         }
@@ -99,7 +101,7 @@ internal class PipRig private constructor(atlas: Bitmap, art: JSONObject) {
         val bodyX = (frame.shift * .68f + (walk?.sway ?: 0f)) * height
         val headX = (frame.headX * width / height + yaw * travel * .019f) * height
         val headY = frame.headY * height
-        val blink = close * .955f
+        val blink = close * .922f
         val eyeX = frame.gazeX * width * .010f * (1f - close)
         val eyeY = frame.gazeY * height * .005f * (1f - close)
         val wingY = (frame.wing - (walk?.bob ?: 0f) * 11f) * height * .040f
@@ -145,6 +147,18 @@ internal class PipRig private constructor(atlas: Bitmap, art: JSONObject) {
         fun draw(canvas: Canvas, paint: Paint) = canvas.drawBitmapMesh(texture, cols, rows, vertices, 0, null, 0, paint)
     }
 
+    private class JointTexture(atlas: Bitmap, art: JSONObject) {
+        private val origin = art.getJSONArray("origin")
+        private val left = origin.f(0)
+        private val top = origin.f(1)
+        private val bitmap = art.getJSONArray("rect").let {
+            Bitmap.createBitmap(atlas, it.getInt(0), it.getInt(1), it.getInt(2), it.getInt(3))
+                .apply { density = Bitmap.DENSITY_NONE }
+        }
+
+        fun draw(canvas: Canvas, paint: Paint) = canvas.drawBitmap(bitmap, left, top, paint)
+    }
+
     private class Leg(atlas: Bitmap, art: JSONObject) {
         private val rect = art.getJSONArray("rect")
         private val origin = art.getJSONArray("origin")
@@ -154,12 +168,13 @@ internal class PipRig private constructor(atlas: Bitmap, art: JSONObject) {
         val soleX = sole.f(0)
         val soleY = sole.f(1)
         val joint = art.getDouble("joint").toFloat()
-        private val pivot = joint - 9f
-        private val ankle = soleY - (soleY - pivot) * .22f
+        private val pivot = joint - 15f
+        private val ankle = soleY - (soleY - pivot) * .16f
 
         fun pose(dx: Float, planeY: Float, air: Float, roll: Float) {
-            val c = cos(roll)
-            val s = sin(roll)
+            val flex = roll * (1f - .6f * smooth(((air - planeY) / (ankle - pivot) - .36f) / .42f))
+            val c = cos(flex)
+            val s = sin(flex)
             // Move the knee less than the sole and bend it on lift. The ankle/toes rotate as a
             // short unit; the fixed overlap at the hip prevents a seam from opening on extension.
             val kneeX = dx * .26f + air * .14f * if (dx < 0f) -1f else 1f
@@ -167,14 +182,21 @@ internal class PipRig private constructor(atlas: Bitmap, art: JSONObject) {
                 val x = skin.base[2 * i]
                 val y = skin.base[2 * i + 1]
                 val q = ((y - pivot) / (ankle - pivot)).coerceIn(0f, 1f)
-                val fore = smooth((q - .43f) / .57f)
-                val bend = smooth(q / .57f) * (1f - fore)
-                val toe = smooth((y - ankle + 9f) / 14f)
+                // Ease only near the ends. A full smoothstep shortens the middle of an
+                // elevated shin enough to fold some of the short far legs inside out.
+                val reach = skinReach(q)
+                val bend = 4f * q * (1f - q)
+                val toe = smooth((y - ankle + 20f) / 27f)
                 val rx = x - soleX
                 val ry = y - soleY
-                skin.vertices[2 * i] = x + kneeX * bend + dx * fore + (rx * c - ry * s - rx) * toe
-                skin.vertices[2 * i + 1] = y + (planeY - air) * (fore + .45f * bend) + (rx * s + ry * c - ry) * toe
+                skin.vertices[2 * i] = x + kneeX * bend + dx * reach + (rx * c - ry * s - rx) * toe
+                skin.vertices[2 * i + 1] = y + (planeY - air) * reach + (rx * s + ry * c - ry) * toe
             }
+        }
+        private fun skinReach(t: Float): Float = when {
+            t < .12f -> t * t / .2112f
+            t > .88f -> 1f - (1f - t) * (1f - t) / .2112f
+            else -> (t - .06f) / .88f
         }
     }
 
