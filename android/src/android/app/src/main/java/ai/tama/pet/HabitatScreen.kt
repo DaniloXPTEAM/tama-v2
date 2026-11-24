@@ -203,11 +203,14 @@ internal fun HabitatScreen(
                     if (state.life.grieving) {
                         PetMemorial(state.life, now)
                     } else {
-                        HabitatHero(
-                            state, mood, pose, scene, appearance, photo, revision, bath,
-                            expanded = false, front = !expanded && panel == null,
-                            onExpand = { expanded = true }, modifier = Modifier.fillMaxWidth().aspectRatio(sceneRatio),
-                        )
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            HabitatSceneSummary(state, Modifier.fillMaxWidth())
+                            HabitatHero(
+                                state, mood, pose, scene, appearance, photo, revision, bath,
+                                expanded = false, front = !expanded && panel == null,
+                                onExpand = { expanded = true }, modifier = Modifier.fillMaxWidth().aspectRatio(sceneRatio),
+                            )
+                        }
                         if (pip) Text(
                             stringResource(R.string.nm_habitat_room_gesture), fontSize = 11.sp,
                             color = palette.muted, lineHeight = 14.sp, modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
@@ -266,12 +269,16 @@ internal fun HabitatScreen(
             Dialog(onDismissRequest = { expanded = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
                 BoxWithConstraints(Modifier.widthIn(max = 940.dp).padding(8.dp)) {
                     val ratio = if (maxWidth > maxHeight) 2.34f else 1.56f
-                    val width = minOf(maxWidth, maxHeight * ratio)
-                    HabitatHero(
-                        state, mood, pose, scene, appearance, photo, revision, bath,
-                        expanded = true, front = panel == null,
-                        onExpand = { expanded = false }, modifier = Modifier.width(width).aspectRatio(ratio),
-                    )
+                    val summarySpace = if (LocalDensity.current.fontScale > 1.25f) 100.dp else 62.dp
+                    val width = minOf(maxWidth, (maxHeight - summarySpace).coerceAtLeast(1.dp) * ratio)
+                    Column(Modifier.width(width), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        HabitatSceneSummary(state, Modifier.fillMaxWidth())
+                        HabitatHero(
+                            state, mood, pose, scene, appearance, photo, revision, bath,
+                            expanded = true, front = panel == null,
+                            onExpand = { expanded = false }, modifier = Modifier.fillMaxWidth().aspectRatio(ratio),
+                        )
+                    }
                 }
             }
         }

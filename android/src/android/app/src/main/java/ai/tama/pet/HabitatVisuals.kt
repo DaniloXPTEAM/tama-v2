@@ -6,6 +6,7 @@ import android.graphics.Shader
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -212,6 +215,44 @@ internal fun showsPip(look: HabitatLook): Boolean {
     return ownImage == null && ownEmoji == null && ownClip == null && ownMoods.isEmpty()
 }
 
+/** A separate strip above the room. Neither long labels nor the level can hide Pip's face. */
+@Composable
+internal fun HabitatSceneSummary(state: PetState, modifier: Modifier = Modifier) {
+    val palette = habitatPalette
+    val configuration = LocalConfiguration.current
+    val locale = configuration.locales[0]
+    val numbers = remember(locale) { NumberFormat.getIntegerInstance(locale) }
+    val fraction = state.progress.levelFraction.coerceIn(0f, 1f)
+    val next = PetLadder.nextLevelAt(state.progress.level)
+    val xp = if (next == null) stringResource(R.string.tama_pet_xp, state.progress.xp)
+        else stringResource(R.string.nm_habitat_xp, numbers.format(state.progress.xp), numbers.format(next))
+    Surface(
+        modifier = modifier, shape = RoundedCornerShape(16.dp), color = palette.card,
+        border = BorderStroke(1.dp, palette.line),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(state.life.name, color = palette.ink, fontWeight = FontWeight.Black,
+                    fontSize = 14.sp, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(stringResource(R.string.tama_pet_level, state.progress.level), color = palette.accent,
+                    fontSize = 11.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(xp, color = palette.muted, fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold)
+                Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(palette.wash)
+                    .semantics { progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f) },
+                ) {
+                    Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).clip(CircleShape).background(habitatTeal))
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun HabitatHero(
     state: PetState,
@@ -227,13 +268,6 @@ internal fun HabitatHero(
     onExpand: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val configuration = LocalConfiguration.current
-    val locale = configuration.locales[0]
-    val numbers = remember(locale) { NumberFormat.getIntegerInstance(locale) }
-    val fraction = state.progress.levelFraction.coerceIn(0f, 1f)
-    val next = PetLadder.nextLevelAt(state.progress.level)
-    val xp = if (next == null) stringResource(R.string.tama_pet_xp, state.progress.xp)
-        else stringResource(R.string.nm_habitat_xp, numbers.format(state.progress.xp), numbers.format(next))
     val room = appearance.visibleRoom(photo != null)
     val floor = HabitatFloor.forRoom(room)
     val pip = showsPip(appearance.look)
@@ -276,31 +310,6 @@ internal fun HabitatHero(
             },
         )
         if (!expanded && bath > 0) BathBubbles(bath, front && pose.resting, scene, pip, actorWidth, Modifier.matchParentSize())
-        Column(
-            Modifier.align(Alignment.TopStart).padding(12.dp).fillMaxWidth(.42f)
-                .clip(RoundedCornerShape(14.dp)).background(Color(0xC9212C25))
-                .padding(horizontal = 11.dp, vertical = 7.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            Text(
-                state.life.name, color = Color.White, fontWeight = FontWeight.Black,
-                fontSize = if (expanded) 19.sp else 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                stringResource(R.string.tama_pet_level, state.progress.level), color = Color(0xFF352300),
-                fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.clip(CircleShape).background(Color(0xFFF4C36A)).padding(horizontal = 9.dp, vertical = 3.dp),
-            )
-            Box(
-                Modifier.fillMaxWidth(.9f).height(8.dp).clip(CircleShape).background(Color.White.copy(alpha = .3f))
-                    .semantics { progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f) },
-            ) {
-                Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).clip(CircleShape).background(
-                    Brush.horizontalGradient(listOf(Color(0xFFD7AAFF), Color(0xFF9855DB))),
-                ))
-            }
-            Text(xp, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
         IconButton(
             onClick = onExpand,
             modifier = Modifier.align(Alignment.TopEnd).padding(7.dp).size(48.dp),
