@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.graphics.Bitmap
+import android.os.Bundle
 import ai.tama.pet.HabitatDecoration
 import ai.tama.pet.HabitatLook
 import ai.tama.pet.HabitatMonitor
@@ -22,13 +23,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.openminis.app.R
@@ -77,6 +81,15 @@ class PetScreenInstrumentedTest {
         target.deleteSharedPreferences("${name}_habitat")
     }
 
+    private fun phase(name: String) {
+        InstrumentationRegistry.getInstrumentation().sendStatus(2, Bundle().apply { putString("tama_pip_stage", name) })
+    }
+
+    private fun tapVisible(label: Int) {
+        compose.onNodeWithText(context.getString(label)).performScrollTo().assertIsDisplayed()
+            .performTouchInput { click(center) }
+    }
+
     private fun showPet() {
         compose.setContent {
             // nanoMuse: Keep the real picker owner while using isolated test preferences.
@@ -108,12 +121,16 @@ class PetScreenInstrumentedTest {
         compose.runOnIdle { assertEquals(startXp + 5, PetStore.state.value.progress.xp) }
         capture("pet-alive.png")
 
-        if (habitat) {
-            compose.onNodeWithText(context.getString(R.string.nm_habitat_apps)).performScrollTo().performClick()
-        }
         val experiment = context.getString(R.string.nm_pet_activity_cost,
             context.getString(R.string.nm_pet_activity_experiment), PetActivity.EXPERIMENT.energyCost)
-        compose.onNodeWithText(experiment).performScrollTo().performClick()
+        if (habitat) {
+            tapVisible(R.string.nm_habitat_apps)
+            phase("APPS_TAPPED")
+            compose.waitUntil(5_000) { compose.onAllNodesWithText(experiment).fetchSemanticsNodes().size == 1 }
+            phase("APPS_DIALOG_ACTIVITY_PRESENT")
+        }
+        compose.onNodeWithText(experiment).performScrollTo().assertIsDisplayed().performTouchInput { click(center) }
+        phase("EXPERIMENT_TAPPED")
         compose.runOnIdle {
             assertEquals(startXp + 13, PetStore.state.value.progress.xp)
             assertTrue(PetStore.state.value.daily.completed(PetMission.CREATE))
@@ -150,10 +167,17 @@ class PetScreenInstrumentedTest {
         tap(R.string.nm_habitat_decor)
         tap(R.string.nm_habitat_lights)
         tap(R.string.nm_habitat_environment)
-        compose.onNodeWithText(context.getString(R.string.nm_habitat_background)).performScrollTo()
-        compose.onNodeWithContentDescription(context.getString(R.string.nm_habitat_beach)).performClick().assertIsSelected()
-        compose.runOnIdle { assertEquals(HabitatRoom.BEACH, HabitatPreferences.read(context).room) }
-        tap(R.string.nm_habitat_reset)
+        // The heading can be visible while the nested horizontal room choices are still clipped.
+        compose.onNodeWithText(context.getString(R.string.nm_habitat_reset)).performScrollTo()
+        val beach = compose.onNodeWithContentDescription(context.getString(R.string.nm_habitat_beach))
+        beach.performScrollTo().assertIsDisplayed().performTouchInput { click(center) }
+        phase("BEACH_TAPPED")
+        compose.waitUntil(5_000) { HabitatPreferences.read(context).room == HabitatRoom.BEACH }
+        beach.assertIsSelected()
+        phase("BEACH_PERSISTED")
+        tapVisible(R.string.nm_habitat_reset)
+        phase("RESTORE_TAPPED")
+        compose.waitUntil(5_000) { HabitatPreferences.read(context).room == HabitatRoom.ATELIER }
         compose.runOnIdle {
             val saved = HabitatPreferences.read(context)
             assertEquals(HabitatRoom.ATELIER, saved.room)

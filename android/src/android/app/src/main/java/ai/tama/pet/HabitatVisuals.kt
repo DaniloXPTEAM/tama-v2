@@ -370,8 +370,8 @@ private fun HabitatContact(scene: PipScene, pip: Boolean, front: Boolean, actorW
     }
     val ring = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE } }
     Canvas(modifier) {
-        val block = if (pip) scene.blocking(observe = front) else null
-        val air = if (pip && front) scene.frame().lift.coerceIn(0f, .12f) else 0f
+        val block = if (pip) scene.contact(observe = front) else null
+        val air = if (pip && front) scene.lift().coerceIn(0f, .12f) else 0f
         val x = size.width * (block?.x ?: .56f)
         val y = size.height * (block?.y ?: .92f)
         val radius = actorWidth * (.31f - air * .72f) * (block?.scale ?: 1f)

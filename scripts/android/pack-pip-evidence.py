@@ -30,7 +30,8 @@ def encode(source: Path, output: Path, start: float, duration: float, width: int
     vf = f'crop=iw:trunc(iw*0.75/2)*2:0:(ih-oh)/2,scale={width}:-2,fps={fps}'
     try:
         subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-ss', f'{start:.3f}', '-i', str(source),
-                        '-t', f'{duration:.3f}', '-map', '0:v:0', '-map_metadata', '-1', '-an', '-vf', vf,
+                        '-t', f'{duration:.3f}', '-map', '0:v:0', '-map_metadata', '-1', '-map_chapters', '-1',
+                        '-an', '-sn', '-dn', '-vf', vf,
                         '-c:v', 'libx264', '-preset', 'fast', '-crf', str(quality), '-pix_fmt', 'yuv420p',
                         '-movflags', '+faststart', str(output)], check=True, timeout=125,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -38,15 +39,20 @@ def encode(source: Path, output: Path, start: float, duration: float, width: int
         raise EvidenceError(f'Encoding failed at width={width}.') from err
 
 
-def probe(path: Path) -> tuple[int, int, float]:
+def probe(path: Path, *, android_source: bool = False) -> tuple[int, int, float]:
     try:
         info = json.loads(subprocess.check_output(['ffprobe', '-v', 'error', '-show_streams', '-show_format',
                                                   '-of', 'json', path], stderr=subprocess.DEVNULL, timeout=20))
     except (OSError, subprocess.SubprocessError, ValueError) as err:
         raise EvidenceError('Could not read the recording metadata.') from err
     streams = info.get('streams', [])
-    require(len(streams) == 1 and streams[0].get('codec_type') == 'video', 'Unexpected recorder tracks.')
-    return int(streams[0]['width']), int(streams[0]['height']), float(info['format']['duration'])
+    videos = [stream for stream in streams if stream.get('codec_type') == 'video']
+    # screenrecord may add a compositor metadata track. Never copy it to the two exports.
+    require(len(videos) == 1 and not any(s.get('codec_type') == 'audio' for s in streams),
+            f'Unexpected recorder tracks: video={len(videos)} total={len(streams)}.')
+    require(android_source or len(streams) == 1, 'The exported file must contain only the video track.')
+    video = videos[0]
+    return int(video['width']), int(video['height']), float(video.get('duration', info['format']['duration']))
 
 
 def capture_facts(raw: Path, out: Path) -> list[int]:
@@ -71,7 +77,7 @@ def package(raw: Path, out: Path) -> None:
     times = capture_facts(raw, out)
     source = raw / 'recording.mp4'
     require(64_000 < source.stat().st_size < 32_000_000, 'Recorder file outside size bounds.')
-    width, height, length = probe(source)
+    width, height, length = probe(source, android_source=True)
     require(480 <= width <= 1080 and 800 <= height <= 1920 and .53 <= width / height <= .60,
             f'Unexpected Android portrait dimensions: width={width} height={height}.')
     require(65 < length < 91 and times[-1] + 2_100 < length * 1_000,

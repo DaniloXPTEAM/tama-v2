@@ -67,6 +67,8 @@ internal class PipScene(seed: Long) {
     private val motion = PipMotion(seed)
     private val room = HabitatChoreography(seed xor 0x5017L)
     private var version by mutableIntStateOf(0)
+    private var placementVersion by mutableIntStateOf(0)
+    private var contactVersion by mutableIntStateOf(0)
     private var owner: Any? = null
     private var roomAvailable = false
     private var resources: Resources? = null
@@ -118,19 +120,34 @@ internal class PipScene(seed: Long) {
         roomAvailable = false
         motion.clearTouch()
         room.park()
-        version++
+        contactVersion++
     }
 
     fun step(owner: Any, dt: Long, floor: HabitatFloor, stage: PetStage, pose: PipPose, needs: PetNeeds, curiosity: Int) {
         if (this.owner !== owner) return
-        if (roomAvailable) room.step(dt, floor, stage, pose, needs, curiosity)
-        motion.step(dt, pose, needs.bond, curiosity)
+        val beforeLift = motion.frame.lift
+        if (roomAvailable) {
+            val block = room.blocking
+            val x = block.x
+            val y = block.y
+            val scale = block.scale
+            val hadCue = block.cueOpacity > .02f
+            room.step(dt, floor, stage, pose, needs, curiosity)
+            val moved = x != block.x || y != block.y || scale != block.scale
+            if (moved) placementVersion++
+            motion.step(dt, pose, needs.bond, curiosity)
+            if (moved || hadCue || block.cueOpacity > .02f || beforeLift != motion.frame.lift) contactVersion++
+        } else {
+            motion.step(dt, pose, needs.bond, curiosity)
+        }
         version++
     }
 
     // Only draw and graphics layers subscribe, never the screen composition.
     fun frame(): PipFrame { version; return motion.frame }
-    fun blocking(observe: Boolean = true): HabitatBlocking { if (observe) version; return room.blocking }
+    fun blocking(observe: Boolean = true): HabitatBlocking { if (observe) placementVersion; return room.blocking }
+    fun contact(observe: Boolean): HabitatBlocking { if (observe) contactVersion; return room.blocking }
+    fun lift(): Float = motion.frame.lift
     fun lid(): Float = motion.blinkLid
 }
 
