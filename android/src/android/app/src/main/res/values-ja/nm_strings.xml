@@ -1442,6 +1442,14 @@
     <string name="nm_agnes_image_non_json">Agnes から画像 API の応答がありませんでした。結果は確認できていません。リクエストは再送していません。</string>
     <string name="nm_agnes_image_retry_after">Agnes は %1$d 秒の待機を案内しています。</string>
     <string name="nm_agnes_reference_send_once">元の写真を Agnes に一度送信します。指定サイズ：%1$s。</string>
+    <string name="nm_reference_edit_how">このチャットにある写真を編集できます。「同じモデルを別の場所に移して」のように、変えたい点を伝えてください。写真を1枚に絞れない場合は、使いたい写真を開いて「参照に使う」をタップしてください。写真を確認し、料金がかかる可能性を了承した場合に限り、編集を1回許可してください。この質問への回答に画像は送信していません。</string>
+    <string name="nm_image_price_explanation">自動選択の許可は、アプリがモデルを選べるようにする設定です。料金の確認とは異なります。テキストチャットが無料でも、画像の読み取りや編集が無料とは限りません。画像のリクエストを許可する前に、料金をサービス提供元に確認してください。この表示は請求ではありません。この説明のためにリクエストは送信していません。</string>
+    <string name="nm_image_read_previous">写真に写っている内容を説明してほしい場合は、説明を求める新しいメッセージに写真を添付してください。以前の写真が分析のために自動送信されることはありません。</string>
+    <string name="nm_reference_edit_choose_chat_photo">このチャットの写真を開いて「参照に使う」をタップするか、開ける PNG、JPEG、WebP 画像を1枚添付してください。編集リクエストは送信されていません。</string>
+    <string name="nm_reference_edit_describe_change">選んだ写真で変えたい点を伝えるか、写真を外してチャットメッセージを送ってください。画像は送信されていません。</string>
+    <string name="nm_reference_edit_use_chat_photo">参照に使う</string>
+    <string name="nm_reference_edit_chat_photo">このチャットの写真</string>
+    <string name="nm_reference_edit_preview">この編集で送信する写真</string>
     <string name="nm_reference_edit_title">参照画像を使って編集</string>
     <string name="nm_reference_edit_attachment">このメッセージに開ける元画像を PNG、JPEG、WebP のいずれかで 1 枚添付してください。編集リクエストは送信されていません。</string>
     <string name="nm_reference_edit_route">設定中の画像モデルでは参照画像を使う編集ルートが確認されていません。設定で画像モデルを確認してください。</string>

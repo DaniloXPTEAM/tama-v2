@@ -1454,6 +1454,14 @@
     <string name="nm_agnes_image_non_json">Agnes nie zwrócił odpowiedzi interfejsu API obrazów. Wynik nie został potwierdzony. Żądanie nie zostało ponowione.</string>
     <string name="nm_agnes_image_retry_after">Agnes podaje czas oczekiwania w sekundach: %1$d.</string>
     <string name="nm_agnes_reference_send_once">Wyślij oryginalne zdjęcie do Agnes tylko raz. Żądany rozmiar: %1$s.</string>
+    <string name="nm_reference_edit_how">Możesz edytować zdjęcie z tego czatu. Napisz, co zmienić, na przykład: „Umieść tę samą modelkę w innym otoczeniu”. Jeśli aplikacja nie wskaże jednego zdjęcia, otwórz wybrane zdjęcie i stuknij Użyj jako odniesienia. Sprawdź zdjęcie i zezwól na jedną edycję, jeśli akceptujesz możliwe koszty. Aby odpowiedzieć na to pytanie, nie wysłano żadnego obrazu.</string>
+    <string name="nm_image_price_explanation">Zgoda na automatyczny wybór pozwala aplikacji wybrać model, ale nie potwierdza ceny. Darmowy czat tekstowy nie oznacza, że odczyt lub edycja obrazów są bezpłatne. Sprawdź cenę u dostawcy, zanim zezwolisz na żądanie dotyczące obrazu. To ostrzeżenie nie jest opłatą. Nie wysłano żadnego żądania, aby podać to wyjaśnienie.</string>
+    <string name="nm_image_read_previous">Aby uzyskać opis zdjęcia, dołącz je do nowej wiadomości z prośbą o opis. Wcześniejsze zdjęcia nie są automatycznie wysyłane do analizy.</string>
+    <string name="nm_reference_edit_choose_chat_photo">Otwórz zdjęcie w tym czacie i stuknij Użyj jako odniesienia lub dołącz jeden czytelny plik PNG, JPEG albo WebP. Nie wysłano żądania edycji.</string>
+    <string name="nm_reference_edit_describe_change">Napisz, co zmienić na wybranym zdjęciu, albo usuń je, aby wysłać wiadomość tekstową. Nie wysłano obrazu.</string>
+    <string name="nm_reference_edit_use_chat_photo">Użyj jako odniesienia</string>
+    <string name="nm_reference_edit_chat_photo">Zdjęcie z tego czatu</string>
+    <string name="nm_reference_edit_preview">Zdjęcie, które zostanie wysłane do tej edycji</string>
     <string name="nm_reference_edit_title">Edytuj z obrazem referencyjnym</string>
     <string name="nm_reference_edit_attachment">Dołącz do tej wiadomości jeden czytelny oryginał PNG, JPEG lub WebP. Nie wysłano żądania edycji.</string>
     <string name="nm_reference_edit_route">Wybrany model obrazu nie ma potwierdzonej ścieżki dla tej edycji. Sprawdź model obrazu w ustawieniach.</string>

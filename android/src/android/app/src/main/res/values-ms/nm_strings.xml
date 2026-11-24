@@ -1442,6 +1442,14 @@
     <string name="nm_agnes_image_non_json">Agnes tidak memulangkan respons API imej. Hasil belum disahkan dan permintaan tidak diulang.</string>
     <string name="nm_agnes_image_retry_after">Agnes menyatakan tempoh menunggu selama %1$d saat.</string>
     <string name="nm_agnes_reference_send_once">Hantar foto asal kepada Agnes sekali. Saiz diminta: %1$s.</string>
+    <string name="nm_reference_edit_how">Anda boleh mengedit foto yang sudah ada dalam sembang ini. Nyatakan perkara yang hendak diubah, contohnya: “Letakkan model yang sama dalam suasana lain.” Jika aplikasi tidak dapat mengenal pasti satu foto, buka foto yang diingini dan ketik Jadikan rujukan. Semak foto dan benarkan satu suntingan sahaja jika anda menerima kemungkinan caj. Tiada imej dihantar untuk menjawab soalan ini.</string>
+    <string name="nm_image_price_explanation">Kebenaran pemilihan automatik membolehkan aplikasi memilih model, tetapi tidak mengesahkan harga. Sembang teks percuma tidak bermakna pembacaan atau penyuntingan imej turut percuma. Semak harga dengan penyedia sebelum membenarkan permintaan imej. Amaran ini bukan caj. Tiada permintaan dihantar untuk penjelasan ini.</string>
+    <string name="nm_image_read_previous">Untuk meminta penerangan tentang kandungan foto, lampirkannya dalam mesej baharu yang meminta penerangan. Foto terdahulu tidak dihantar secara automatik untuk dianalisis.</string>
+    <string name="nm_reference_edit_choose_chat_photo">Buka foto dalam sembang ini dan ketik Jadikan rujukan, atau lampirkan satu imej PNG, JPEG atau WebP yang boleh dibaca. Tiada permintaan suntingan dihantar.</string>
+    <string name="nm_reference_edit_describe_change">Nyatakan perubahan pada foto yang dipilih, atau buang foto untuk menghantar mesej sembang. Tiada imej dihantar.</string>
+    <string name="nm_reference_edit_use_chat_photo">Jadikan rujukan</string>
+    <string name="nm_reference_edit_chat_photo">Foto daripada sembang ini</string>
+    <string name="nm_reference_edit_preview">Foto yang akan dihantar untuk suntingan ini</string>
     <string name="nm_reference_edit_title">Edit dengan rujukan</string>
     <string name="nm_reference_edit_attachment">Lampirkan satu imej asal PNG, JPEG atau WebP yang boleh dibaca pada mesej ini. Tiada permintaan edit dihantar.</string>
     <string name="nm_reference_edit_route">Model imej yang ditetapkan tiada laluan yang disahkan untuk edit ini. Semak model imej dalam Tetapan.</string>

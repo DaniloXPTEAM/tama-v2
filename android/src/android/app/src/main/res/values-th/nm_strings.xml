@@ -1442,6 +1442,14 @@
     <string name="nm_agnes_image_non_json">Agnes ไม่ได้ส่งการตอบกลับจาก API รูปภาพ ยังยืนยันผลไม่ได้และแอปไม่ได้ส่งคำขอซ้ำ</string>
     <string name="nm_agnes_image_retry_after">Agnes แจ้งให้รอ %1$d วินาที</string>
     <string name="nm_agnes_reference_send_once">ส่งรูปต้นฉบับให้ Agnes หนึ่งครั้ง ขนาดที่ขอ: %1$s</string>
+    <string name="nm_reference_edit_how">คุณแก้ไขรูปที่อยู่ในแชตนี้ได้ โปรดระบุสิ่งที่ต้องการเปลี่ยน เช่น “ให้คนเดิมอยู่ในฉากอื่น” หากแอประบุรูปเดียวไม่ได้ ให้เปิดรูปที่ต้องการแล้วแตะ ใช้เป็นรูปอ้างอิง ตรวจสอบรูปและอนุญาตให้แก้ไขหนึ่งครั้งหากยอมรับค่าใช้จ่ายที่อาจเกิดขึ้น ไม่มีการส่งรูปเพื่อตอบคำถามนี้</string>
+    <string name="nm_image_price_explanation">การอนุญาตให้เลือกอัตโนมัติช่วยให้แอปเลือกโมเดลได้ แต่ไม่ได้ยืนยันราคา แชตข้อความฟรีไม่ได้หมายความว่าการอ่านหรือแก้ไขรูปจะฟรีด้วย ตรวจสอบราคากับผู้ให้บริการก่อนอนุญาตคำขอเกี่ยวกับรูป ข้อความนี้เป็นคำเตือน ไม่ใช่การเรียกเก็บเงิน ไม่มีการส่งคำขอเพื่ออธิบายเรื่องนี้</string>
+    <string name="nm_image_read_previous">หากต้องการคำอธิบายสิ่งที่อยู่ในรูป ให้แนบรูปในข้อความใหม่ที่ขอคำอธิบาย ระบบจะไม่ส่งรูปก่อนหน้าไปวิเคราะห์โดยอัตโนมัติ</string>
+    <string name="nm_reference_edit_choose_chat_photo">เปิดรูปในแชตนี้แล้วแตะ ใช้เป็นรูปอ้างอิง หรือแนบรูป PNG, JPEG หรือ WebP ที่เปิดได้หนึ่งรูป ไม่มีการส่งคำขอแก้ไข</string>
+    <string name="nm_reference_edit_describe_change">ระบุสิ่งที่ต้องการแก้ในรูปที่เลือก หรือเอารูปออกเพื่อส่งข้อความแชต ไม่มีการส่งรูป</string>
+    <string name="nm_reference_edit_use_chat_photo">ใช้เป็นรูปอ้างอิง</string>
+    <string name="nm_reference_edit_chat_photo">รูปจากแชตนี้</string>
+    <string name="nm_reference_edit_preview">รูปที่จะส่งไปสำหรับการแก้ไขครั้งนี้</string>
     <string name="nm_reference_edit_title">แก้ไขโดยใช้ภาพอ้างอิง</string>
     <string name="nm_reference_edit_attachment">แนบภาพต้นฉบับ PNG, JPEG หรือ WebP ที่เปิดได้หนึ่งภาพในข้อความนี้ ยังไม่ได้ส่งคำขอแก้ไข</string>
     <string name="nm_reference_edit_route">โมเดลภาพที่ตั้งค่าไว้ยังไม่มีเส้นทางที่ยืนยันสำหรับการแก้ไขนี้ ตรวจสอบโมเดลภาพในการตั้งค่า</string>

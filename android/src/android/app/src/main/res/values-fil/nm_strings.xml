@@ -1446,6 +1446,14 @@
     <string name="nm_agnes_image_non_json">Walang tugon mula sa image API ng Agnes. Hindi nakumpirma ang resulta at hindi inulit ang kahilingan.</string>
     <string name="nm_agnes_image_retry_after">Ayon sa Agnes, maghintay ng %1$d segundo.</string>
     <string name="nm_agnes_reference_send_once">Ipadala ang orihinal na larawan sa Agnes nang isang beses. Hinihinging sukat: %1$s.</string>
+    <string name="nm_reference_edit_how">Puwedeng i-edit ang larawang nasa chat na ito. Sabihin ang gustong baguhin, halimbawa: “Ilagay ang parehong modelo sa ibang lugar.” Kung hindi matukoy ng app ang isang larawan, buksan ang gusto mo at i-tap ang Gamitin bilang sanggunian. Suriin ang larawan at payagan ang isang pag-edit kung tanggap mo ang posibleng singil. Walang larawang ipinadala para sagutin ito.</string>
+    <string name="nm_image_price_explanation">Ang pahintulot para sa awtomatikong pagpili ay nagpapahintulot sa app na pumili ng modelo. Hindi nito kinukumpirma ang presyo. Hindi ibig sabihin ng libreng text chat na libre rin ang pagbasa o pag-edit ng larawan. Alamin ang presyo sa provider bago payagan ang kahilingan. Ang abiso ay hindi singil. Walang kahilingang ipinadala para ipaliwanag ito.</string>
+    <string name="nm_image_read_previous">Para mailarawan ang nilalaman ng larawan, ilakip ito sa bagong mensaheng humihingi ng paglalarawan. Hindi awtomatikong ipinapadala ang mga naunang larawan para suriin.</string>
+    <string name="nm_reference_edit_choose_chat_photo">Buksan ang larawan sa chat na ito at i-tap ang Gamitin bilang sanggunian, o maglakip ng isang nababasang PNG, JPEG o WebP. Walang kahilingan sa pag-edit na ipinadala.</string>
+    <string name="nm_reference_edit_describe_change">Sabihin kung ano ang babaguhin sa napiling larawan, o alisin ito para magpadala ng chat. Walang larawang ipinadala.</string>
+    <string name="nm_reference_edit_use_chat_photo">Gamitin bilang sanggunian</string>
+    <string name="nm_reference_edit_chat_photo">Larawan mula sa chat na ito</string>
+    <string name="nm_reference_edit_preview">Larawang ipapadala para sa pag-edit na ito</string>
     <string name="nm_reference_edit_title">I-edit gamit ang sanggunian</string>
     <string name="nm_reference_edit_attachment">Maglakip ng isang nababasang orihinal na PNG, JPEG o WebP sa mensaheng ito. Walang ipinadalang kahilingan sa pag-edit.</string>
     <string name="nm_reference_edit_route">Walang kumpirmadong ruta ang napiling modelo para sa pag-edit na ito. Suriin ang modelo ng larawan sa Mga Setting.</string>

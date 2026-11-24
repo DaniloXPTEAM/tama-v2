@@ -192,7 +192,7 @@ class StreamReceiptHostTest {
         }
     }
 
-    @Test fun previousAttachmentReachesVisualChatButNotTheTextProjection() = runBlocking {
+    @Test fun previousAttachmentIsAbsentFromCurrentTurnAndTextWireProjections() = runBlocking {
         val pixels = Base64.getDecoder().decode(
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1CYAAAAASUVORK5CYII=",
         )
@@ -203,12 +203,16 @@ class StreamReceiptHostTest {
             LLMMessage(LLMMessage.Role.ASSISTANT, "Received the attachment."),
             LLMMessage(LLMMessage.Role.USER, "Describe the previous photo."),
         )
-        for (vision in listOf(true, false)) {
+        for ((vision, currentTurnOnly) in listOf(true to false, false to false, true to true)) {
             val body = listOf(textEvent(Wire.CHAT), completeEvent(Wire.CHAT)).joinToString("") { "data: $it\n\n" }
             server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(body))
             val model = LLMModel.gpt4oMini.copy(inputModalities = if (vision) listOf("text", "image") else listOf("text"))
             val client = OpenAIProvider("fixture", model, server.url("/v1").toString().trimEnd('/'))
-            val outgoing = if (vision) history else AttachmentVision.forTextModel(history)
+            val outgoing = when {
+                currentTurnOnly -> AttachmentVision.currentPixels(history, history.last())
+                vision -> history // exact provider control, without the Test request projection
+                else -> AttachmentVision.forTextModel(history)
+            }
             val chunks = withTimeout(5000) { client.streamMessage(outgoing, null, 32).toList() }
             assertEquals("stop", finish(chunks))
             val req = checkNotNull(server.takeRequest(1, TimeUnit.SECONDS))
@@ -216,19 +220,21 @@ class StreamReceiptHostTest {
             assertEquals("/v1/chat/completions", req.path)
             val wire = JSONObject(req.body.readUtf8()).getJSONArray("messages")
             val original = wire.getJSONObject(0)
-            if (vision) {
+            if (vision && !currentTurnOnly) {
                 val attachment = original.getJSONArray("content").getJSONObject(1)
                 assertEquals("image_url", attachment.getString("type"))
                 val url = attachment.getJSONObject("image_url").getString("url")
                 assertTrue(url.startsWith("data:image/png;base64,"))
                 assertArrayEquals(pixels, Base64.getDecoder().decode(url.substringAfter(',')))
             } else {
-                assertTrue(original.getString("content").contains(path))
+                val content = original.get("content").toString()
+                assertTrue(content.contains("Here is a photo"))
+                assertEquals(!currentTurnOnly, content.contains(path))
                 assertFalse(wire.toString().contains("image_url"))
             }
             assertSame(photo, history.first().contentParts.last())
         }
-        assertEquals(2, server.requestCount)
+        assertEquals(3, server.requestCount)
     }
 
     @Test fun referenceEditOriginalReopensButDoesNotReachLaterVisionChat() = runBlocking {

@@ -1450,6 +1450,14 @@
     <string name="nm_agnes_image_non_json">Agnes nu a returnat un răspuns de la API-ul pentru imagini. Rezultatul nu este confirmat, iar cererea nu a fost repetată.</string>
     <string name="nm_agnes_image_retry_after">Agnes indică un timp de așteptare de %1$d secunde.</string>
     <string name="nm_agnes_reference_send_once">Trimite fotografia originală o singură dată la Agnes. Dimensiunea solicitată: %1$s.</string>
+    <string name="nm_reference_edit_how">Poți edita o fotografie din această conversație. Spune ce vrei să schimbi, de exemplu: „Pune același model într-un alt decor.” Dacă aplicația nu poate identifica o singură fotografie, deschide fotografia dorită și apasă Folosește ca referință. Verifică fotografia și permite o singură editare doar dacă accepți posibilele costuri. Nu a fost trimisă nicio imagine pentru a răspunde la această întrebare.</string>
+    <string name="nm_image_price_explanation">Permisiunea pentru selecția automată îi permite aplicației să aleagă modelul, dar nu confirmă prețul. Chatul text gratuit nu înseamnă că interpretarea sau editarea imaginilor este gratuită. Verifică prețul la furnizor înainte să permiți o cerere de imagine. Acest avertisment nu este o taxare. Nu a fost trimisă nicio cerere pentru această explicație.</string>
+    <string name="nm_image_read_previous">Pentru a cere descrierea unei fotografii, atașeaz-o la un mesaj nou în care ceri descrierea. Imaginile anterioare nu sunt trimise automat pentru analiză.</string>
+    <string name="nm_reference_edit_choose_chat_photo">Deschide fotografia în această conversație și apasă Folosește ca referință sau atașează o singură imagine PNG, JPEG ori WebP care poate fi citită. Nu a fost trimisă nicio cerere de editare.</string>
+    <string name="nm_reference_edit_describe_change">Spune ce schimbi la fotografia selectată sau elimin-o pentru a trimite un mesaj în chat. Nu a fost trimisă nicio imagine.</string>
+    <string name="nm_reference_edit_use_chat_photo">Folosește ca referință</string>
+    <string name="nm_reference_edit_chat_photo">Fotografie din această conversație</string>
+    <string name="nm_reference_edit_preview">Fotografia care va fi trimisă pentru această editare</string>
     <string name="nm_reference_edit_title">Editează cu o referință</string>
     <string name="nm_reference_edit_attachment">Atașează un singur original PNG, JPEG sau WebP care poate fi citit. Nu s-a trimis nicio cerere de editare.</string>
     <string name="nm_reference_edit_route">Modelul de imagine configurat nu are o rută confirmată pentru această editare. Verifică modelul de imagine în Setări.</string>
