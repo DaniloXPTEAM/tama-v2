@@ -6,6 +6,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.Paint
 import android.graphics.Rect
@@ -59,7 +60,11 @@ class PipWorldProfileInstrumentedTest {
         checkRecorder()
         val assets = instrumentation.context.assets
         val report = File(app.cacheDir, "tama-world-profile.txt")
-        report.writeText("scope=renderer_probe_shared_256_alpha_art_33ms_invalidation\n")
+        report.writeText(
+            "scope=renderer_probe_33ms_invalidation\n" +
+                "shared_256_alpha_art=bitmap_alpha,native_webp,apng4android_webp\n" +
+                "mesh_art=legacy_awakening\nrecorder=$hasRecorder\n",
+        )
         fun <T> timed(label: String, result: () -> T): T {
             val t = SystemClock.elapsedRealtimeNanos()
             return result().also { report.appendText("${label}_us=${(SystemClock.elapsedRealtimeNanos() - t) / 1000L}\n") }
@@ -69,7 +74,7 @@ class PipWorldProfileInstrumentedTest {
         assertEquals(0, still.getPixel(0, 0) ushr 24)
         assertTrue(still.getPixel(128, 128) ushr 24 > 0)
         val rig = timed("decode_and_prepare_mesh") { PipRig.load(app.assets, PetStage.AWAKENING) }
-        for (mode in listOf("room", "bitmap_alpha", "mesh", "native_webp", "apng4android_webp")) {
+        for (mode in listOf("blank", "room", "bitmap_alpha", "mesh", "native_webp", "apng4android_webp")) {
             val drawable = when (mode) {
                 "native_webp" -> timed("prepare_native") {
                     ImageDecoder.decodeDrawable(ImageDecoder.createSource(assets, file)) as AnimatedImageDrawable
@@ -93,7 +98,7 @@ class PipWorldProfileInstrumentedTest {
             }
             lateinit var view: ProbeView
             activity.scenario.onActivity { host ->
-                view = ProbeView(host, room, still.takeIf { mode == "bitmap_alpha" }, rig.takeIf { mode == "mesh" }, drawable)
+                view = ProbeView(host, room.takeUnless { mode == "blank" }, still.takeIf { mode == "bitmap_alpha" }, rig.takeIf { mode == "mesh" }, drawable)
                 host.setContentView(view)
                 if (drawable is AnimatedImageDrawable) {
                     drawable.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
@@ -102,8 +107,20 @@ class PipWorldProfileInstrumentedTest {
             }
             try {
                 SystemClock.sleep(1_200)
-                activity.scenario.onActivity {
-                    if (drawable is Animatable) assertTrue("Player did not start in $mode", drawable.isRunning)
+                if (drawable is Animatable) {
+                    activity.scenario.onActivity { assertTrue("Player did not start in $mode", drawable.isRunning) }
+                    var actor = Rect()
+                    activity.scenario.onActivity { actor = view.actorOnScreen() }
+                    val initial = fingerprint(actor)
+                    var changed = false
+                    for (attempt in 1..4) {
+                        SystemClock.sleep(380)
+                        if (fingerprint(actor) != initial) {
+                            changed = true
+                            break
+                        }
+                    }
+                    assertTrue("No different visible pixels in the actor rectangle for $mode", changed)
                 }
                 checkRecorder()
                 val gfx = "dumpsys gfxinfo ${app.packageName}"
@@ -124,15 +141,44 @@ class PipWorldProfileInstrumentedTest {
             } finally {
                 activity.scenario.onActivity { view.finish() }
             }
-            activity.scenario.onActivity {
-                if (drawable is Animatable) assertTrue("Player did not stop in $mode", !drawable.isRunning)
+            if (drawable is Animatable) {
+                // APNG4Android removes the listener and stops on the decoder's worker handler.
+                val startStop = SystemClock.uptimeMillis()
+                val deadline = startStop + 2_000L
+                fun stopped(): Boolean {
+                    var running = true
+                    activity.scenario.onActivity { running = drawable.isRunning }
+                    return !running
+                }
+                while (!stopped() && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(25)
+                assertTrue("Player did not stop within 2 seconds in $mode", stopped())
+                report.appendText("visible_actor_changed=1\nstop_observed_ms=${SystemClock.uptimeMillis() - startStop}\n")
             }
+        }
+    }
+
+    /** Sample only the probe actor. The disposable display is never saved or exported here. */
+    private fun fingerprint(bounds: Rect): Int {
+        val screenshot = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+        val image = if (screenshot.config == Bitmap.Config.HARDWARE) {
+            try { checkNotNull(screenshot.copy(Bitmap.Config.ARGB_8888, false)) } finally { screenshot.recycle() }
+        } else screenshot
+        try {
+            check(bounds.width() > 40 && bounds.height() > 40 && bounds.left >= 0 && bounds.top >= 0
+                && bounds.right <= image.width && bounds.bottom <= image.height)
+            var hash = 1
+            for (y in 1..20) for (x in 1..20) {
+                hash = 31 * hash + image.getPixel(bounds.left + bounds.width() * x / 21, bounds.top + bounds.height() * y / 21)
+            }
+            return hash
+        } finally {
+            image.recycle()
         }
     }
 
     private class ProbeView(
         context: Context,
-        private val room: Bitmap,
+        private val room: Bitmap?,
         private val still: Bitmap?,
         private val rig: PipRig?,
         private val actor: Drawable?,
@@ -158,7 +204,8 @@ class PipWorldProfileInstrumentedTest {
 
         override fun onDraw(canvas: Canvas) {
             val start = Debug.threadCpuTimeNanos()
-            canvas.drawBitmap(room, null, bounds, paint)
+            if (room == null) canvas.drawColor(Color.rgb(28, 59, 57))
+            else canvas.drawBitmap(room, null, bounds, paint)
             if (rig != null) {
                 val save = canvas.save()
                 canvas.translate(actorBounds.left.toFloat(), actorBounds.top.toFloat())
@@ -170,6 +217,11 @@ class PipWorldProfileInstrumentedTest {
             draws++
             drawCpu += Debug.threadCpuTimeNanos() - start
             if (running) postInvalidateDelayed(33)
+        }
+
+        fun actorOnScreen(): Rect {
+            val where = IntArray(2).also(::getLocationOnScreen)
+            return Rect(actorBounds).apply { offset(where[0], where[1]) }
         }
 
         fun resetSample() { draws = 0; drawCpu = 0 }

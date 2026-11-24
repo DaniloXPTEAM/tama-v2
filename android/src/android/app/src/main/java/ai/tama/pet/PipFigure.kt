@@ -4,6 +4,7 @@ import android.animation.ValueAnimator
 import android.content.res.AssetManager
 import android.os.SystemClock
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -33,10 +34,12 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsPropertyKey
@@ -48,15 +51,24 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.openminis.app.R
+import com.openminis.app.logging.AppLogger
 import io.github.nanomuse.pet.PetNeeds
 import io.github.nanomuse.pet.PetStage
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONException
 
 internal const val PIP_FIGURE_TAG = "habitat_pip_figure"
+internal val PipArtworkReadyKey = SemanticsPropertyKey<Boolean>("HabitatPetArtworkReady")
 internal val PipPoseKey = SemanticsPropertyKey<PipPose>("HabitatPetPose")
 internal val PipMotionRunningKey = SemanticsPropertyKey<Boolean>("HabitatPetMotionRunning")
 internal val PipGestureKey = SemanticsPropertyKey<PipGesture>("HabitatPetGesture")
@@ -80,16 +92,21 @@ internal class PipScene(seed: Long) {
     private var assets: AssetManager? = null
     private var rigStage: PetStage? = null
     private var rig: PipRig? = null
+    private val rigPreparation = Mutex()
     private var walk: PipWalk? = null
 
-    fun rigFor(assets: AssetManager, stage: PetStage): PipRig {
-        val previous = rig
-        if (previous != null && this.assets === assets && rigStage == stage) return previous
-        return PipRig.load(assets, stage).also {
+    fun preparedRig(assets: AssetManager, stage: PetStage): PipRig? =
+        rig.takeIf { this.assets === assets && rigStage == stage }
+
+    // The compact and expanded Habitat share one prepared rig. Decode and construct the meshes
+    // off the UI thread, then publish them on the caller's UI dispatcher before starting motion.
+    suspend fun prepareRig(assets: AssetManager, stage: PetStage): PipRig = rigPreparation.withLock {
+        preparedRig(assets, stage) ?: withContext(Dispatchers.IO) { PipRig.load(assets, stage) }.also {
             this.assets = assets
             rigStage = stage
             rig = it
             walk = PipWalk(it.feet)
+            contactVersion++
         }
     }
 
@@ -218,6 +235,26 @@ internal fun PipFigure(
     val active = front && placed && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
     val owner = remember { Any() }
     val pip = custom == null
+    val assets = LocalContext.current.assets
+    var rig by remember(scene, assets, stage, pip) { mutableStateOf(if (pip) scene.preparedRig(assets, stage) else null) }
+    LaunchedEffect(scene, assets, stage, pip) {
+        if (pip && rig == null) {
+            try {
+                rig = scene.prepareRig(assets, stage)
+            } catch (_: IOException) {
+                AppLogger.warning("PipFigure", "Test Habitat art could not be loaded")
+            } catch (_: JSONException) {
+                AppLogger.warning("PipFigure", "Test Habitat art manifest could not be read")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: IllegalStateException) {
+                AppLogger.warning("PipFigure", "Test Habitat art could not be decoded")
+            } catch (_: IllegalArgumentException) {
+                AppLogger.warning("PipFigure", "Test Habitat art has invalid texture bounds")
+            }
+        }
+    }
+    val ready = !pip || rig != null
     var moving by remember(scene) { mutableStateOf(false) }
     var tapCount by remember(scene) { mutableIntStateOf(0) }
     var stillTouch by remember(scene) { mutableStateOf(false) }
@@ -243,8 +280,8 @@ internal fun PipFigure(
             stretch = if (pose.tired) -.025f else 0f
         }
     }
-    LaunchedEffect(scene, active, pip) {
-        if (!active) return@LaunchedEffect
+    LaunchedEffect(scene, active, pip, ready, stage) {
+        if (!active || !ready) return@LaunchedEffect
         val duration = currentCoroutineContext()[MotionDurationScale]
         snapshotFlow { (duration?.scaleFactor ?: 1f) > 0f }.collectLatest { useMotion ->
             if (!useMotion || !ValueAnimator.areAnimatorsEnabled()) return@collectLatest
@@ -266,7 +303,7 @@ internal fun PipFigure(
             }
         }
     }
-    val animate = active && moving
+    val animate = active && ready && moving
     LaunchedEffect(tapCount) {
         if (tapCount == 0) return@LaunchedEffect
         stillTouch = true
@@ -307,6 +344,7 @@ internal fun PipFigure(
             placed = visible.width > 1f && visible.height > 1f
         }.testTag(PIP_FIGURE_TAG).semantics(mergeDescendants = true) {
             if (pip) contentDescription = faceLabel
+            this[PipArtworkReadyKey] = ready
             this[PipPoseKey] = pose
             this[PipMotionRunningKey] = animate
             if (pip && animate) {
@@ -321,13 +359,18 @@ internal fun PipFigure(
         contentAlignment = Alignment.BottomCenter,
     ) {
         if (custom == null) {
-            val assets = LocalContext.current.assets
-            val rig = remember(scene, assets, stage) { scene.rigFor(assets, stage) }
-            Canvas(Modifier.fillMaxSize()) {
-                val frame = if (animate) scene.frame() else stillFrame
-                drawIntoCanvas { canvas ->
-                    rig.draw(canvas.nativeCanvas, size.width, size.height, frame,
-                        if (animate) scene.lid() else frame.lid, if (animate) scene.walker() else null)
+            val drawing = rig
+            if (drawing == null) {
+                // Only the existing unanimated painting while preparation is pending. No travel.
+                Image(painterResource(stage.habitatDrawable()), contentDescription = null,
+                    modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            } else {
+                Canvas(Modifier.fillMaxSize()) {
+                    val frame = if (animate) scene.frame() else stillFrame
+                    drawIntoCanvas { canvas ->
+                        drawing.draw(canvas.nativeCanvas, size.width, size.height, frame,
+                            if (animate) scene.lid() else frame.lid, if (animate) scene.walker() else null)
+                    }
                 }
             }
         } else {

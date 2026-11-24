@@ -1,6 +1,7 @@
 package io.github.nanomuse.isolated
 
 import ai.tama.pet.PIP_FIGURE_TAG
+import ai.tama.pet.PipArtworkReadyKey
 import ai.tama.pet.PipApprovedPose
 import ai.tama.pet.PipApprovedPoseKey
 import ai.tama.pet.PipFrame
@@ -168,6 +169,8 @@ class PipPresenceInstrumentedTest {
                 MinisTheme { PetScreen(onBack = {}) }
             }
         }
+        val ready = hasTestTag(PIP_FIGURE_TAG) and SemanticsMatcher.expectValue(PipArtworkReadyKey, true)
+        compose.waitUntil(6_000L) { compose.onAllNodes(ready).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag(PIP_FIGURE_TAG).assertIsDisplayed()
         waitForMoving(expectMotion)
     }
@@ -478,13 +481,21 @@ class PipDemoInstrumentedTest {
     }
 
     private fun record() {
+        // Let rig preparation and the first GPU upload settle before either sample.
+        SystemClock.sleep(1_500L)
         val target = fixture.target
         val cueFile = File(target.cacheDir, "tama-pip-cues.txt")
         val metricFile = File(target.cacheDir, "tama-pip-metrics.txt")
         cueFile.writeText("")
         val dump = "dumpsys gfxinfo ai.tama.assistant.tamav2test"
         fun shell(command: String) = ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command))
-        fun sampleIdle(file: File) {
+        fun checkRecorder(expected: Boolean) {
+            val pid = shell("pidof screenrecord").bufferedReader().use { it.readText() }.trim()
+            assertEquals("Unexpected Android screen recorder state during idle sampling", expected,
+                pid.matches(Regex("[0-9]+(?: [0-9]+)*")))
+        }
+        fun sampleIdle(file: File, recording: Boolean) {
+            checkRecorder(recording)
             shell("$dump reset").use { it.readBytes() }
             val idleStart = SystemClock.elapsedRealtime()
             val cpuStart = android.os.Process.getElapsedCpuTime()
@@ -496,13 +507,17 @@ class PipDemoInstrumentedTest {
                 val filter = Regex("^(Total frames rendered|Janky frames|[0-9]+th percentile): [0-9]+.*$")
                 lines.map(String::trim).filter(filter::matches).take(6).toList()
             }
+            assertTrue("Missing frames in the idle sample", frameSummary.any {
+                it.startsWith("Total frames rendered: ") && it.substringAfter(": ").toInt() > 0
+            })
+            checkRecorder(recording)
             file.writeText(
                 "idle_ms=$idleMs\nidle_app_cpu_ms=$idleCpu\napp_pss_kib=${memory.totalPss}\n" +
                     "mesh_vertices=${PipRig.VERTICES}\nmesh_arrays_bytes=${PipRig.GRID_BYTES}\n" +
                     frameSummary.joinToString("\n", postfix = "\n"),
             )
         }
-        sampleIdle(metricFile)
+        sampleIdle(metricFile, recording = false)
         val beforeTouch = PetStore.state.value
         val start = SystemClock.elapsedRealtime()
         fun cue(name: String, ms: Long) {
@@ -514,7 +529,7 @@ class PipDemoInstrumentedTest {
             recordPhase("RECORDER_STARTED")
             cue("IDLE", 0L)
             SystemClock.sleep(2_000L) // let screenrecord attach its virtual display before measuring
-            sampleIdle(File(target.cacheDir, "tama-pip-metrics-recorded.txt"))
+            sampleIdle(File(target.cacheDir, "tama-pip-metrics-recorded.txt"), recording = true)
             SystemClock.sleep((65_000L - (SystemClock.elapsedRealtime() - start)).coerceAtLeast(0L))
             tap(petBounds(), .46f, .38f)
             cue("TOUCH_LEFT", 990L)
