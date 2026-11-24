@@ -179,6 +179,7 @@ class PipCareArtInstrumentedTest {
         assertFalse(playing(PetClip.IDLE))
         // Prime the rig away from the left edge. An AWAKENING visit is capped at .17 of the
         // room width. Use the normal choreography request, not a hit on a moving gesture target.
+        File(target.cacheDir, "tama-care-walk-diagnostic.txt").writeText("")
         requestVisit(scene, .75f)
         compose.waitUntil(7_000L) {
             val now = gait(scene)
@@ -271,14 +272,17 @@ class PipCareArtInstrumentedTest {
     }
 
     private data class Plant(val x: Float, val y: Float, val lift: Float, val active: Boolean)
-    private data class Gait(val x: Float, val id: Int, val traveling: Boolean, val plants: List<Plant>)
+    private data class Gait(
+        val x: Float, val y: Float, val targetX: Float, val targetY: Float, val id: Int,
+        val beat: HabitatBeat, val plants: List<Plant>,
+    ) { val traveling get() = beat == HabitatBeat.TRAVEL }
 
     private fun gait(scene: PipScene): Gait {
         var snapshot: Gait? = null
         runner.runOnMainSync {
             val block = scene.blocking(observe = false)
             val feet = checkNotNull(scene.walker()).plants.map { Plant(it.x, it.y, it.air, it.active) }
-            snapshot = Gait(block.x, block.travelId, block.beat == HabitatBeat.TRAVEL, feet)
+            snapshot = Gait(block.x, block.y, block.destinationX, block.destinationY, block.travelId, block.beat, feet)
         }
         return checkNotNull(snapshot)
     }
@@ -296,6 +300,8 @@ class PipCareArtInstrumentedTest {
     private fun measureSteps(scene: PipScene, label: String): String {
         val direction = if (label == "left") -1f else 1f
         val (origin, travel) = requestVisit(scene, if (label == "left") .29f else .75f)
+        val diagnostic = File(target.cacheDir, "tama-care-walk-diagnostic.txt")
+        val trace = mutableListOf("$label accepted=true expected_id=$travel origin_x=$origin")
         var previous: Gait? = null
         var plantedPairs = 0
         var activeSamples = 0
@@ -304,9 +310,14 @@ class PipCareArtInstrumentedTest {
         var advance = 0f
         // Sample the requested travel plus landing, before the autonomous next visit can
         // shorten the reverse path. Do not pause or replace the Habitat clock for the camera.
-        val end = SystemClock.elapsedRealtime() + 2_450L
+        val start = SystemClock.elapsedRealtime()
+        val end = start + 2_450L
         while (SystemClock.elapsedRealtime() < end) {
             val now = gait(scene)
+            val ms = SystemClock.elapsedRealtime() - start
+            val mask = now.plants.mapIndexed { i, p -> if (p.active) 1 shl i else 0 }.sum()
+            trace += "ms=$ms id=${now.id} beat=${now.beat} root=${now.x},${now.y} " +
+                "target=${now.targetX},${now.targetY} swing=$mask lift=${now.plants.joinToString(",") { it.lift.toString() }}"
             if (now.id == travel && now.traveling) {
                 activeSamples++
                 advance = maxOf(advance, (now.x - origin) * direction)
@@ -323,6 +334,8 @@ class PipCareArtInstrumentedTest {
             SystemClock.sleep(42)
         }
         val distance = (advance * 1000).roundToInt()
+        trace += "$label active_samples=$activeSamples advance_permille=$distance planted_pairs=$plantedPairs drift_px=$maxDrift"
+        diagnostic.appendText(trace.joinToString("\n", postfix = "\n"))
         stage("WALK_${label.uppercase(java.util.Locale.ROOT)}_SAMPLED")
         assertTrue("The requested travel must be visible in the expected direction", advance >= .12f && activeSamples >= 6)
         val contact = if (lift.values.count { it > .02f } != 2 || plantedPairs < 4) "inconclusive"

@@ -272,6 +272,10 @@ if [[ $clips_only == true ]]; then
             else
                 fail=1 # Run the independent recorded trial even if the first one fails.
             fi
+            if [[ $mode == care-walk ]]; then
+                guest shell -T run-as "$app" cat cache/tama-care-walk-diagnostic.txt > "$out/care-walk-diagnostic.txt" || true
+                guest shell -T run-as "$app" rm -f cache/tama-care-walk-diagnostic.txt || return 1
+            fi
             mkdir -- "$dir" || return 1
             local record_origin recorder trial_status=0 recorder_status=0
             guest shell rm -f "$remote" || return 1
@@ -289,6 +293,9 @@ if [[ $clips_only == true ]]; then
                 trial_status=1
             fi
             wait "$recorder" || recorder_status=$?
+            if [[ $mode == care-walk ]]; then
+                guest shell -T run-as "$app" cat cache/tama-care-walk-diagnostic.txt > "$out/care-walk-diagnostic-recorded.txt" || true
+            fi
             if (( trial_status != 0 || recorder_status != 0 )); then
                 printf '::error title=Pip care recorder::Android capture did not finish for %s (recorder status %s).\n' "$mode" "$recorder_status"
                 return 1

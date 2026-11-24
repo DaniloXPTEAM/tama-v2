@@ -151,7 +151,7 @@ jobs:
         id: pip_report
         run: |
           d="$RUNNER_TEMP/tama-pip-evidence"
-          for f in test-summary metrics metrics-recorded cues egg-metrics egg-cues world-apk world-profile world-profile-recorded world-cycle-cues clip-probe clip-probe-recorded care-art care-art-recorded care-art-cues care-walk care-walk-recorded care-walk-cues; do
+          for f in test-summary metrics metrics-recorded cues egg-metrics egg-cues world-apk world-profile world-profile-recorded world-cycle-cues clip-probe clip-probe-recorded care-art care-art-recorded care-art-cues care-walk care-walk-recorded care-walk-cues care-walk-diagnostic care-walk-diagnostic-recorded; do
             if [[ ! -s "$d/$f.txt" ]]; then continue; fi
             value=$(<"$d/$f.txt")
             printf '::notice title=tama-pip-%s::%s\n' "$f" "${value//$'\n'/%0A}"
