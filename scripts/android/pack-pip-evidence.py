@@ -8,10 +8,11 @@ import re
 import subprocess
 import sys
 
-CHUNK = 6_500
-PER_STEP = 8
-PAGES = 5
-PREVIEW_LIMIT = 188_000
+# GitHub check annotations silently truncate each message to 4096 characters.
+CHUNK = 3_900
+PER_STEP = 9
+PAGES = 6
+PREVIEW_LIMIT = 154_000
 NAMES = ('pip-habitat-60s', 'pip-habitat-interacoes')
 CUES = ('IDLE', 'TOUCH_LEFT', 'TOUCH_RIGHT', 'AFFECTION', 'FLOOR', 'WORKING', 'SUCCESS', 'WORKING',
         'ERROR', 'WORKING', 'STOP', 'TIRED')

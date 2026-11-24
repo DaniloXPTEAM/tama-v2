@@ -90,6 +90,16 @@ class PetScreenInstrumentedTest {
             .performTouchInput { click(center) }
     }
 
+    private fun awaitSnackbarDismissed(label: Int) {
+        if (!habitat) return
+        // These actions deliberately provide temporary feedback over the bottom of the scroll
+        // viewport. Wait for it before tapping the workspace or the restore action below it.
+        compose.mainClock.advanceTimeBy(5_500L)
+        compose.waitUntil(7_000L) {
+            compose.onAllNodesWithText(context.getString(label)).fetchSemanticsNodes().isEmpty()
+        }
+    }
+
     private fun showPet() {
         compose.setContent {
             // nanoMuse: Keep the real picker owner while using isolated test preferences.
@@ -120,6 +130,7 @@ class PetScreenInstrumentedTest {
         compose.onNodeWithText(context.getString(R.string.tama_pet_action_feed)).performScrollTo().performClick()
         compose.runOnIdle { assertEquals(startXp + 5, PetStore.state.value.progress.xp) }
         capture("pet-alive.png")
+        awaitSnackbarDismissed(R.string.nm_habitat_care_done)
 
         val experiment = context.getString(R.string.nm_pet_activity_cost,
             context.getString(R.string.nm_pet_activity_experiment), PetActivity.EXPERIMENT.energyCost)
@@ -160,6 +171,7 @@ class PetScreenInstrumentedTest {
             compose.onNodeWithText(context.getString(label)).performScrollTo().performClick()
         }
         tap(R.string.nm_habitat_hygiene)
+        awaitSnackbarDismissed(R.string.nm_habitat_bath_done)
         tap(R.string.nm_habitat_furniture)
         tap(R.string.nm_habitat_mint)
         tap(R.string.nm_habitat_equipment)
@@ -221,6 +233,7 @@ class PetScreenInstrumentedTest {
         compose.onNodeWithContentDescription(context.getString(R.string.nm_back)).performClick()
         habitatIcon().assertIsDisplayed()
         compose.onNodeWithContentDescription(context.getString(R.string.nm_tab_ideas)).assertIsSelected()
+        phase("HABITAT_ROUTE_RESTORED_TAB")
     }
 
     @Test fun readyPortraitSelectionStaysInHabitatAndSurvivesReopening() {
@@ -247,6 +260,7 @@ class PetScreenInstrumentedTest {
         compose.onNodeWithText(context.getString(R.string.nm_avatar_preset_moss_name)).assertIsSelected()
         tap(R.string.nm_habitat_original_pip)
         compose.onNodeWithTag(ai.tama.pet.PIP_FIGURE_TAG).assertIsDisplayed()
+        phase("READY_LOOKS_PROFILE_UNCHANGED")
     }
 
     @Test fun memorialHasNoCareControlsAndTheNextGenerationStartsFresh() {

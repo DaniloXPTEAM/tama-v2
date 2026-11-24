@@ -138,18 +138,21 @@ jobs:
             ${{ runner.temp }}/tama-pip-evidence/test-summary.txt
             ${{ runner.temp }}/tama-pip-evidence/metrics.txt
             ${{ runner.temp }}/tama-pip-evidence/cues.txt
-      - name: Expose compact verified video, part 1 of up to 5
+      - name: Expose compact verified video, part 1 of up to 6
         if: ${{ !cancelled() && steps.pip_report.outputs.compact == 'true' }}
         run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/portable.json" 0
-      - name: Expose compact verified video, part 2 of up to 5
+      - name: Expose compact verified video, part 2 of up to 6
         if: ${{ !cancelled() && steps.pip_report.outputs.compact == 'true' }}
         run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/portable.json" 1
-      - name: Expose compact verified video, part 3 of up to 5
+      - name: Expose compact verified video, part 3 of up to 6
         if: ${{ !cancelled() && steps.pip_report.outputs.compact == 'true' }}
         run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/portable.json" 2
-      - name: Expose compact verified video, part 4 of up to 5
+      - name: Expose compact verified video, part 4 of up to 6
         if: ${{ !cancelled() && steps.pip_report.outputs.compact == 'true' }}
         run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/portable.json" 3
-      - name: Expose compact verified video, part 5 of up to 5
+      - name: Expose compact verified video, part 5 of up to 6
         if: ${{ !cancelled() && steps.pip_report.outputs.compact == 'true' }}
         run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/portable.json" 4
+      - name: Expose compact verified video, part 6 of up to 6
+        if: ${{ !cancelled() && steps.pip_report.outputs.compact == 'true' }}
+        run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/portable.json" 5
