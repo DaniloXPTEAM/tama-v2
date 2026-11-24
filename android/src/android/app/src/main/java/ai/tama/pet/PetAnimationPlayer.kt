@@ -10,6 +10,7 @@ import android.graphics.drawable.Animatable2
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
+import android.os.Looper
 import android.widget.ImageView
 import androidx.annotation.ChecksSdkIntAtLeast
 import androidx.annotation.RequiresApi
@@ -94,7 +95,9 @@ internal fun PetClipActor(
         if (vary && item != null && media != null && (item.clip == PetClip.IDLE || item.clip == PetClip.EGG_IDLE)) {
             // Wait at least a whole idle loop. This is a visual hold, not the incubation clock.
             delay(maxOf(media.durationMs, 5_000L) + (variationIndex % 3) * 1400L)
-            if (controller.vary(item, variationIndex)) ++variationIndex
+            withContext(Dispatchers.Main.immediate) {
+                if (controller.vary(item, variationIndex)) ++variationIndex
+            }
         }
     }
     Box(modifier) {
@@ -129,19 +132,29 @@ internal fun PetAnimationPlayer(
     }
     LaunchedEffect(video, asset, playback) {
         val view = video ?: return@LaunchedEffect
-        view.hold()
-        val next = withContext(Dispatchers.IO) { decodePetGif(asset) }
-        if (next == null) {
-            finished(playback, true)
-            return@LaunchedEffect
-        }
-        view.play(next, playback.clip.loop, {
-            visibleFrame = playback
-        }, { finished(playback, false) })
-        // Native onAnimationEnd is authoritative; a missing callback must not wedge the queue.
-        if (!playback.clip.loop) {
-            delay(asset.durationMs + 3_000L)
-            finished(playback, true)
+        // The native end listener binds to the Looper of the registering thread, not the one
+        // that decoded the asset. A Compose effect can inherit a caller/test coroutine context.
+        withContext(Dispatchers.Main.immediate) {
+            view.hold()
+            val next = withContext(Dispatchers.IO) { decodePetGif(asset) }
+            if (next == null) {
+                finished(playback, true)
+                return@withContext
+            }
+            try {
+                view.play(next, playback.clip.loop, {
+                    visibleFrame = playback
+                }, { finished(playback, false) })
+            } catch (_: IllegalStateException) {
+                view.hold()
+                finished(playback, true)
+                return@withContext
+            }
+            // Native onAnimationEnd is authoritative; a missing callback must not wedge the queue.
+            if (!playback.clip.loop) {
+                delay(asset.durationMs + 3_000L)
+                finished(playback, true)
+            }
         }
     }
     Box(modifier.semantics { if (visibleFrame == playback) this[PetClipVisibleKey] = playback.clip }) {
@@ -164,14 +177,23 @@ internal fun decodePetGif(asset: PetGifAsset): AnimatedImageDrawable? = try {
 @RequiresApi(28)
 internal class PetGifView(context: Context) : ImageView(context) {
     private var firstDraw: (() -> Unit)? = null
+    private var completion: (() -> Unit)? = null
     init { scaleType = ScaleType.FIT_CENTER }
 
     fun play(next: AnimatedImageDrawable, loop: Boolean, frame: () -> Unit, completed: () -> Unit) {
-        firstDraw = frame
+        check(Looper.myLooper() == Looper.getMainLooper())
         next.repeatCount = if (loop) AnimatedImageDrawable.REPEAT_INFINITE else 0
         if (!loop) next.registerAnimationCallback(object : Animatable2.AnimationCallback() {
-            override fun onAnimationEnd(drawable: Drawable) { completed() }
+            override fun onAnimationEnd(drawable: Drawable) {
+                if (this@PetGifView.drawable === drawable) {
+                    val notify = completion
+                    completion = null
+                    notify?.invoke()
+                }
+            }
         })
+        firstDraw = frame
+        completion = if (loop) null else completed
         setImageDrawable(next)
         next.start()
     }
@@ -183,7 +205,9 @@ internal class PetGifView(context: Context) : ImageView(context) {
 
     fun hold() {
         firstDraw = null
-        (drawable as? AnimatedImageDrawable)?.apply { clearAnimationCallbacks(); stop() }
+        // stop() may notify asynchronously, including after another drawable has been installed.
+        completion = null
+        (drawable as? AnimatedImageDrawable)?.stop()
     }
 
     fun release() {
