@@ -21,26 +21,36 @@ import kotlinx.coroutines.launch
 
 /** Test Habitat's read-only view of the existing tracker and recorded outcomes. */
 @Composable
-internal fun rememberHabitatPresence(life: PetLife): PetLive.Presence {
+internal fun rememberHabitatPresence(life: PetLife, scene: PipScene): PetLive.Presence {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val sessions = SessionActivityTracker.activeSessions
     val active by sessions.collectAsState()
     var afterglow by remember(life.generation, life.grieving) { mutableStateOf<PetLive.Presence?>(null) }
-    LaunchedEffect(lifecycle, life.generation, life.grieving) {
+    LaunchedEffect(lifecycle, life.generation, life.grieving, scene) {
         if (life.grieving) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            launch { sessions.collect { if (it.isNotEmpty()) afterglow = null } }
+            launch {
+                sessions.collect {
+                    if (it.isNotEmpty()) {
+                        afterglow = null
+                        scene.cancelCelebration()
+                    }
+                }
+            }
             try {
                 PetTurnRecorder.reactions.collectLatest { outcome ->
                     // In overlapping sessions the result must not replace the current work pose,
                     // or get queued and later appear to belong to a cancelled run.
                     afterglow = if (sessions.value.isEmpty()) PetLive.afterglowFor(outcome) else null
+                    if (afterglow == PetLive.Presence.PLEASED) scene.confirmSuccess() else scene.cancelCelebration()
                     if (afterglow != null) {
                         delay(PetLive.AFTERGLOW_MS)
+                        scene.cancelCelebration()
                         afterglow = null
                     }
                 }
             } finally {
+                scene.cancelCelebration()
                 afterglow = null
             }
         }

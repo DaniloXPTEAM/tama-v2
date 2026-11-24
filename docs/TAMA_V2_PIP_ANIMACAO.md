@@ -5,6 +5,9 @@ faixa de XP já estava fora do rosto. Esta revisão trata o personagem, não o c
 `ai.tama.assistant.tamav2test`; quarto, enquadramento, pinturas aprovadas, outros avatares, perfil,
 Android Normal, Agnes e regras de cuidado/progresso ficam como estavam.
 
+O [primeiro lote de repouso e salto](TAMA_V2_PIP_LOTE_APROVADO.md) usa este rig. A evidência desta
+página é da revisão de marcha anterior, não da integração do lote.
+
 ## O que foi recuperado antes de editar
 
 | Fonte consultada | O que de fato sustenta | Decisão |

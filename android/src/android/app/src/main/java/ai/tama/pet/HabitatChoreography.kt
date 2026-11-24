@@ -46,7 +46,7 @@ private class HabitatProp(val left: Float, val right: Float, val top: Float, val
     fun contains(x: Float, y: Float) = x >= left && x <= right && y >= top && y <= bottom
 }
 
-internal enum class HabitatBeat { GREET, OBSERVE, TRAVEL, INVESTIGATE, REST, PLAY, AFFECTION, BATH, AGENT }
+internal enum class HabitatBeat { GREET, OBSERVE, TRAVEL, INVESTIGATE, REST, SEATED, PLAY, AFFECTION, BATH, AGENT }
 internal enum class HabitatCue { TOUCH, CARESS, PLACE }
 
 /** Mutable render data, confined to the UI thread. No per-tick object or path creation. */
@@ -62,6 +62,7 @@ internal class HabitatBlocking {
     var destinationX = x
     var destinationY = y
     var travelId = 0
+    var seat = 0f
 }
 
 /**
@@ -91,6 +92,10 @@ internal class HabitatChoreography(seed: Long) {
     private var pendingY = 0f
     private var touched = false
     private var stroked = false
+    // Independent rotation of short seated visits, not a loop of the whole clip.
+    private val restTiming = Random(seed xor 0x5EA7L)
+    private var sitAgain = restTiming.nextLong(6_700L, 10_200L)
+    private var sitStarted = 0L
 
     fun enter() {
         blocking.beat = HabitatBeat.GREET
@@ -104,6 +109,7 @@ internal class HabitatChoreography(seed: Long) {
         stroked = false
         bath = false
         blocking.cueOpacity = 0f
+        blocking.seat = 0f
         cueAt = time - 2_000L
     }
 
@@ -152,6 +158,7 @@ internal class HabitatChoreography(seed: Long) {
             }
             blocking.beat == HabitatBeat.BATH && time < next -> Unit
             pose == PipPose.DOZING -> stop(HabitatBeat.REST, 1_100L)
+            pose == PipPose.DROWSY && blocking.beat == HabitatBeat.SEATED -> choose(stage, pose, needs, curiosity)
             hasTouch -> {
                 stop(if (wasStroke) HabitatBeat.AFFECTION else HabitatBeat.GREET, 1_400L)
                 cue(if (wasStroke) HabitatCue.CARESS else HabitatCue.TOUCH, blocking.x, floor.y(depth))
@@ -176,6 +183,9 @@ internal class HabitatChoreography(seed: Long) {
             }
             time >= next -> choose(stage, pose, needs, curiosity.coerceIn(0, 100))
         }
+        blocking.seat = if (blocking.beat == HabitatBeat.SEATED) {
+            PipApprovedBeats.seat(time - sitStarted, next - time)
+        } else 0f
         blocking.y = floor.y(depth)
         blocking.scale = .87f + .17f * depth
         val cueLength = if (blocking.cue == HabitatCue.CARESS) 1_150f else 720f
@@ -189,6 +199,13 @@ internal class HabitatChoreography(seed: Long) {
             } else {
                 stop(HabitatBeat.REST, random.nextLong(3_900L, 6_500L))
             }
+            return
+        }
+        if (time >= sitAgain && needs.energy >= PetNeeds.CONTENT_THRESHOLD) {
+            sitStarted = time
+            val wait = restTiming.nextLong(2_850L, 4_150L)
+            sitAgain = time + wait + restTiming.nextLong(9_000L, 17_000L)
+            stop(HabitatBeat.SEATED, wait)
             return
         }
         roaming++

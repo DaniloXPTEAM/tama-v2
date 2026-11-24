@@ -33,6 +33,34 @@ class HabitatChoreographyTest {
         }
     }
 
+    @Test fun `quiet seated visits vary and keep the root still until the rise`() {
+        for (stage in PetStage.entries) {
+            val show = HabitatChoreography(711)
+            val starts = mutableListOf<Int>()
+            var previous = HabitatBeat.GREET
+            var wasSeated = 0f
+            repeat(3_640) { tick ->
+                val x = show.blocking.x
+                val y = show.blocking.y
+                show.step(33, HabitatFloor.ATELIER, stage, PipPose.CONTENT, PetNeeds(), 81)
+                val current = show.blocking
+                if (current.beat == HabitatBeat.SEATED) {
+                    if (previous != HabitatBeat.SEATED) starts += tick
+                    assertEquals(x, current.x, 0f)
+                    assertEquals(y, current.y, 0f)
+                    assertTrue(abs(current.seat - wasSeated) < .11f)
+                } else {
+                    assertEquals(0f, current.seat, 0f)
+                    if (previous == HabitatBeat.SEATED) assertTrue(wasSeated < .03f)
+                }
+                previous = current.beat
+                wasSeated = current.seat
+            }
+            assertTrue("$stage must sit more than once during a long awake visit", starts.size >= 4)
+            assertTrue(starts.zipWithNext { a, b -> b - a }.distinct().size >= 3)
+        }
+    }
+
     @Test fun `tired Pip finds a nook and very low energy ends excursions`() {
         val show = HabitatChoreography(23)
         val floor = HabitatFloor.BEACH

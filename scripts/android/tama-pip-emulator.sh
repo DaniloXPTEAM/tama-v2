@@ -104,7 +104,26 @@ else
 fi
 guest shell settings put system show_touches 0
 fence
-run_test presence "$cls#foregroundMotionTouchAndReentryDoNotChangeProgressOrCare,$cls#workAndConfirmedResultsInterruptDozingButStopNeverCelebrates,$cls#allSixApprovedStageBitmapsCanBlinkWithoutBeingReplaced" 3 || fail=1
+egg_cls=io.github.nanomuse.isolated.PipEggInstrumentedTest
+if run_test egg "$egg_cls#recordIntactEggOneHatchAndReopen" 1; then
+    fence
+    mkdir -- "$raw/egg"
+    if guest pull /data/local/tmp/tama-pip-egg.mp4 "$raw/egg/recording.mp4" >/dev/null 2>&1 &&
+        guest shell -T run-as "$app" cat cache/tama-pip-egg-cues.txt > "$raw/egg/cues.txt" 2>/dev/null &&
+        guest shell -T run-as "$app" cat cache/tama-pip-egg-metrics.txt > "$raw/egg/metrics.txt" 2>/dev/null &&
+        python3 scripts/android/pack-pip-evidence.py "$raw/egg" "$out" --egg; then
+        printf 'network_after_egg_capture=loopback_only_ipv4_ipv6\n' >> "$out/test-summary.txt"
+        touch "$out/egg-capture-verified"
+    else
+        printf 'egg_capture_packaging=failed\n' >> "$out/test-summary.txt"
+        fail=1
+    fi
+else
+    fail=1
+fi
+run_test egg-interrupted "$egg_cls#interruptedHatchIsConsumedAtStartAndNeverRerolled" 1 || fail=1
+fence
+run_test presence "$cls#foregroundMotionTouchAndReentryDoNotChangeProgressOrCare,$cls#workAndConfirmedResultsInterruptDozingButStopNeverCelebrates,$cls#aRecordedSuccessLiftsTheVisiblePipButReentryDoesNotReplayIt,$cls#allSixApprovedStageBitmapsCanBlinkWithoutBeingReplaced" 4 || fail=1
 fence
 run_test persistence io.github.nanomuse.pet.PetPersistenceInstrumentedTest 8 || fail=1
 fence

@@ -1,0 +1,55 @@
+{
+  "source_sha256": "5a84a624e5e95857b03b34ac7f0a582c9535f5e52517182e44eb3344766a6013",
+  "clips": {
+    "egg": {
+      "size": [
+        413,
+        413
+      ],
+      "anchor": [
+        208,
+        366
+      ],
+      "frames": 9,
+      "durations_ms": [
+        700,
+        700,
+        700,
+        700,
+        700,
+        700,
+        700,
+        700,
+        700
+      ],
+      "loop": true,
+      "gif_sha256": "cbac091d36421ccc3b90639aaa8b33e10de065e64543aa1a8fa73613ac825c54",
+      "atlas_sha256": "765fcd0dece757a7e65003676a573f005b77ba5c2a249dc9b16b0f42206bc9b4"
+    },
+    "hatch": {
+      "size": [
+        414,
+        414
+      ],
+      "anchor": [
+        208,
+        369
+      ],
+      "frames": 9,
+      "durations_ms": [
+        500,
+        500,
+        500,
+        500,
+        500,
+        500,
+        500,
+        500,
+        500
+      ],
+      "loop": false,
+      "gif_sha256": "3d42ead2b3dd3c7099303c5619b5aca3554884194b73cf0b70a971ceb936e96c",
+      "atlas_sha256": "753f19807b250045cea3a6fecf310bd7fcc71cbdc3ff5d8e7bc39883731e8090"
+    }
+  }
+}

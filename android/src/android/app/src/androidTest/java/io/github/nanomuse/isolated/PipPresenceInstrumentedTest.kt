@@ -1,7 +1,11 @@
 package io.github.nanomuse.isolated
 
 import ai.tama.pet.PIP_FIGURE_TAG
+import ai.tama.pet.PipApprovedPose
+import ai.tama.pet.PipApprovedPoseKey
 import ai.tama.pet.PipFrame
+import ai.tama.pet.PipGesture
+import ai.tama.pet.PipGestureKey
 import ai.tama.pet.PipMotionRunningKey
 import ai.tama.pet.PipPose
 import ai.tama.pet.PipPoseKey
@@ -26,7 +30,9 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -46,6 +52,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -205,7 +212,14 @@ class PipPresenceInstrumentedTest {
         assertFalse("Pip must have rendered different frames at rest", first.sameAs(next))
         first.recycle()
         next.recycle()
+        fun expectGesture(kind: PipGesture) {
+            val matcher = hasTestTag(PIP_FIGURE_TAG) and SemanticsMatcher.expectValue(PipGestureKey, kind)
+            compose.waitUntil(3_500L) { compose.onAllNodes(matcher).fetchSemanticsNodes().size == 1 }
+        }
         pet.performTouchInput { click(percentOffset(.20f, .36f)) }
+        expectGesture(PipGesture.TAP)
+        pet.performTouchInput { swipe(percentOffset(.32f, .39f), percentOffset(.67f, .40f), 310L) }
+        expectGesture(PipGesture.CARESS)
         pet.performClick() // TalkBack and keyboard users get the same cosmetic response.
         compose.onNodeWithContentDescription(context.getString(R.string.nm_habitat_expand)).performClick()
         val expandedPet = hasTestTag(PIP_FIGURE_TAG) and hasAnyAncestor(hasTestTag("habitat_scene_expanded"))
@@ -257,6 +271,25 @@ class PipPresenceInstrumentedTest {
         }
     }
 
+    @Test fun aRecordedSuccessLiftsTheVisiblePipButReentryDoesNotReplayIt() {
+        open()
+        working()
+        finish()
+        check(PipPose.PLEASED)
+        val air = hasTestTag(PIP_FIGURE_TAG) and SemanticsMatcher.expectValue(PipApprovedPoseKey, PipApprovedPose.AIRBORNE)
+        // Allow the real monotonic clock as well as Compose's scheduler to cross takeoff.
+        compose.waitUntil(3_500L) {
+            SystemClock.sleep(30L)
+            compose.onAllNodes(air).fetchSemanticsNodes().size == 1
+        }
+        compose.runOnIdle { registry.currentState = Lifecycle.State.STARTED }
+        waitForMoving(false)
+        compose.runOnIdle { registry.currentState = Lifecycle.State.RESUMED }
+        check(PipPose.CONTENT)
+        renderMoreFrames()
+        compose.onAllNodes(air).assertCountEquals(0)
+    }
+
     @Test fun allSixApprovedStageBitmapsCanBlinkWithoutBeingReplaced() {
         for (stage in PetStage.entries) {
             val rig = PipRig.load(fixture.target.assets, stage)
@@ -268,8 +301,24 @@ class PipPresenceInstrumentedTest {
             assertFalse("${stage.name}: lids did not change pixels", open.sameAs(shut))
             assertEquals("${stage.name}: neutral corner isn't transparent", 0, open.getPixel(0, 219))
             assertEquals("${stage.name}: blink changed transparency at the ground", open.getPixel(107, 219), shut.getPixel(107, 219))
-            open.recycle()
-            shut.recycle()
+            fun render(frame: PipFrame) = Bitmap.createBitmap(268, 284, Bitmap.Config.ARGB_8888).also {
+                val canvas = Canvas(it)
+                canvas.translate(24f, 32f)
+                rig.draw(canvas, 220f, 220f, frame, frame.lid, null)
+            }
+            fun ink(canvas: Bitmap, rows: IntProgression): Int = rows.first { y ->
+                (0 until canvas.width).any { x -> android.graphics.Color.alpha(canvas.getPixel(x, y)) >= 40 }
+            }
+            val standing = render(PipFrame())
+            val seated = render(PipFrame().apply { seat = 1f })
+            val lifted = render(PipFrame().apply { lift = .11f })
+            assertTrue("${stage.name}: seated head settles below the standing silhouette",
+                ink(seated, 0 until seated.height) - ink(standing, 0 until standing.height) >= 11)
+            assertTrue("${stage.name}: seated lower contacts stay on the floor",
+                kotlin.math.abs(ink(seated, seated.height - 1 downTo 0) - ink(standing, standing.height - 1 downTo 0)) <= 2)
+            assertTrue("${stage.name}: hop lifts the lowest contact",
+                ink(standing, standing.height - 1 downTo 0) - ink(lifted, lifted.height - 1 downTo 0) >= 22)
+            listOf(open, shut, standing, seated, lifted).forEach(Bitmap::recycle)
         }
     }
 
@@ -412,6 +461,22 @@ class PipDemoInstrumentedTest {
         }
     }
 
+    private fun coverHabitat(): ComponentActivity {
+        val label = "Fora do Habitat · ensaio"
+        val intent = Intent(fixture.target, ComponentActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+        val activity = instrumentation.startActivitySync(intent) as ComponentActivity
+        instrumentation.runOnMainSync {
+            activity.setContent {
+                Box(Modifier.fillMaxSize().background(Color(0xFF183C40)), contentAlignment = Alignment.Center) {
+                    Text(label, color = Color.White, modifier = Modifier.semantics { contentDescription = label })
+                }
+            }
+        }
+        find(label)
+        return activity
+    }
+
     private fun record() {
         val target = fixture.target
         val cueFile = File(target.cacheDir, "tama-pip-cues.txt")
@@ -442,7 +507,7 @@ class PipDemoInstrumentedTest {
             SystemClock.sleep(ms)
         }
         fun petBounds(): Rect = Rect().also(find(R.string.tama_pet_face_description)::getBoundsInScreen)
-        shell("screenrecord --size 720x1280 --time-limit 88 --bit-rate 1800000 /data/local/tmp/tama-habitat-screen.mp4").use { videoStatus ->
+        shell("screenrecord --size 720x1280 --time-limit 93 --bit-rate 1800000 /data/local/tmp/tama-habitat-screen.mp4").use { videoStatus ->
             recordPhase("RECORDER_STARTED")
             cue("IDLE", 65_000L)
             tap(petBounds(), .46f, .38f)
@@ -451,17 +516,22 @@ class PipDemoInstrumentedTest {
             cue("TOUCH_RIGHT", 1_050L)
             val pet = petBounds()
             val startPress = SystemClock.uptimeMillis()
-            val x = pet.left + pet.width() * .54f
-            val y = pet.top + pet.height() * .39f
-            fun press(action: Int) {
-                val event = MotionEvent.obtain(startPress, SystemClock.uptimeMillis(), action, x, y, 0)
+            val x = pet.left + pet.width() * .35f
+            val y = pet.top + pet.height() * .47f
+            fun press(action: Int, fraction: Float) {
+                val event = MotionEvent.obtain(startPress, SystemClock.uptimeMillis(), action,
+                    x + fraction * pet.width() * .33f, y, 0)
                 event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
-                try { assertTrue(automation.injectInputEvent(event, true)) } finally { event.recycle() }
+                try { instrumentation.sendPointerSync(event) } finally { event.recycle() }
             }
-            press(MotionEvent.ACTION_DOWN)
-            SystemClock.sleep(660L)
-            press(MotionEvent.ACTION_UP)
-            cue("AFFECTION", 1_250L)
+            cue("AFFECTION", 0)
+            press(MotionEvent.ACTION_DOWN, 0f)
+            repeat(9) { i ->
+                SystemClock.sleep(28L)
+                press(MotionEvent.ACTION_MOVE, (i + 1) / 9f)
+            }
+            press(MotionEvent.ACTION_UP, 1f)
+            SystemClock.sleep(1_040L)
             val expand = Rect().also(find(R.string.nm_habitat_shrink)::getBoundsInScreen)
             val anyPet = petBounds()
             val edge = Rect(anyPet.left, anyPet.bottom, expand.right, anyPet.bottom + 18)
@@ -476,7 +546,7 @@ class PipDemoInstrumentedTest {
             }
             cue("WORKING", 1_000L)
             instrumentation.runOnMainSync { fixture.finish() }
-            cue("SUCCESS", 1_820L)
+            cue("SUCCESS", 2_520L)
             instrumentation.runOnMainSync { fixture.start() }
             cue("WORKING", 780L)
             instrumentation.runOnMainSync { fixture.finish(error = true) }
@@ -490,7 +560,11 @@ class PipDemoInstrumentedTest {
                 PetStore.forgetForTests()
                 PetStore.setVisible(fixture.context, true)
             }
-            cue("TIRED", 3_750L)
+            cue("TIRED", 3_050L)
+            val cover = coverHabitat()
+            try { cue("OUTSIDE", 1_450L) } finally { instrumentation.runOnMainSync { cover.finish() } }
+            find(R.string.nm_habitat_shrink)
+            cue("RETURN", 3_350L)
             videoStatus.readBytes()
             recordPhase("RECORDER_ENDED")
         }

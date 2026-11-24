@@ -102,9 +102,10 @@ fun PetScreen(onBack: () -> Unit) {
     val state by PetStore.state.collectAsState()
     // nanoMuse: only Test observes the tracker through the foreground Habitat presence.
     if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") {
-        val presence = ai.tama.pet.rememberHabitatPresence(state.life)
+        val scene = ai.tama.pet.rememberPipScene(state.life.generation)
+        val presence = ai.tama.pet.rememberHabitatPresence(state.life, scene)
         val mood = PetLive.mood(presence = presence, needs = state.needs, aloneHours = state.aloneHours)
-        ai.tama.pet.HabitatScreen(state, now, presence, mood.agentMood(), mood.labelRes(), onBack)
+        ai.tama.pet.HabitatScreen(state, now, presence, mood.agentMood(), mood.labelRes(), scene, onBack)
         return
     }
     val activeSessions by SessionActivityTracker.activeSessions.collectAsState()

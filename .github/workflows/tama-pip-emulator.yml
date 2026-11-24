@@ -8,11 +8,13 @@ on:
       - 'scripts/android/tama-pip-emulator.sh'
       - 'scripts/android/start-pip-guest.sh'
       - 'scripts/android/pack-pip-evidence.py'
+      - 'scripts/android/build-pip-egg-fixture.py'
       - 'android/src/android/app/src/tamaTest/assets/pip/**'
       - 'android/src/android/app/src/main/java/ai/tama/pet/**'
       - 'android/src/android/app/src/main/java/io/github/nanomuse/pet/**'
       - 'android/src/android/app/src/test/java/ai/tama/pet/**'
-      - 'android/src/android/app/src/androidTest/java/io/github/nanomuse/isolated/PipPresenceInstrumentedTest.kt'
+      - 'android/src/android/app/src/androidTest/java/io/github/nanomuse/isolated/Pip*InstrumentedTest.kt'
+      - 'android/src/android/app/src/androidTest/assets/pip-approved/**'
       - 'android/src/android/app/src/androidTest/java/io/github/nanomuse/pet/**'
 
 permissions:
@@ -109,15 +111,20 @@ jobs:
           fetch_tool ffmpeg 4.1.0 b836abe532912ae6c3388dbe713952af293a3d005fc9e4d34d52f14da99dda71
           fetch_tool ffprobe 5.2.0 8b6b2e34bad5ea7cfbe1914185145f514f620f24203a1a421e8d00a698bf8e61
           printf '%s\n' "$tools" >> "$GITHUB_PATH"
-      - name: Compare the Android control scene and record the actual Habitat
+      - name: Record the real Habitat and the isolated egg scene
         timeout-minutes: 17
         run: bash scripts/android/start-pip-guest.sh
+      - name: Remove the temporary debug APKs from this runner
+        if: ${{ always() }}
+        working-directory: android/src/android/app
+        run: |
+          rm -f -- build/outputs/apk/tamaTest/*.apk build/outputs/apk/androidTest/tamaTest/*.apk
       - name: Report sanitized timing and test facts
         if: ${{ !cancelled() }}
         id: pip_report
         run: |
           d="$RUNNER_TEMP/tama-pip-evidence"
-          for f in test-summary metrics cues; do
+          for f in test-summary metrics cues egg-metrics egg-cues; do
             if [[ ! -s "$d/$f.txt" ]]; then continue; fi
             value=$(<"$d/$f.txt")
             printf '::notice title=tama-pip-%s::%s\n' "$f" "${value//$'\n'/%0A}"
@@ -125,6 +132,14 @@ jobs:
           if [[ -f "$d/capture-verified" ]]; then
             echo 'media=true' >> "$GITHUB_OUTPUT"
             if [[ -s "$d/portable.json" ]]; then echo 'compact=true' >> "$GITHUB_OUTPUT"; fi
+          else
+            rm -f -- "$d/pip-habitat-60s.mp4" "$d/pip-habitat-interacoes.mp4"
+          fi
+          if [[ -f "$d/egg-capture-verified" ]]; then
+            echo 'media=true' >> "$GITHUB_OUTPUT"
+            if [[ -s "$d/egg-portable.json" ]]; then echo 'egg-compact=true' >> "$GITHUB_OUTPUT"; fi
+          else
+            rm -f -- "$d/pip-ovo-e-eclosao.mp4"
           fi
       - name: Retain the synthetic emulator video, never APKs
         if: ${{ !cancelled() && steps.pip_report.outputs.media == 'true' }}
@@ -136,6 +151,9 @@ jobs:
           path: |
             ${{ runner.temp }}/tama-pip-evidence/pip-habitat-60s.mp4
             ${{ runner.temp }}/tama-pip-evidence/pip-habitat-interacoes.mp4
+            ${{ runner.temp }}/tama-pip-evidence/pip-ovo-e-eclosao.mp4
+            ${{ runner.temp }}/tama-pip-evidence/egg-metrics.txt
+            ${{ runner.temp }}/tama-pip-evidence/egg-cues.txt
             ${{ runner.temp }}/tama-pip-evidence/test-summary.txt
             ${{ runner.temp }}/tama-pip-evidence/metrics.txt
             ${{ runner.temp }}/tama-pip-evidence/cues.txt
@@ -157,3 +175,18 @@ jobs:
       - name: Expose compact verified video, part 6 of up to 6
         if: ${{ !cancelled() && steps.pip_report.outputs.compact == 'true' }}
         run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/portable.json" 5
+      - name: Expose compact egg rehearsal, part 1 of up to 5
+        if: ${{ !cancelled() && steps.pip_report.outputs.egg-compact == 'true' }}
+        run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/egg-portable.json" 0 --egg
+      - name: Expose compact egg rehearsal, part 2 of up to 5
+        if: ${{ !cancelled() && steps.pip_report.outputs.egg-compact == 'true' }}
+        run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/egg-portable.json" 1 --egg
+      - name: Expose compact egg rehearsal, part 3 of up to 5
+        if: ${{ !cancelled() && steps.pip_report.outputs.egg-compact == 'true' }}
+        run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/egg-portable.json" 2 --egg
+      - name: Expose compact egg rehearsal, part 4 of up to 5
+        if: ${{ !cancelled() && steps.pip_report.outputs.egg-compact == 'true' }}
+        run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/egg-portable.json" 3 --egg
+      - name: Expose compact egg rehearsal, part 5 of up to 5
+        if: ${{ !cancelled() && steps.pip_report.outputs.egg-compact == 'true' }}
+        run: python3 scripts/android/pack-pip-evidence.py emit "$RUNNER_TEMP/tama-pip-evidence/egg-portable.json" 4 --egg

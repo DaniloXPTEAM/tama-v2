@@ -59,6 +59,9 @@ import kotlinx.coroutines.isActive
 internal const val PIP_FIGURE_TAG = "habitat_pip_figure"
 internal val PipPoseKey = SemanticsPropertyKey<PipPose>("HabitatPetPose")
 internal val PipMotionRunningKey = SemanticsPropertyKey<Boolean>("HabitatPetMotionRunning")
+internal val PipGestureKey = SemanticsPropertyKey<PipGesture>("HabitatPetGesture")
+internal val PipApprovedPoseKey = SemanticsPropertyKey<PipApprovedPose>("HabitatPetApprovedPose")
+internal enum class PipApprovedPose { NEUTRAL, SEATED, AIRBORNE }
 
 /** Shared by the room card and the expanded room. Opening the latter doesn't replay an outcome. */
 @Stable
@@ -68,6 +71,10 @@ internal class PipScene(seed: Long) {
     private var version by mutableIntStateOf(0)
     private var placementVersion by mutableIntStateOf(0)
     private var contactVersion by mutableIntStateOf(0)
+    var gesture by mutableStateOf<PipGesture?>(null)
+        private set
+    var approvedPose by mutableStateOf(PipApprovedPose.NEUTRAL)
+        private set
     private var owner: Any? = null
     private var roomAvailable = false
     private var assets: AssetManager? = null
@@ -109,7 +116,16 @@ internal class PipScene(seed: Long) {
         room.bathe()
     }
 
+    fun confirmSuccess() {
+        // Only a result received while the Pip clock is visible can start a hop. Do not queue it
+        // under a panel, a custom look, a paused screen or a reduced-motion pose.
+        if (roomAvailable) motion.confirmSuccess()
+    }
+
+    fun cancelCelebration() = motion.cancelCelebration()
+
     fun play(owner: Any, pip: Boolean) {
+        if (this.owner !== owner) motion.park()
         this.owner = owner
         roomAvailable = pip
     }
@@ -118,7 +134,9 @@ internal class PipScene(seed: Long) {
         if (this.owner !== owner) return
         this.owner = null
         roomAvailable = false
-        motion.clearTouch()
+        motion.park()
+        gesture = null
+        approvedPose = PipApprovedPose.NEUTRAL
         room.park()
         walk?.reset()
         contactVersion++
@@ -138,11 +156,22 @@ internal class PipScene(seed: Long) {
             walk?.step(dt, projection, floor, block)
             val moved = x != block.x || y != block.y || scale != block.scale
             if (moved) placementVersion++
-            motion.step(dt, pose, needs.bond, curiosity)
+            motion.step(
+                dt, pose, needs.bond, curiosity, seat = block.seat,
+                grounded = walk?.stopped != false, hasEnergy = needs.energy >= PetNeeds.CONTENT_THRESHOLD,
+            )
+            val nextGesture = motion.gesturePlaying
+            if (gesture != nextGesture) gesture = nextGesture
+            val nextDisplay = when {
+                motion.frame.lift > .010f -> PipApprovedPose.AIRBORNE
+                motion.frame.seat > .73f -> PipApprovedPose.SEATED
+                else -> PipApprovedPose.NEUTRAL
+            }
+            if (approvedPose != nextDisplay) approvedPose = nextDisplay
             if (moved || activeFeet || walk?.stopped == false || hadCue || block.cueOpacity > .02f ||
                 beforeLift != motion.frame.lift) contactVersion++
         } else {
-            motion.step(dt, pose, needs.bond, curiosity)
+            motion.step(dt, pose, needs.bond, curiosity, customAvatar = true)
         }
         version++
     }
@@ -280,6 +309,10 @@ internal fun PipFigure(
             if (pip) contentDescription = faceLabel
             this[PipPoseKey] = pose
             this[PipMotionRunningKey] = animate
+            if (pip && animate) {
+                this[PipApprovedPoseKey] = scene.approvedPose
+                scene.gesture?.let { this[PipGestureKey] = it }
+            }
             if (active && (!pip || pose.resting)) {
                 role = Role.Button
                 onClick(touchLabel) { currentTouch(0f, 0f, false) }

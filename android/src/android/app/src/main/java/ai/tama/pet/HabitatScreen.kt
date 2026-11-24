@@ -128,6 +128,7 @@ internal fun HabitatScreen(
     presence: PetLive.Presence,
     mood: AgentMood,
     moodLabel: Int,
+    scene: PipScene,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -144,7 +145,6 @@ internal fun HabitatScreen(
     var panel by rememberSaveable(state.life.generation) { mutableStateOf<HabitatPanel?>(null) }
     var expanded by rememberSaveable(state.life.generation) { mutableStateOf(false) }
     var bath by remember(state.life.generation) { mutableIntStateOf(0) }
-    val scene = rememberPipScene(state.life.generation)
     val pose = PipPose.from(state.needs, state.aloneHours, presence)
     val photo = photoFile.takeIf { hasPhoto }
     val pip = showsPip(appearance.look)

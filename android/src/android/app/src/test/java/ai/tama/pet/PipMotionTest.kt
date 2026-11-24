@@ -112,20 +112,35 @@ class PipMotionTest {
         assertEquals(0f, sleeping.frame.lift, 0f)
     }
 
-    @Test fun successHasTwoBoundedBeatsWhileErrorAndStopDoNotCelebrate() {
+    @Test fun confirmedSuccessHasOneTakeoffLandingAndRecoveryWhileErrorAndStopDoNotCelebrate() {
         val motion = PipMotion(42)
         repeat(20) { motion.step(33L, PipPose.WORKING, 65, 53) }
         assertTrue(motion.frame.headX > .006f)
+        repeat(3) { // A pleased expression without an event does not trigger the hop.
+            motion.step(33L, PipPose.PLEASED, 65, 53)
+            assertEquals(0f, motion.frame.lift, 0f)
+        }
+        motion.confirmSuccess()
         var hops = 0
         var wasUp = false
-        repeat(70) {
-            motion.step(33L, PipPose.PLEASED, 65, 53)
-            val up = motion.frame.lift > .009f
+        var phases = ""
+        repeat(110) {
+            motion.step(24L, PipPose.PLEASED, 65, 53)
+            val frame = motion.frame
+            val up = frame.lift > 0f
             if (up && !wasUp) hops++
             wasUp = up
+            val phase = when {
+                up -> "A"
+                frame.crouch > .20f -> "C"
+                else -> "_"
+            }
+            if (!phases.endsWith(phase)) phases += phase
         }
-        assertEquals(2, hops)
+        assertEquals(1, hops)
+        assertTrue("compress, fly, land and settle: $phases", Regex("_C_?A_?C_").matches(phases))
         assertEquals(0f, motion.frame.lift, 0f)
+        assertEquals(0f, motion.frame.crouch, 0f)
         repeat(20) {
             motion.step(33L, PipPose.WINCED, 65, 53)
             assertTrue(motion.frame.lift <= 0f)
@@ -136,6 +151,47 @@ class PipMotionTest {
             motion.step(33L, PipPose.CONTENT, 65, 53)
             assertEquals(0f, motion.frame.lift, 0f)
         }
+    }
+
+    @Test fun parkingExpiryAndTirednessDoNotQueueHopsOrRepeatThemOnReturn() {
+        val motion = PipMotion(51)
+        fun step(grounded: Boolean, energetic: Boolean = true) {
+            motion.step(33L, PipPose.PLEASED, 80, 55, grounded = grounded, hasEnergy = energetic)
+        }
+        fun staysOnFloor(grounded: Boolean, energetic: Boolean = true) = repeat(45) {
+            step(grounded, energetic)
+            assertEquals(0f, motion.frame.lift, 0f)
+        }
+        motion.confirmSuccess()
+        staysOnFloor(false)
+        staysOnFloor(true) // feet set down only after the fresh result window
+        motion.confirmSuccess()
+        staysOnFloor(true, energetic = false)
+        staysOnFloor(true) // regaining energy is not a new result
+        motion.confirmSuccess()
+        repeat(13) { step(true) }
+        assertTrue(motion.frame.lift > 0f)
+        motion.park()
+        staysOnFloor(true)
+        motion.confirmSuccess()
+        motion.cancelCelebration()
+        staysOnFloor(true)
+    }
+
+    @Test fun sittingUsesASoftBlendAndGivesWayToAttentionAndSleep() {
+        val motion = PipMotion(45)
+        repeat(40) { motion.step(33L, PipPose.CONTENT, 80, 70, seat = 1f) }
+        assertTrue(motion.frame.seat > .99f)
+        assertEquals(0f, motion.frame.lift, 0f)
+        motion.touch(-.7f, -.4f, PipGesture.TAP)
+        repeat(10) { motion.step(33L, PipPose.CONTENT, 80, 70) }
+        assertEquals(PipGesture.TAP, motion.gesturePlaying)
+        assertTrue(motion.frame.headY < -.012f)
+        repeat(35) { motion.step(33L, PipPose.WORKING, 80, 70, seat = 1f) }
+        assertEquals(0f, motion.frame.seat, 0f)
+        assertEquals(null, motion.gesturePlaying)
+        repeat(35) { motion.step(33L, PipPose.DOZING, 80, 70, seat = 1f) }
+        assertEquals(0f, motion.frame.seat, 0f)
     }
 
     @Test fun returningRaisesTheHeadButDoesNotInventAnOutcome() {

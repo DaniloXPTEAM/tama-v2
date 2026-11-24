@@ -8,6 +8,18 @@ O Habitat é a tela do pet no pacote Android `ai.tama.assistant.tamav2test`. Abr
 
 No Habitat, o botão **Avatar** troca apenas a figura exibida neste cenário. Você pode manter o avatar do perfil, escolher o Pip original ou experimentar um dos quatro retratos prontos no app. Esses retratos são estáticos. A seleção fica salva no Test sem adotar, gerar ou sincronizar um avatar, nem substituir a foto, o emoji ou os clipes do perfil.
 
+## Primeiro lote de poses do Pip
+
+O Pip acordado alterna caminhadas, observação e pausas em repouso, sem repetir um clipe de sentar a
+cada volta. As fases bípedes flexionam as patas e sentam; a quadrúpede se acomoda sobre quatro
+apoios. Com energia para brincar, um sucesso registrado durante a exibição do Pip pode causar um
+salto curto, pouso e recuperação. Falha, Stop, reabertura e toque não disparam esse salto. Sono e
+cansaço não reproduzem a comemoração. Não mudou o avatar do perfil nem o Android Normal.
+
+O ovo intacto, o aviso e a eclosão são uma **fixture isolada do emulador**, sem acesso no app.
+Despertar continua sendo uma fase já nascida. Não há incubação, escolha de espécie ou mudança no
+memorial e nas gerações reais. Veja [o primeiro lote e seu ensaio](TAMA_V2_PIP_LOTE_APROVADO.md).
+
 ## Da P1 ao cenário habitado
 
 A P1 trouxe respiração, piscada e reações, mas mantinha o Pip praticamente fixo. As seis imagens mostram o Pip em uma pose de três quartos, com patas sobrepostas e uma sombra clara pintada. A malha muda pequenas regiões da figura; não fornece passos articulados ou vistas de outros ângulos. Na rodada anterior, as artes, a malha, as curvas da animação corporal e os clipes do perfil permanecem os mesmos. A mudança está no cenário: o ponto de contato, a escala por distância e a sombra acompanham a silhueta enquanto ela se desloca. Não é uma marcha nova.
@@ -21,7 +33,7 @@ A P1 trouxe respiração, piscada e reações, mas mantinha o Pip praticamente f
 
 Pip cumprimenta na reentrada. Há uma única rotina de cena enquanto ele está visível em primeiro plano, inclusive na ampliação. Ela reutiliza a figura e a sombra, limita a frequência e para quando a cena sai de vista ou é coberta. Com a redução de movimento ligada, não há passeios e o toque ainda tem retorno visual estático. Caminhar, explorar ou tocar não concedem XP, não recuperam necessidades e não escrevem memória. Os cuidados explícitos continuam com as regras existentes.
 
-**Ovo.** Despertar já é a primeira fase do Pip nascido. Não há estado nem arte oficial de ovo no app. Um ovo saltitante dependeria de aprovar uma apresentação à parte; esta revisão não cria incubação, não muda o nascimento e não altera nenhuma das seis fases.
+**Ciclo real.** Despertar já é a primeira fase do Pip nascido. O Habitat não cria incubação nem muda o nascimento ou as seis fases.
 
 ### Verificação
 
