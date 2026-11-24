@@ -4,6 +4,8 @@ All notable changes to nanoMuse. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+- Let standalone edits in Android Test use an unambiguous, local photo already in the same chat, with a thumbnail and a fresh one-time approval. Answered the reported editing and price questions locally and kept older pixels out of new chat requests.
+
 - Routed requests to put the same person in a new outfit to the Android Test reference editor. Let a photo edit started from a previous message add a new turn with the visible attachment, without replacing chat history.
 
 - Let explicitly approved Agnes image requests in Android Test reach the provider without local price guesses or a cached refusal. Reported explicit payment refusals without a retry or model switch.

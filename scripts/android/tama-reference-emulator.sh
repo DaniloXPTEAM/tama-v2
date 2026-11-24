@@ -42,7 +42,15 @@ reverse=$(adb_guest reverse --list 2>/dev/null) || refuse_guest 'Could not check
 [[ -z "$reverse" ]] || refuse_guest 'Unexpected reverse port'
 packages=$(adb_guest shell pm list packages 2>/dev/null | tr -d '\r') || refuse_guest 'Package service not ready'
 ! grep -Eq '^package:ai\.tama\.assistant(\.|$)' <<< "$packages" || refuse_guest 'Not a clean emulator installation'
-adb_guest shell wm dismiss-keyguard >/dev/null 2>&1 || refuse_guest 'Could not unlock the test guest'
+# Compose actions do not necessarily count as physical touches. On a cold guest
+# the display can go idle during the suite, invalidating screenshots and clipboard
+# reads even while the test still sees an attached Compose tree.
+adb_guest shell 'settings put system screen_off_timeout 2147483647 && svc power stayon true' >/dev/null 2>&1 ||
+    refuse_guest 'Could not keep the disposable display on'
+wake_guest() {
+    adb_guest shell 'input keyevent 224 && wm dismiss-keyguard' >/dev/null 2>&1
+}
+wake_guest || refuse_guest 'Could not unlock the test guest'
 
 out="$RUNNER_TEMP/tama-reference-evidence"
 mkdir -- "$out"
@@ -82,6 +90,7 @@ fail=0
 run_test() {
     local target="$1" clazz="$2" label="$3" run_status=0
     check_fence
+    wake_guest || { printf '::error title=Emulator display::Could not wake the disposable guest before %s.\n' "$label"; exit 1; }
     timeout 275 adb -s "$serial" shell am instrument -w -r -e tama_isolated true -e class "$clazz" \
         "$target.test/androidx.test.runner.AndroidJUnitRunner" > "$raw/$label.log" 2>&1 || run_status=$?
     python3 - "$raw/$label.log" "$label" "$run_status" "$out/$label.log" <<'PY' || fail=1
