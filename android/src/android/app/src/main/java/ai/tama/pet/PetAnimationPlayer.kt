@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package ai.tama.pet
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.AssetManager
 import android.graphics.Canvas
@@ -17,6 +18,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,12 +29,15 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.viewinterop.AndroidView
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.withContext
 
 /** The artwork, including its anchor, is baked on a common square canvas. No user/profile paths. */
@@ -40,14 +48,63 @@ internal data class PetGifAsset(val assets: AssetManager, val file: String, val 
     }
 }
 
-internal class PetClipSession(val media: Map<PetClip, PetGifAsset>) {
+internal class PetClipSession(media: Map<PetClip, PetGifAsset>) {
+    val media = media.toMap()
     val controller = PetAnimationController(media.keys)
 }
 
 // No released library is registered until the compositing/age art is reviewed. The instrumented
 // Test Habitat can register its own fixtures without copying them into either production APK.
 internal val PetClipVisibleKey = SemanticsPropertyKey<PetClip>("PetClipVisible")
-internal val LocalPipClipLibrary = staticCompositionLocalOf<Map<PetGrowthStage?, Map<PetClip, PetGifAsset>>> { emptyMap() }
+internal data class PetClipCatalogKey(val species: PetWorldSpecies, val stage: PetGrowthStage)
+internal val LocalPipClipLibrary = staticCompositionLocalOf<Map<PetClipCatalogKey, Map<PetClip, PetGifAsset>>> { emptyMap() }
+
+/** A single lifecycle owner for idle, care and egg clips. A missing clip uses the supplied poster. */
+@Composable
+internal fun PetClipActor(
+    session: PetClipSession,
+    ambient: PetClip,
+    active: Boolean,
+    vary: Boolean,
+    modifier: Modifier = Modifier,
+    onHatchFinished: () -> Unit = {},
+    poster: @Composable () -> Unit,
+) {
+    val owner = remember { Any() }
+    val controller = session.controller
+    val completeHatch by rememberUpdatedState(onHatchFinished)
+    var motion by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        val scale = currentCoroutineContext()[MotionDurationScale]
+        snapshotFlow { (scale?.scaleFactor ?: 1f) > 0f && ValueAnimator.areAnimatorsEnabled() }.collect { motion = it }
+    }
+    val focused = active && motion && nativePetGifAvailable()
+    DisposableEffect(controller, focused) {
+        if (focused) controller.attach(owner, ambient)
+        onDispose {
+            if (focused && controller.detach(owner) == PetClip.EGG_HATCH) completeHatch()
+        }
+    }
+    SideEffect { if (focused) controller.ambient(owner, ambient) }
+    val current by controller.playback.collectAsState()
+    val item = current?.takeIf { focused && it.owner === owner }
+    val media = item?.let { session.media[it.clip] }
+    var variationIndex by remember(session, focused) { mutableIntStateOf(0) }
+    LaunchedEffect(session, item, vary) {
+        if (vary && item != null && media != null && (item.clip == PetClip.IDLE || item.clip == PetClip.EGG_IDLE)) {
+            // Wait at least a whole idle loop. This is a visual hold, not the incubation clock.
+            delay(maxOf(media.durationMs, 5_000L) + (variationIndex % 3) * 1400L)
+            if (controller.vary(item, variationIndex)) ++variationIndex
+        }
+    }
+    Box(modifier) {
+        if (nativePetGifAvailable() && item != null && media != null) {
+            PetAnimationPlayer(media, item, Modifier.matchParentSize(), onFinished = { playback, failed ->
+                if (controller.finished(playback, failed) && playback.clip == PetClip.EGG_HATCH) completeHatch()
+            }, poster = poster)
+        } else poster()
+    }
+}
 
 /**
  * Playback/stand-in split adapted from AgentAvatar.kt:LoopingClip. A single view replaces the held
@@ -60,14 +117,12 @@ internal fun PetAnimationPlayer(
     asset: PetGifAsset,
     playback: PetPlayback,
     modifier: Modifier = Modifier,
-    onFrame: (PetPlayback) -> Unit = {},
     onFinished: (PetPlayback, Boolean) -> Unit,
     poster: @Composable () -> Unit,
 ) {
     var video by remember { mutableStateOf<PetGifView?>(null) }
     var visibleFrame by remember(video) { mutableStateOf<PetPlayback?>(null) }
     val finished by rememberUpdatedState(onFinished)
-    val frame by rememberUpdatedState(onFrame)
     DisposableEffect(video) {
         val current = video
         onDispose { current?.release() }
@@ -82,7 +137,6 @@ internal fun PetAnimationPlayer(
         }
         view.play(next, playback.clip.loop, {
             visibleFrame = playback
-            frame(playback)
         }, { finished(playback, false) })
         // Native onAnimationEnd is authoritative; a missing callback must not wedge the queue.
         if (!playback.clip.loop) {

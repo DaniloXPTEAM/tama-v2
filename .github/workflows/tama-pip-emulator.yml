@@ -9,6 +9,7 @@ on:
       - 'scripts/android/start-pip-guest.sh'
       - 'scripts/android/pack-pip-evidence.py'
       - 'scripts/android/build-pip-egg-fixture.py'
+      - 'scripts/android/build-pip-clip-probe.py'
       - 'scripts/android/build-pip-decoder-probe.py'
       - 'scripts/android/build-pip-upgrade-baseline.sh'
       - 'android/src/android/app/build.gradle.kts'

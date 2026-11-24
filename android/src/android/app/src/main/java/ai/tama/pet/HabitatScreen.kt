@@ -53,6 +53,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -68,6 +69,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -82,6 +85,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.openminis.app.R
 import io.github.nanomuse.pet.LevelCard
 import io.github.nanomuse.pet.NeedsCard
@@ -124,10 +129,34 @@ private enum class HabitatCare(val title: Int, val icon: ImageVector, val tint: 
 
 internal enum class PipIncubationBeat { WAITING, NOTICE, READY, HATCHING }
 
-// The preview supplies reviewed source art only in instrumentation, not in the installed Test UI.
+internal typealias PipIncubationActor = @Composable (poster: @Composable () -> Unit) -> Unit
+
+// The preview supplies its source art and controls only in instrumentation, not the installed Test UI.
 internal val LocalPipIncubation = staticCompositionLocalOf<
-    (@Composable (PipIncubationBeat, () -> Unit, () -> Unit) -> Unit)?
+    (@Composable (PipIncubationBeat, () -> Unit, () -> Unit, PipIncubationActor?) -> Unit)?
 > { null }
+
+@Composable
+private fun HabitatEggActor(
+    egg: PetClipSession,
+    beat: PipIncubationBeat,
+    front: Boolean,
+    finished: () -> Unit,
+    poster: @Composable () -> Unit,
+) {
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    var visible by remember(egg) { mutableStateOf(false) }
+    PetClipActor(
+        egg, PetClip.EGG_IDLE,
+        active = visible && front && lifecycle.isAtLeast(Lifecycle.State.RESUMED),
+        vary = beat == PipIncubationBeat.WAITING || beat == PipIncubationBeat.NOTICE,
+        modifier = Modifier.fillMaxSize().onGloballyPositioned {
+            val bounds = it.boundsInWindow()
+            visible = bounds.width > 1f && bounds.height > 1f
+        },
+        onHatchFinished = finished, poster = poster,
+    )
+}
 
 /** Bespoke presentation in Android Test; the caller owns the existing life and visibility loop. */
 @Composable
@@ -163,9 +192,19 @@ internal fun HabitatScreen(
     val creature = state.world
     var playingBirth by remember(creature?.id) { mutableStateOf(false) }
     val showCare = state.allowsCare && !playingBirth
-    val clipMedia = LocalPipClipLibrary.current[creature?.stage].takeIf { pip && showCare && nativePetGifAvailable() }
-    val clips = remember(state.life.generation, creature?.stage, clipMedia) {
-        clipMedia?.takeIf { it.isNotEmpty() }?.let(::PetClipSession)
+    val catalog = LocalPipClipLibrary.current
+    val bodyMedia = if (pip && showCare && nativePetGifAvailable()) creature?.stage?.let {
+        catalog[PetClipCatalogKey(creature.species, it)]
+    } else null
+    val clips = remember(creature?.id, creature?.stage, bodyMedia) {
+        bodyMedia?.takeIf { it.isNotEmpty() }?.let(::PetClipSession)
+    }
+    // The same egg session stays mounted across the committed EGG -> HATCHLING transition.
+    val eggMedia = if (incubation != null && nativePetGifAvailable()) creature?.let {
+        catalog[PetClipCatalogKey(it.species, PetGrowthStage.EGG)]
+    } else null
+    val eggClips = remember(creature?.id, eggMedia) {
+        eggMedia?.takeIf { PetClip.EGG_IDLE in it && PetClip.EGG_HATCH in it }?.let(::PetClipSession)
     }
     val feedingMs = timing?.deathAt(state.life.lastFedAt)?.let { (it - now).coerceAtLeast(0) }
 
@@ -236,12 +275,15 @@ internal fun HabitatScreen(
                             }
                             Box(Modifier.fillMaxWidth().aspectRatio(sceneRatio).clip(RoundedCornerShape(24.dp))) {
                                 HabitatRoomArt(appearance.visibleRoom(hasPhoto), photo, revision, Modifier.matchParentSize())
+                                val actor: PipIncubationActor? = if (eggClips == null) null else { poster ->
+                                    HabitatEggActor(eggClips, beat, panel == null, { playingBirth = false }, poster)
+                                }
                                 incubation(beat, {
-                                    // Persist the birth before the first frame. No animation flag on disk.
+                                    // Persist the birth first, even if motion is disabled or the decoder fails.
                                     if (beat == PipIncubationBeat.READY && PetStore.hatch(context, creature.id)) {
-                                        playingBirth = true
+                                        playingBirth = eggClips?.controller?.afterHatchCommitted() ?: true
                                     }
-                                }, { playingBirth = false })
+                                }, { playingBirth = false }, actor)
                             }
                             PetArchiveCard(state.archives)
                         }
@@ -254,7 +296,7 @@ internal fun HabitatScreen(
                                 onExpand = { expanded = true }, modifier = Modifier.fillMaxWidth().aspectRatio(sceneRatio),
                             )
                         }
-                        if (pip) Text(
+                        if (pip && clips == null) Text(
                             stringResource(R.string.nm_habitat_room_gesture), fontSize = 11.sp,
                             color = palette.muted, lineHeight = 14.sp, modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
                         )

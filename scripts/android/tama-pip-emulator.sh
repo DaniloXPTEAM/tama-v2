@@ -178,6 +178,7 @@ if [[ $clips_only == true ]]; then
     probe=io.github.nanomuse.isolated.PipClipPlaybackInstrumentedTest
     fail=0
     run_test clips-habitat "$clip#careReceiptsPlayOnceAndReturnToIdle,$clip#pauseCancelsAnEventAndResumeDoesNotReplayIt" 2 || fail=1
+    run_test clips-egg io.github.nanomuse.isolated.PipClipEggInstrumentedTest 2 || fail=1
     guest shell settings put global animator_duration_scale 0
     run_test clips-reduced "$clip#reducedMotionKeepsCareButNeverStartsTheDecoder" 1 || fail=1
     guest shell settings put global animator_duration_scale 1

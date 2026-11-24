@@ -2,6 +2,7 @@ package io.github.nanomuse.isolated
 
 import ai.tama.pet.LocalPipIncubation
 import ai.tama.pet.PetGrowthStage
+import ai.tama.pet.PipIncubationActor
 import ai.tama.pet.PipIncubationBeat
 import android.animation.ValueAnimator
 import android.content.Intent
@@ -60,17 +61,36 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-private const val WAIT = "Ovo em incubação"
-private const val WORLD_NOTICE = "Seu companheiro está prestes a nascer."
-private const val HATCH = "Acompanhar nascimento"
+internal const val WORLD_EGG_WAIT = "Ovo em incubação"
+internal const val WORLD_NOTICE = "Seu companheiro está prestes a nascer."
+internal const val WORLD_HATCH = "Acompanhar nascimento"
 private const val BABY = "Filhote"
 private const val JUVENILE = "Juvenil"
 private const val ADULT = "Adulto"
 
 /** The source art is in the test APK; start/consumption and all care are handled by PetScreen. */
 @Composable
-private fun WorldEgg(art: EggArt, beat: PipIncubationBeat, hatch: () -> Unit, finished: () -> Unit) {
-    val hatching = beat == PipIncubationBeat.HATCHING
+internal fun WorldEgg(
+    art: EggArt, beat: PipIncubationBeat, hatch: () -> Unit, finished: () -> Unit,
+    actor: PipIncubationActor?,
+) {
+    Box(Modifier.fillMaxSize()) {
+        if (actor != null) actor { EggArtwork(art.egg, Modifier.fillMaxSize()) { 0 } }
+        else WorldEggAtlas(art, beat == PipIncubationBeat.HATCHING, finished, Modifier.matchParentSize())
+        Column(Modifier.align(Alignment.TopStart).padding(8.dp)) {
+            EggLabel(when (beat) {
+                PipIncubationBeat.WAITING -> WORLD_EGG_WAIT
+                PipIncubationBeat.NOTICE -> WORLD_NOTICE
+                PipIncubationBeat.READY -> "Prazo cumprido"
+                PipIncubationBeat.HATCHING -> "Eclosão única"
+            })
+            if (beat == PipIncubationBeat.READY) Button(onClick = hatch) { Text(WORLD_HATCH) }
+        }
+    }
+}
+
+@Composable
+private fun WorldEggAtlas(art: EggArt, hatching: Boolean, finished: () -> Unit, modifier: Modifier) {
     val clip = if (hatching) art.hatch else art.egg
     var frame by remember(clip) { mutableIntStateOf(0) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -92,18 +112,7 @@ private fun WorldEgg(art: EggArt, beat: PipIncubationBeat, hatch: () -> Unit, fi
             }
         }
     }
-    Box(Modifier.fillMaxSize()) {
-        EggArtwork(clip, Modifier.matchParentSize()) { frame }
-        Column(Modifier.align(Alignment.TopStart).padding(8.dp)) {
-            EggLabel(when (beat) {
-                PipIncubationBeat.WAITING -> WAIT
-                PipIncubationBeat.NOTICE -> WORLD_NOTICE
-                PipIncubationBeat.READY -> "Prazo cumprido"
-                PipIncubationBeat.HATCHING -> "Eclosão única"
-            })
-            if (beat == PipIncubationBeat.READY) Button(onClick = hatch) { Text(HATCH) }
-        }
-    }
+    EggArtwork(clip, modifier) { frame }
 }
 
 @Composable
@@ -142,9 +151,8 @@ class PipWorldHabitatInstrumentedTest {
     private fun open(): ComponentActivity {
         val intent = Intent(target, ComponentActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val host = instrumentation.startActivitySync(intent) as ComponentActivity
-        val eggContent: @Composable (PipIncubationBeat, () -> Unit, () -> Unit) -> Unit = { beat, hatch, finished ->
-            WorldEgg(art, beat, hatch, finished)
-        }
+        val eggContent: @Composable (PipIncubationBeat, () -> Unit, () -> Unit, PipIncubationActor?) -> Unit =
+            { beat, hatch, finished, actor -> WorldEgg(art, beat, hatch, finished, actor) }
         instrumentation.runOnMainSync {
             PetStore.load(fixture)
             host.setContent {
@@ -207,7 +215,7 @@ class PipWorldHabitatInstrumentedTest {
         PetStore.forgetForTests()
         var host = open()
         try {
-            val nestTop = Rect().also(visible(WAIT)::getBoundsInScreen).top
+            val nestTop = Rect().also(visible(WORLD_EGG_WAIT)::getBoundsInScreen).top
             val egg = checkNotNull(PetStore.state.value.world)
             assertEquals(PetGrowthStage.EGG, egg.stage)
             val at = checkNotNull(egg.hatchAt)
@@ -226,9 +234,9 @@ class PipWorldHabitatInstrumentedTest {
                 visible(WORLD_NOTICE)
                 cue("AVISO", 2_200L)
                 clock.value = at
-                visible(HATCH)
+                visible(WORLD_HATCH)
                 cue("PRONTO", 1_600L)
-                tap(HATCH)
+                tap(WORLD_HATCH)
                 assertEquals("The incubation area must not shift when the hatch is committed", nestTop,
                     Rect().also(visible("Eclosão única")::getBoundsInScreen).top)
                 cue("ECLOSAO", 0L)
@@ -285,7 +293,7 @@ class PipWorldHabitatInstrumentedTest {
                 assertEquals(death, PetStore.state.value.life.deathAt)
                 cue("MEMORIAL", 3_000L)
                 clock.value = fixture.worldTiming.memorialEndsAt(death)
-                visible(WAIT)
+                visible(WORLD_EGG_WAIT)
                 val next = PetStore.state.value
                 assertNotEquals(egg.id, next.world?.id)
                 assertEquals(egg.generation + 1, next.life.generation)
@@ -293,7 +301,7 @@ class PipWorldHabitatInstrumentedTest {
                 visible(target.getString(R.string.nm_pet_archive_entry, adult.life.name, adult.life.generation, adult.progress.xp))
                 cue("NOVO_OVO_HISTORICO", 3_000L)
                 clock.value = death + 80 * PetDecay.HOUR_MS
-                visible(HATCH)
+                visible(WORLD_HATCH)
                 assertEquals(next.world, PetStore.state.value.world)
                 assertEquals(next.archives, PetStore.state.value.archives)
                 cue("SEM_DUPLICAR", 2_200L)

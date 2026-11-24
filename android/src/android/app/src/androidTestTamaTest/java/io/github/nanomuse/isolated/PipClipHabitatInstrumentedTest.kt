@@ -2,9 +2,11 @@ package io.github.nanomuse.isolated
 
 import ai.tama.pet.LocalPipClipLibrary
 import ai.tama.pet.PetClip
+import ai.tama.pet.PetClipCatalogKey
 import ai.tama.pet.PetClipVisibleKey
 import ai.tama.pet.PetGifAsset
 import ai.tama.pet.PetGrowthStage
+import ai.tama.pet.PetWorldSpecies
 import android.animation.ValueAnimator
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivityResultRegistryOwner
@@ -52,7 +54,7 @@ class PipClipHabitatInstrumentedTest {
         val hatchAt = checkNotNull(egg.hatchAt)
         clock.value = hatchAt
         assertTrue(PetStore.hatch(fixture, egg.id))
-        clock.value = hatchAt + 8 * 60_000L
+        clock.value = hatchAt + 65 * 60_000L
         PetStore.load(fixture)
     }
 
@@ -65,7 +67,7 @@ class PipClipHabitatInstrumentedTest {
 
     private fun show() {
         val qa = PetGifAsset(runner.context.assets, "pet/clips/qa-receipt.gif", 3_000L)
-        val media = mapOf(PetGrowthStage.HATCHLING as PetGrowthStage? to
+        val media = mapOf(PetClipCatalogKey(PetWorldSpecies.PIP_DRAGON, PetGrowthStage.JUVENILE) to
             listOf(PetClip.IDLE, PetClip.EAT, PetClip.BATH, PetClip.HOP).associateWith { qa })
         compose.setContent {
             val results = checkNotNull(LocalActivityResultRegistryOwner.current)
