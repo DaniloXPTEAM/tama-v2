@@ -19,7 +19,10 @@ import io.github.nanomuse.pet.PetStore
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import org.junit.Assert.*
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -36,6 +39,8 @@ class PipWorldUpgradeInstrumentedTest {
     private val xp = PetLadder.levelStart(35) + 19L
     private val nowHour = PetDecay.HOUR_MS
     private val title = "Synthetic F1 upgrade"
+    private val userParts = """[{"type":"text","value":"Memória sintética antes da atualização."}]"""
+    private val assistantParts = """[{"type":"text","value":"Resposta sintética, sem rede."}]"""
 
     @Before fun isolate() {
         requireIsolatedEmulator()
@@ -51,7 +56,11 @@ class PipWorldUpgradeInstrumentedTest {
         val now = System.currentTimeMillis()
         val app = target.applicationContext as MinisApp
         withTimeout(60_000L) { while (!app.subsystemsReady()) delay(200L) }
-        val chat = app.chatRepository.createSession("synthetic-local", title = title, memoryEnabled = false)
+        val repository = app.chatRepository
+        val chat = repository.createSession("synthetic-local", title = title, memoryEnabled = false)
+        val user = repository.appendMessage(chat.id, "user", userParts)
+        val assistant = repository.appendMessage(chat.id, "assistant", assistantParts)
+        assertEquals(listOf(user.id, assistant.id), repository.loadMessages(chat.id).map { it.id })
         SoulStore.save(target, profile)
         HabitatPreferences.write(target, room)
         assertTrue(target.getSharedPreferences("tama_test_habitat", Context.MODE_PRIVATE).edit()
@@ -75,7 +84,8 @@ class PipWorldUpgradeInstrumentedTest {
         assertFalse(pet.contains("tama.pet.world"))
         assertTrue(witness.edit().putLong("at", now).putInt("uid", Process.myUid()).putInt("pid", Process.myPid())
             .putLong("installed", installTime().firstInstallTime).putLong("updated", installTime().lastUpdateTime)
-            .putString("chat", chat.id).putString("archive", pet.getString("tama.pet.archives_v1", null)).commit())
+            .putString("chat", chat.id).putString("user_message", user.id).putString("assistant_message", assistant.id)
+            .putString("archive", pet.getString("tama.pet.archives_v1", null)).commit())
     }
 
     @Test fun readAfterSameSignerReplacement() = runBlocking {
@@ -95,7 +105,13 @@ class PipWorldUpgradeInstrumentedTest {
         assertEquals(metadata, pet.getString("tama.pet.world", null))
         val app = target.applicationContext as MinisApp
         withTimeout(60_000L) { while (!app.subsystemsReady()) delay(200L) }
-        assertEquals(title, app.chatRepository.getSession(checkNotNull(witness.getString("chat", null)))?.title)
+        val chat = checkNotNull(witness.getString("chat", null))
+        assertEquals(title, app.chatRepository.getSession(chat)?.title)
+        val messages = app.chatRepository.loadMessages(chat)
+        assertEquals(listOf(witness.getString("user_message", null), witness.getString("assistant_message", null)),
+            messages.map { it.id })
+        assertEquals(listOf("user", "assistant"), messages.map { it.role })
+        assertEquals(listOf(userParts, assistantParts), messages.map { it.partsJson })
     }
 
     private fun checkPet(now: Long) {
@@ -115,7 +131,9 @@ class PipWorldUpgradeInstrumentedTest {
         assertEquals(17, state.memory.careCount)
         assertEquals(3L, state.archives.single().life.generation)
         assertEquals(755L, state.archives.single().progress.xp)
-        assertEquals(profile.metadata, SoulStore.load(target)?.metadata)
+        val savedProfile = checkNotNull(SoulStore.load(target))
+        assertEquals(profile.metadata, savedProfile.metadata)
+        assertEquals(profile.body.trimEnd(), savedProfile.body.trimEnd())
         assertEquals(room, HabitatPreferences.read(target))
     }
 }
