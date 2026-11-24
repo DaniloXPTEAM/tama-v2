@@ -14,6 +14,7 @@ import android.graphics.drawable.Animatable
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
+import android.os.Bundle
 import android.os.Debug
 import android.os.ParcelFileDescriptor
 import android.os.Process
@@ -29,6 +30,7 @@ import com.github.penfeizhou.animation.webp.WebPDrawable
 import com.openminis.app.R
 import io.github.nanomuse.pet.PetStage
 import java.io.File
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -75,6 +77,7 @@ class PipWorldProfileInstrumentedTest {
         assertTrue(still.getPixel(128, 128) ushr 24 > 0)
         val rig = timed("decode_and_prepare_mesh") { PipRig.load(app.assets, PetStage.AWAKENING) }
         for (mode in listOf("blank", "room", "bitmap_alpha", "mesh", "native_webp", "apng4android_webp")) {
+            instrumentation.sendStatus(2, Bundle().apply { putString("tama_pip_stage", "PROBE_${mode.uppercase(Locale.ROOT)}") })
             val drawable = when (mode) {
                 "native_webp" -> timed("prepare_native") {
                     ImageDecoder.decodeDrawable(ImageDecoder.createSource(assets, file)) as AnimatedImageDrawable
@@ -199,7 +202,10 @@ class PipWorldProfileInstrumentedTest {
             bounds.set(0, 0, w, h)
             val size = minOf(w, h) / 2
             actorBounds.set((w - size) / 2, (h - size) / 2, (w + size) / 2, (h + size) / 2)
-            actor?.bounds = actorBounds
+            // APNG4Android setBounds scales its matrix but draws at the canvas origin. Give
+            // both players local bounds and the same canvas translation; otherwise the visible
+            // actor comparison can sample the room while APNG is actually drawing at (0, 0).
+            actor?.setBounds(0, 0, actorBounds.width(), actorBounds.height())
         }
 
         override fun onDraw(canvas: Canvas) {
@@ -213,7 +219,12 @@ class PipWorldProfileInstrumentedTest {
                     if (draws % 12 == 0) .8f else 0f, null)
                 canvas.restoreToCount(save)
             } else if (still != null) canvas.drawBitmap(still, null, actorBounds, paint)
-            else actor?.draw(canvas)
+            else if (actor != null) {
+                val save = canvas.save()
+                canvas.translate(actorBounds.left.toFloat(), actorBounds.top.toFloat())
+                actor.draw(canvas)
+                canvas.restoreToCount(save)
+            }
             draws++
             drawCpu += Debug.threadCpuTimeNanos() - start
             if (running) postInvalidateDelayed(33)

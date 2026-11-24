@@ -228,27 +228,30 @@ if [[ ${TAMA_WORLD_REHEARSAL:-false} == true ]]; then
     }
     if run_test world-profile "$profile" 1; then
         pull_profile world-profile || fail=1
-        guest shell rm -f /data/local/tmp/tama-world-profile.mp4
-        guest shell screenrecord --size 720x1280 --time-limit 65 --bit-rate 1800000 /data/local/tmp/tama-world-profile.mp4 > "$raw/profile-recorder.log" 2>&1 &
-        recorder=$!
-        sleep 2
-        if run_test world-profile-recorded "$profile" 1; then
-            pull_profile world-profile-recorded || fail=1
-        else
-            fail=1
-        fi
-        if ! wait "$recorder" || ! guest shell 'test -s /data/local/tmp/tama-world-profile.mp4'; then
-            rm -f "$out/world-profile-recorded.txt"
-            printf 'profile_recording=not_verified
-' >> "$out/test-summary.txt"
-            fail=1
-        fi
-        guest shell rm -f /data/local/tmp/tama-world-profile.mp4
     else
         # Preserve isolated measurements from earlier modes even if a later player failed.
         pull_profile world-profile || true
         fail=1
     fi
+    fence
+    guest shell -T run-as "$app" rm -f cache/tama-world-profile.txt
+    guest shell rm -f /data/local/tmp/tama-world-profile.mp4
+    guest shell screenrecord --size 720x1280 --time-limit 135 --bit-rate 1800000 /data/local/tmp/tama-world-profile.mp4 > "$raw/profile-recorder.log" 2>&1 &
+    recorder=$!
+    sleep 2
+    if run_test world-profile-recorded "$profile" 1; then
+        pull_profile world-profile-recorded || fail=1
+    else
+        pull_profile world-profile-recorded || true
+        fail=1
+    fi
+    stop_recorder || fail=1
+    if ! wait "$recorder" || ! guest shell 'test -s /data/local/tmp/tama-world-profile.mp4'; then
+        rm -f "$out/world-profile-recorded.txt"
+        printf 'profile_recording=not_verified\n' >> "$out/test-summary.txt"
+        fail=1
+    fi
+    guest shell rm -f /data/local/tmp/tama-world-profile.mp4
     fence
     printf 'network_after_tests=loopback_only_ipv4_ipv6
 ' >> "$out/test-summary.txt"
