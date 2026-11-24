@@ -47,4 +47,7 @@ sprites ao app. A licença de código do repositório não é declaração de di
 O workflow `tama-pip-emulator.yml` instrumenta exclusivamente o Test `x86_64` no emulador
 descartável. Mantém IPv4 e IPv6 limitados a loopback, sem provedor. Os dois APKs temporários debug
 não são artefatos do run. O ensaio de ovo e o Habitat têm gravações e amostras de CPU, PSS e `gfxinfo`
-independentes, obtidas sem o gravador. Prova em emulador não é aprovação de fluidez no POCO.
+independentes, obtidas sem o gravador. Um contador exclusivo da captura do ovo mantém o
+vídeo recebendo quadros depois de reabrir a cena estática. Ele não faz parte das métricas, não
+avança a animação e não lê nem grava o estado da amostra. Prova em emulador não é aprovação de
+fluidez no POCO.

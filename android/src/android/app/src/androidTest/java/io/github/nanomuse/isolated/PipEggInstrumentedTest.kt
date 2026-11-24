@@ -33,6 +33,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -151,7 +152,7 @@ private const val REOPENED = "Ensaio reaberto, resultado preservado"
 private const val EGG_READY = "Ovo intacto, sem incubação real"
 
 @Composable
-private fun EggStage(art: EggArt, sample: EggSample) {
+private fun EggStage(art: EggArt, sample: EggSample, recordingStart: State<Long?>?) {
     val phase = sample.phase
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val clip = if (phase == EggPhase.INTACT) art.egg else art.hatch
@@ -214,8 +215,34 @@ private fun EggStage(art: EggArt, sample: EggSample) {
                     Button(onClick = { sample.beginBirth() }) { Text(SIMULATE, fontSize = 12.sp) }
                 }
             }
+            recordingStart?.value?.let { start ->
+                Box(Modifier.align(Alignment.BottomEnd).padding(8.dp)) {
+                    EggRecordingTimecode(start, lifecycle)
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun EggRecordingTimecode(start: Long, lifecycle: Lifecycle) {
+    // screenrecord can stop emitting samples when the screen is static. Change this separate
+    // label once per second so that the unchanged, reopened specimen is actually filmed.
+    var seconds by remember(start) {
+        mutableIntStateOf(((SystemClock.elapsedRealtime() - start) / 1_000L).toInt())
+    }
+    LaunchedEffect(start, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                val elapsed = SystemClock.elapsedRealtime() - start
+                seconds = (elapsed / 1_000L).toInt()
+                delay(1_000L - elapsed % 1_000L)
+            }
+        }
+    }
+    val minutes = (seconds / 60).toString().padStart(2, '0')
+    val remainder = (seconds % 60).toString().padStart(2, '0')
+    EggLabel("REC $minutes:$remainder")
 }
 
 @Composable
@@ -249,11 +276,13 @@ class PipEggInstrumentedTest {
         try { run(key, disk) } finally { target.deleteSharedPreferences(key) }
     }
 
-    private fun open(sample: EggSample): ComponentActivity {
+    private fun open(sample: EggSample, recordingStart: State<Long?>? = null): ComponentActivity {
         val intent = Intent(target, ComponentActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
         val activity = instrumentation.startActivitySync(intent) as ComponentActivity
-        instrumentation.runOnMainSync { activity.setContent { MinisTheme { EggStage(art, sample) } } }
+        instrumentation.runOnMainSync {
+            activity.setContent { MinisTheme { EggStage(art, sample, recordingStart) } }
+        }
         return activity
     }
 
@@ -327,15 +356,17 @@ class PipEggInstrumentedTest {
     @Test fun recordIntactEggOneHatchAndReopen() = fixture { key, disk ->
         assertTrue(ValueAnimator.areAnimatorsEnabled())
         val sample = EggSample(disk)
-        val initial = open(sample)
+        val recordingStart = mutableStateOf<Long?>(null)
+        val initial = open(sample, recordingStart)
         var reopened: ComponentActivity? = null
         try {
             visible(EGG_READY)
             clockFacts()
             val cues = File(target.cacheDir, "tama-pip-egg-cues.txt").apply { writeText("") }
             val start = SystemClock.elapsedRealtime()
+            instrumentation.runOnMainSync { recordingStart.value = start }
             fun cue(name: String) { cues.appendText("${SystemClock.elapsedRealtime() - start} $name\n") }
-            val cmd = "screenrecord --size 720x1280 --time-limit 86 --bit-rate 1800000 /data/local/tmp/tama-pip-egg.mp4"
+            val cmd = "screenrecord --size 720x1280 --time-limit 94 --bit-rate 1800000 /data/local/tmp/tama-pip-egg.mp4"
             shell(cmd).use { recorder ->
                 instrumentation.sendStatus(2, Bundle().apply { putString("tama_pip_stage", "EGG_RECORDING") })
                 cue("EGG")
@@ -364,7 +395,7 @@ class PipEggInstrumentedTest {
                 SystemClock.sleep(580L)
                 // Replace the Activity and rebuild the model from its private preferences.
                 val restored = EggSample(target.getSharedPreferences(key, Context.MODE_PRIVATE))
-                reopened = open(restored)
+                reopened = open(restored, recordingStart)
                 close(initial)
                 visible(REOPENED)
                 cue("REOPENED")
