@@ -8,7 +8,7 @@ import org.json.JSONObject
 
 /** Executes one already-classified image shortcut, without a chat-model dependency. */
 internal object ImageShortcutRunner {
-    data class Reply(val text: String, val success: Boolean)
+    data class Reply(val text: String, val success: Boolean, val savedImage: String? = null)
 
     suspend fun run(
         prompt: String,
@@ -33,7 +33,8 @@ internal object ImageShortcutRunner {
             } ?: return Reply(failureMessage, false)
             val ratio = (body.opt("aspect_ratio") as? String)?.takeIf { it.matches(Regex("[1-9][0-9]{0,6}:[1-9][0-9]{0,6}")) }
             val label = ratio?.let { aspectLabel?.invoke(it) }
-            return Reply(if (label == null) markdown else "$markdown\n\n$label", true)
+            return Reply(if (label == null) markdown else "$markdown\n\n$label", true,
+                savedImage = ConversationImages.outputName(result.imageFilePath))
         }
         // Provider errors may echo the person's prompt or secrets. In the parallel
         // build even an unexpected error code receives only a locally authored text.

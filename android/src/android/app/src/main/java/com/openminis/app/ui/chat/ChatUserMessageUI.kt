@@ -295,6 +295,7 @@ internal fun UserMessageBubble(
     onDeleteFromHere: (() -> Unit)? = null,
     onWithdraw: (() -> Unit)? = null,
     onPreviewFile: (Uri, String) -> Unit = { _, _ -> },
+    onUseReference: ((com.openminis.app.ui.components.ImageGalleryItem) -> Boolean)? = null,
 ) {
     var showMenu by remember { mutableStateOf(false) }
     val isQueued = message.isQueued
@@ -361,6 +362,8 @@ internal fun UserMessageBubble(
                         allFileNames = message.attachmentNames,
                         nonImageUris = message.attachmentUris,
                         onPreviewFile = onPreviewFile,
+                        referenceMessageId = message.id.takeIf { !message.isQueued && onUseReference != null },
+                        onUseReference = onUseReference,
                     )
                 }
 
@@ -557,6 +560,8 @@ internal fun UserAttachmentList(
     allFileNames: List<String>,
     nonImageUris: List<Uri> = emptyList(),
     onPreviewFile: (Uri, String) -> Unit = { _, _ -> },
+    referenceMessageId: String? = null,
+    onUseReference: ((com.openminis.app.ui.components.ImageGalleryItem) -> Boolean)? = null,
 ) {
     var previewImageIndex by remember { mutableStateOf<Int?>(null) }
 
@@ -612,10 +617,12 @@ internal fun UserAttachmentList(
                 com.openminis.app.ui.components.ImageGalleryItem(
                     model = uri,
                     caption = allFileNames.getOrNull(i),
+                    referenceMessageId = referenceMessageId.takeIf { uri.scheme == "file" },
                 )
             },
             startIndex = startIdx,
             onDismiss = { previewImageIndex = null },
+            onUseReference = onUseReference,
         )
     }
 }

@@ -1,11 +1,14 @@
 package com.openminis.app.ui.chat
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -14,6 +17,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -40,13 +45,15 @@ import com.openminis.app.ui.components.MinisTextButton
  * a silent dismiss should not invite the agent to keep retrying.
  */
 @Composable
-fun OffloadPermissionDialog(quickTestSessionId: String? = null) {
+fun OffloadPermissionDialog(quickTestSessionId: String? = null, chatSessionId: String? = null) {
     val request by OffloadPermissionManager.pendingRequest.collectAsState()
     val req = request ?: return
     // nanoMuse: a settings sheet owns its own prompt, not the ChatScreen behind it.
     if (quickTestSessionId != null) {
         if (req.sessionId != quickTestSessionId) return
     } else if (req.sessionId.startsWith(ai.tama.media.AgnesQuickImageTest.SESSION_PREFIX)) return
+
+    if (req.referencePreview != null && req.sessionId != chatSessionId) return
 
     AlertDialog(
         onDismissRequest = {
@@ -59,7 +66,7 @@ fun OffloadPermissionDialog(quickTestSessionId: String? = null) {
             )
         },
         text = {
-            Column {
+            Column(modifier = if (req.referencePreview == null) Modifier else Modifier.verticalScroll(rememberScrollState())) {
                 Text(
                     stringResource(R.string.offload_perm_dialog_intro),
                     style = MaterialTheme.typography.bodyMedium,
@@ -82,6 +89,16 @@ fun OffloadPermissionDialog(quickTestSessionId: String? = null) {
                     if (req.toolName == "image_generation") stringResource(R.string.nm_image_call_consent) else req.description,
                     style = MaterialTheme.typography.bodyMedium,
                 )
+                req.referencePreview?.let { preview ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(stringResource(R.string.nm_reference_edit_chat_photo), style = MaterialTheme.typography.bodyMedium)
+                    Image(
+                        bitmap = preview.asImageBitmap(),
+                        contentDescription = stringResource(R.string.nm_reference_edit_preview),
+                        modifier = Modifier.fillMaxWidth().height(108.dp),
+                        contentScale = ContentScale.Fit,
+                    )
+                }
             }
         },
         confirmButton = {

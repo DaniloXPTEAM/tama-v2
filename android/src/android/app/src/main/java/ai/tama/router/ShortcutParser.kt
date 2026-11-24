@@ -60,7 +60,7 @@ object ShortcutParser {
         if (description.length < 2 || normalized(description) in setOf("de", "do", "da", "of")) return null
         // A reference can be mentioned even without a newly attached file. A
         // prompt-only generator must not treat that as permission to replace it.
-        if (parallelTest && ImageRequestIntent.mentionsReference(description)) return null
+        if (parallelTest && ImageRequestIntent.mentionsReference(clean)) return null
         return Shortcut.Image(description)
     }
 }
@@ -72,7 +72,8 @@ object ImageRequestIntent {
             "(?:a partir (?:d[ao]|desta|dessa|daquela)|com base (?:n[ao]|nesta|nessa|naquela)|" +
             "usando (?:esta|essa|aquela)) (?:foto|imagem|iamgem|figura)|" +
             "as (?:a |the )?reference|(?:based on|using|from) (?:this|that|the|my) (?:image|photo|picture)|" +
-            "(?:attached|previous|reference) (?:image|photo|picture))\\b",
+            "(?:ultima (?:imagem|foto)|(?:attached|previous|reference|last|latest) (?:image|photo|picture))|" +
+            "(?:d?a mesma|d?o mesmo|the same) (?:modelo|pessoa|personagem|model|person|character))\\b",
     )
 
     // A routing hint, not proof of a readable file or permission to send it.

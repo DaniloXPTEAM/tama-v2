@@ -12,11 +12,14 @@ internal object ReferenceEditIntent {
     private const val ATTRIBUTE = "(?:roupas?|vestidos?|camisas?|saia|biquini|figurino|maquiagem|cabelo|fundo|cenario|ambiente|paisagem|" +
         "cor|cores|iluminacao|pose|enquadramento|composicao|estilo|expressao|clothes|clothing|dress|shirt|outfit|hair|background|scene|" +
         "color|colour|lighting|pose|composition|framing|style|expression)"
-    private const val CHANGE = "(?:edit[ae]|editar|alter[ae]|alterar|mud[ae]|mudar|troc[ae]|troque|trocar|ajust[ae]|ajustar|" +
+    private const val CHANGE = "(?:edit[ae]|editar|adapt[ae]|adaptar|alter[ae]|alterar|mud[ae]|mudar|troc[ae]|troque|trocar|ajust[ae]|ajustar|" +
         "remov[ae]|remover|substitui|substitua|retoc[ae]|retoque|transform[ae]|transformar|recri[ae]|recriar|refaz|refaca|refazer|" +
         "edit|change|replace|remove|adjust|retouch|transform|recreate|redraw)"
+    private const val LAST = "(?:ultima|anterior|last|latest|previous)"
     private val photo = Regex("\\b$PHOTO\\b")
-    private val editObject = Regex(CLAUSE + REQUEST + "$CHANGE\\s+$ARTICLES(?:$PHOTO|$ATTRIBUTE)\\b")
+    private val lastPhoto = Regex("\\b(?:$LAST $PHOTO|$PHOTO anterior)\\b")
+    private val bareEdit = Regex("^$REQUEST$CHANGE $ARTICLES(?:$LAST )?$PHOTO(?: anterior)?[ .?!]*$")
+    private val editObject = Regex(CLAUSE + REQUEST + "$CHANGE\\s+$ARTICLES(?:(?:$LAST\\s+)?$PHOTO|$ATTRIBUTE)\\b")
     private val restyle = Regex(CLAUSE + REQUEST + "(?:deixa|deixe|deixar|pinta|pinte|pintar|make|leave|paint)\\s+" +
         "$ARTICLES(?:$ATTRIBUTE|$PHOTO)\\s+(?:\\p{L}|\\d)")
     // A subject plus a new pose, action, wardrobe or setting. Neither "faça"
@@ -36,7 +39,16 @@ internal object ReferenceEditIntent {
     private val sameSubjectInNewSetting = Regex(CLAUSE + REQUEST +
         "(?:use|usa|usar|mantenha)\\s+(?:a mesma|o mesmo)\\s+$SUBJECT\\s+" +
         "(?:com\\s+(?:a mesma|o mesmo)\\s+(?:roupas?|figurino|camisa|vestido|saia|biquini)\\s+)?" +
-        "(?:em\\s+(?:uma?\\s+)?|numa?\\s+)(?:(?:outr[ao]|nov[ao])\\s+$SETTING|$SETTING\\s+diferente)\\b")
+        "(?:em\\s+(?:uma?\\s+)?|numa?\\s+)(?:(?:outr[ao]|nov[ao])\\s+$SETTING|$SETTING\\s+diferente|cafe|praia|floresta)\\b")
+    private val sameIdentity = Regex("\\b(?:d?a mesma|d?o mesmo|the same)\\s+$SUBJECT\\b")
+    private val moveToSetting = Regex("^$REQUEST(?:adapte|adaptar|coloque|coloca|colocar|ponha|leve|put|place|move)\\s+" +
+        "$ARTICLES$SUBJECT\\s+(?:em|numa?|na|no|in|into|at)\\s+(?:(?:um|uma|an?|the)\\s+)?" +
+        "(?!(?:mesm[ao]|same)\\b)\\p{L}+")
+    private val changeBackground = Regex("^$REQUEST(?:mud[ae]|mudar|troc[ae]|troque|trocar|alter[ae]|alterar|change|replace)\\s+" +
+        "$ARTICLES(?:fundo|cenario|background)(?: (?:da (?:foto|imagem|modelo)|of the (?:image|photo)))? (?:para|por|to|with) \\S")
+    // Never resolve these references to the most recent image just because it exists.
+    private val differentSource = Regex("\\b(?:anex[ao]|anexad[ao]|attached|uploaded|original|primeir[ao]|segund[ao]|penultim[ao]|" +
+        "first|second|earlier|outra (?:foto|imagem)|other (?:image|photo|picture)|da (?:esquerda|direita)|on the (?:left|right))\\b")
     private const val WARDROBE = "(?:roupas?|figurino)"
     private const val GARMENT = "(?:saias?|tops?|vestidos?|blusas?|camisas?|calcas?|biquinis?|casacos?|shorts?|uniformes?|conjunto)"
     // In a clipped caption, "mantenha a mesma modelo [e] use só a roupa para saia…"
@@ -67,6 +79,15 @@ internal object ReferenceEditIntent {
         "ftoo" to "foto", "recira" to "recria", "transfome" to "transforme", "composiaco" to "composicao")
     private val word = Regex("\\p{L}+")
 
+    /** Eligibility to propose a prior file. This does not pick or authorize a source. */
+    fun canReuseLatest(text: String, afterLocalEdit: Boolean): Boolean {
+        val normalized = ShortcutParser.normalized(text.trim()).replace(Regex("\\s+"), " ")
+        return !differentSource.containsMatchIn(normalized) && (lastPhoto.containsMatchIn(normalized) ||
+            sameIdentity.containsMatchIn(normalized) || moveToSetting.containsMatchIn(normalized) ||
+            changeBackground.containsMatchIn(normalized) || (afterLocalEdit &&
+                Regex("^(?:agora|desta vez|now|this time)\\b").containsMatchIn(normalized)))
+    }
+
     fun select(
         text: String, hasImage: Boolean, person: Boolean, parallelTest: Boolean, afterLocalEdit: Boolean = false,
     ): Shortcut.ReferenceEdit? {
@@ -76,17 +97,19 @@ internal object ReferenceEditIntent {
             caption.any { it in "\t;`<>\"“”|&" }) return null
         val normalized = word.replace(ShortcutParser.normalized(caption)) { typos[it.value] ?: it.value }
         val reuse = useReference.containsMatchIn(normalized) || ImageRequestIntent.mentionsReference(normalized)
-        if (!hasImage && !afterLocalEdit && !reuse && !photo.containsMatchIn(normalized)) return null
+        val scene = sameSubjectInNewSetting.containsMatchIn(normalized) || moveToSetting.containsMatchIn(normalized) ||
+            changeBackground.containsMatchIn(normalized)
+        if (!hasImage && !afterLocalEdit && !reuse && !scene && !sameIdentity.containsMatchIn(normalized) &&
+            !photo.containsMatchIn(normalized)) return null
         if (conditionalOrNegated.containsMatchIn(normalized) || otherAction.containsMatchIn(normalized) ||
-            questionOrLink.containsMatchIn(normalized) || ('?' in caption && !Regex("^(?:voce pode|pode|poderia|could you|can you)\\b").containsMatchIn(normalized))) return null
+            questionOrLink.containsMatchIn(normalized) || bareEdit.matches(normalized.replace(Regex("\\s+"), " ")) || ('?' in caption && !Regex("^(?:voce pode|pode|poderia|could you|can you)\\b").containsMatchIn(normalized))) return null
         val newImage = make.containsMatchIn(normalized)
         // Independent generation remains a different operation. Combining the
         // existing reference hint with a composition request is a single edit.
-        val transforms = editObject.containsMatchIn(normalized) || restyle.containsMatchIn(normalized) ||
+        val transforms = scene || editObject.containsMatchIn(normalized) || restyle.containsMatchIn(normalized) ||
             poseOrScene.containsMatchIn(normalized) || desired.containsMatchIn(normalized) ||
-            reframing.containsMatchIn(normalized) || (hasImage &&
-                (sameSubject.containsMatchIn(normalized) || sameSubjectInNewSetting.containsMatchIn(normalized) ||
-                    sameSubjectWithNewOutfit.containsMatchIn(normalized)))
+            reframing.containsMatchIn(normalized) || ((hasImage || sameIdentity.containsMatchIn(normalized)) &&
+                (sameSubject.containsMatchIn(normalized) || sameSubjectWithNewOutfit.containsMatchIn(normalized)))
         val generationClauses = otherGeneration.findAll(normalized).count()
         if (newImage || generationClauses != 0) {
             // A single new composition can use the reference, but not an edit

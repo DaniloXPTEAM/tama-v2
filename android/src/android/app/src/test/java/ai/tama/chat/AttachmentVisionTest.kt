@@ -154,6 +154,46 @@ class AttachmentVisionTest {
         assertNull(AttachmentVision.linuxPath("relative.png"))
     }
 
+    @Test fun priorPixelsCannotAddVisionToAPlainTextRequest() {
+        val prior = LLMMessage(LLMMessage.Role.USER, "Old photo", imageParts = listOf(LLMMessage.ImagePart(image.data, image.mimeType)),
+            contentParts = listOf(AgentContentPart.Text("Old photo"), image), dbMessageId = "prior")
+        val tool = LLMMessage(LLMMessage.Role.USER, "", contentParts = listOf(
+            AgentContentPart.ToolResult("visual-1", "read_image", "The text is readable", imageData = image.data,
+                imageMimeType = image.mimeType, imageLinuxPath = uploaded)))
+        val answer = LLMMessage(LLMMessage.Role.ASSISTANT, "A previous answer")
+        for (text in listOf("não consegue editar a última imagem ?", "pq ainda precisa confirmar preço desse modelo ?", "Valeu!")) {
+            val request = LLMMessage(LLMMessage.Role.USER, text, dbMessageId = "new")
+            val history = listOf(prior, answer, tool, request.copy()) // request may be rebuilt by a compact marker.
+            val outbound = AttachmentVision.currentPixels(history, request)
+            assertFalse(outbound.any(AttachmentVision::hasPixels))
+            assertFalse(Need.VISION in TurnRouter.route(text, parallelTest = true).needs)
+            assertEquals("Old photo", outbound[0].content)
+            assertEquals(listOf(AgentContentPart.Text("Old photo")), outbound[0].contentParts)
+            assertSame(answer, outbound[1])
+            val withoutImage = outbound[2].contentParts.single() as AgentContentPart.ToolResult
+            assertEquals("visual-1", withoutImage.id)
+            assertEquals("The text is readable", withoutImage.content)
+            assertNull(withoutImage.imageLinuxPath)
+            assertEquals(text, outbound.last().content)
+            assertTrue(AttachmentVision.hasPixels(history.first()))
+            assertTrue(AttachmentVision.hasPixels(history[2]))
+        }
+    }
+
+    @Test fun currentReadKeepsItsOwnPixelsAndToolContinuation() {
+        val old = LLMMessage(LLMMessage.Role.USER, "", contentParts = listOf(image))
+        val request = LLMMessage(LLMMessage.Role.USER, "Descreva a foto", contentParts = listOf(image))
+        val result = LLMMessage(LLMMessage.Role.USER, "", contentParts = listOf(
+            AgentContentPart.ToolResult("current-read", "read_image", "", imageData = image.data)))
+        val projected = AttachmentVision.currentPixels(listOf(old, request, result), request)
+        assertFalse(AttachmentVision.hasPixels(projected[0]))
+        assertTrue(projected[0].content.isNotBlank())
+        assertSame(request, projected[1])
+        assertSame(result, projected[2])
+        assertTrue(Need.VISION in requireNotNull(AttachmentVision.automaticDescription(request.content, true, null)).needs)
+        assertFalse(AttachmentVision.currentPixels(listOf(old, result), request).any(AttachmentVision::hasPixels))
+    }
+
     @Test fun oneNewUserTurnAllowsOneAttemptAndAReceiptNeverAllowsReplay() {
         val one = AttachmentVision.ReadAttempt()
         assertTrue(one.take())

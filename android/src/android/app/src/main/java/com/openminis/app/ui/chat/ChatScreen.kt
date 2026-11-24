@@ -2379,7 +2379,7 @@ fun ChatScreen(
     // only contains still images. Resolution of `minis://` → host File is
     // deferred to the gallery's Coil model — Coil's MinisImageFetcher walks
     // the same session-aware resolver we use for inline rendering.
-    val markdownImageTapHandler = remember<(String, String) -> Unit>(messages, sessionId) {
+    val markdownImageTapHandler = remember<(String, String) -> Unit>(messages, nmDisplayedSessionId) {
         handler@{ tappedMessageId, tappedUrl ->
             val imageRegex = Regex("!\\[([^\\]]*)\\]\\(([^)\\s]+)\\)")
             data class Ref(val messageId: String, val source: String, val title: String)
@@ -2417,15 +2417,26 @@ fun ChatScreen(
                 // doesn't have to re-walk PRootKernel for every page swipe.
                 // Falls back to the raw URL string when resolution misses —
                 // AsyncImage will route it through MinisImageFetcher anyway.
-                val resolved = resolveMdMediaFile(context, ref.source, sessionId)
+                val owned = if (BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test")
+                    ai.tama.media.ConversationImages.outputFile(context.filesDir, nmDisplayedSessionId, ref.source) else null
+                val resolved = owned ?: resolveMdMediaFile(context, ref.source, nmDisplayedSessionId)
                 com.openminis.app.ui.components.ImageGalleryItem(
                     model = resolved ?: ref.source,
                     caption = ref.title,
+                    referenceMessageId = ref.messageId.takeIf { owned != null },
                 )
             }
             previewImageGallery = items to startIndex
         }
     }
+
+    val useChatImageAsReference: ((com.openminis.app.ui.components.ImageGalleryItem) -> Boolean)? =
+        if (BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") { item ->
+            val messageId = item.referenceMessageId
+            val selected = messageId != null && viewModel.nmChooseChatReference(nmDisplayedSessionId, messageId, item.model)
+            if (!selected) android.widget.Toast.makeText(context, R.string.nm_reference_edit_choose_chat_photo, android.widget.Toast.LENGTH_SHORT).show()
+            selected
+        } else null
 
     CompositionLocalProvider(
         LocalBrowserTabPool provides viewModel.browserTabPool,
@@ -4173,6 +4184,7 @@ fun ChatScreen(
                                 onWithdraw = if (item.message.isQueued) {
                                     { safeMutate { viewModel.withdrawQueuedMessage(item.message.id) } }
                                 } else null,
+                                onUseReference = useChatImageAsReference,
                                 onPreviewFile = { uri, name ->
                                     // T150: turn the persisted file:// URI back
                                     // into a FileItem and hand off to the host
@@ -7372,7 +7384,7 @@ fun ChatScreen(
     }
 
     // Offload permission dialog
-    OffloadPermissionDialog()
+    OffloadPermissionDialog(chatSessionId = nmDisplayedSessionId)
 
     // URL preview sheet — shown when a markdown link is tapped
     previewUrl?.let { url ->
@@ -7433,6 +7445,7 @@ fun ChatScreen(
             items = items,
             startIndex = startIdx,
             onDismiss = { previewImageGallery = null },
+            onUseReference = useChatImageAsReference,
         )
     }
 

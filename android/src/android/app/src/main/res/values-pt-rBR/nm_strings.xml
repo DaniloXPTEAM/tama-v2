@@ -1457,6 +1457,14 @@
     <string name="nm_image_request_failed">Não consegui concluir a imagem. O pedido pode ter sido cobrado; não vou repetir sem um novo pedido.</string>
     <string name="nm_auto_image_missing">Nenhum modelo de imagem cadastrado reúne todos os requisitos: estar ativo e visível, ter identidade de modelo e provedor sem duplicidade, credencial utilizável, rota de imagem compatível, capacidade de geração confirmada e autorização separada para imagens automáticas. Abra Configurações → Modelos → Revisar autorização dos modelos e escolha o provedor e o modelo.</string>
     <string name="nm_auto_image_changed">A autorização de imagem, a conta ou a configuração mudou. Nenhum pedido de imagem foi enviado; revise as permissões e tente novamente.</string>
+    <string name="nm_reference_edit_how">Dá para editar uma foto que já está neste chat. Diga o que quer mudar, por exemplo: “Coloque a mesma modelo em outro ambiente”. Se o app não identificar uma única foto, abra a que deseja e toque em Usar como referência. Confira a foto e permita a edição uma vez, se aceitar possível cobrança. Nenhuma imagem foi enviada para responder esta pergunta.</string>
+    <string name="nm_image_price_explanation">A aprovação para uso automático permite que o app selecione o modelo; ela não confirma o preço. Conversa de texto grátis não significa leitura ou edição de imagem grátis. Confira o preço com o provedor antes de permitir um pedido com imagem. O aviso não é uma cobrança; nenhum pedido foi enviado para dar esta explicação.</string>
+    <string name="nm_image_read_previous">Para descrever o que aparece na foto, anexe a imagem ao pedido de leitura. Fotos antigas não são enviadas automaticamente para análise.</string>
+    <string name="nm_reference_edit_choose_chat_photo">Abra a foto neste chat e toque em Usar como referência, ou anexe uma única foto legível em PNG, JPEG ou WebP. Nenhuma edição foi enviada.</string>
+    <string name="nm_reference_edit_describe_change">Diga o que mudar na foto selecionada, ou remova a foto para mandar uma mensagem de chat. Nenhuma imagem foi enviada.</string>
+    <string name="nm_reference_edit_use_chat_photo">Usar como referência</string>
+    <string name="nm_reference_edit_chat_photo">Foto desta conversa</string>
+    <string name="nm_reference_edit_preview">Foto que será enviada nesta edição</string>
     <string name="nm_reference_edit_title">Editar com referência</string>
     <string name="nm_reference_edit_attachment">Anexe uma única imagem original legível em PNG, JPEG ou WebP nesta mensagem. Nenhum pedido de edição foi enviado.</string>
     <string name="nm_reference_edit_append_hint">A edição da foto será uma nova mensagem. O histórico será mantido.</string>

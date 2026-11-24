@@ -777,11 +777,12 @@ class MediaOffloadImageTest {
         }
     }
 
-    @Test fun `T02c keeping the model and outfit in another setting edits only a newly attached image`() {
+    @Test fun `T02c keeping the model and outfit in another setting can propose a previous image`() {
         for (caption in listOf(reportedSettingEdit, "Por favor, mantenha a mesma modelo em um cenário diferente.",
                 "Use o mesmo personagem com o mesmo figurino num novo cenário.", "Use a mesma modelo em outro ambiente!")) {
             assertEquals(Shortcut.ReferenceEdit(caption), ReferenceEditIntent.select(caption, true, true, true))
-            assertNull(ReferenceEditIntent.select(caption, false, true, true, afterLocalEdit = true))
+            assertEquals(Shortcut.ReferenceEdit(caption), ReferenceEditIntent.select(caption, false, true, true))
+            assertTrue(ReferenceEditIntent.canReuseLatest(caption, afterLocalEdit = false))
             assertNull(ReferenceEditIntent.select(caption, true, false, true))
             assertNull(ReferenceEditIntent.select(caption, true, true, false))
         }
@@ -793,17 +794,18 @@ class MediaOffloadImageTest {
         }
     }
 
-    @Test fun `T02d reported wardrobe and pose edits preserve the caption and require a new explicit reference`() {
+    @Test fun `T02d reported wardrobe and pose edits preserve the caption and need a reference proposal`() {
         val wardrobe = "mantenha a mesma modelo use só a roupa  para saia branca e top"
         val pose = "mantenha a mesma modelo e faca ela em pé de saia branca e top"
         for (text in listOf(wardrobe, wardrobe.replace("  ", " "), pose,
                 "mantenha a mesma modelo mude só a roupa para saia branca")) {
             assertEquals(Shortcut.ReferenceEdit(text), ReferenceEditIntent.select(text, true, true, true))
-            assertNull(ReferenceEditIntent.select(text, false, true, true))
+            assertEquals(Shortcut.ReferenceEdit(text), ReferenceEditIntent.select(text, false, true, true))
+            assertTrue(ReferenceEditIntent.canReuseLatest(text, afterLocalEdit = false))
             assertNull(ReferenceEditIntent.select(text, true, false, true))
             assertNull(ReferenceEditIntent.select(text, true, true, false))
         }
-        assertNull(ReferenceEditIntent.select(wardrobe, false, true, true, afterLocalEdit = true))
+        assertEquals(Shortcut.ReferenceEdit(wardrobe), ReferenceEditIntent.select(wardrobe, false, true, true, afterLocalEdit = true))
         for (text in listOf("Descreva a foto", "Leia o texto desta foto", "$wardrobe e leia a foto",
                 "$wardrobe e me diga qual é o tecido", "$wardrobe depois descreva o tecido", "$wardrobe e gere um vídeo",
                 "mantenha a mesma modelo use só a roupa para descrever o tecido", "Não $wardrobe", "$wardrobe?",

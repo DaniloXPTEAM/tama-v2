@@ -3,6 +3,7 @@ package ai.tama.media
 import io.github.nanomuse.media.*
 
 import android.content.Context
+import android.graphics.Bitmap
 import com.openminis.app.R
 import com.openminis.app.offload.OffloadPermissionManager
 import io.github.nanomuse.avatar.ImageGen
@@ -22,6 +23,9 @@ internal interface MediaPermissionObservation : AutoCloseable {
 /** The same permission and risk checks apply to the CLI, the native tool and shortcuts. */
 internal fun interface MediaImageGate {
     suspend fun allow(endpoint: ImageGen.Endpoint, prompt: String, size: String, sessionId: String?, freshApproval: Boolean): Boolean
+
+    suspend fun allowWithReference(endpoint: ImageGen.Endpoint, prompt: String, size: String, sessionId: String, preview: Bitmap): Boolean =
+        allow(endpoint, prompt, size, sessionId, freshApproval = true)
 
     // Fail closed if another implementation forgets to support transport revalidation.
     fun observe(endpoint: ImageGen.Endpoint, sessionId: String?): MediaPermissionObservation =
@@ -49,7 +53,14 @@ internal class AndroidMediaImageGate(
         }
     }
 
-    override suspend fun allow(endpoint: ImageGen.Endpoint, prompt: String, size: String, sessionId: String?, freshApproval: Boolean): Boolean {
+    override suspend fun allow(endpoint: ImageGen.Endpoint, prompt: String, size: String, sessionId: String?, freshApproval: Boolean): Boolean =
+        request(endpoint, prompt, size, sessionId, freshApproval)
+
+    override suspend fun allowWithReference(endpoint: ImageGen.Endpoint, prompt: String, size: String, sessionId: String, preview: Bitmap): Boolean =
+        request(endpoint, prompt, size, sessionId, freshApproval = true, referencePreview = preview)
+
+    private suspend fun request(endpoint: ImageGen.Endpoint, prompt: String, size: String, sessionId: String?,
+                                freshApproval: Boolean, referencePreview: Bitmap? = null): Boolean {
         val sid = sessionId ?: OffloadPermissionManager.OFFLOAD_GLOBAL_SESSION_ID
         // This is assessed, not executed. Quoting makes the assessment match the
         // shell CLI without treating the user's description as command syntax.
@@ -74,6 +85,7 @@ internal class AndroidMediaImageGate(
         val approved = withTimeoutOrNull(permissionTimeoutMs) {
             OffloadPermissionManager.checkPermission(
                 IMAGE_PERMISSION, title, sid, requireFreshApproval = freshApproval, grantScope = scope,
+                referencePreview = referencePreview,
             )
         } ?: false
         // A credential or route can change while a dialog is visible. An answer

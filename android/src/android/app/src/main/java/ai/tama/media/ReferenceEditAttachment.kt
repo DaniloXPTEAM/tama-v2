@@ -4,12 +4,15 @@ import ai.tama.net.NativeOffloadSession
 import ai.tama.router.ReferenceEditIntent
 import com.openminis.app.data.model.MediaRef
 import com.openminis.app.data.storage.MediaStore
+import java.io.DataInputStream
 import java.io.File
 import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** The exact original kept in the user's row, never an inferred chat image or a shell upload. */
+/** The exact original kept in the user's local edit row, never resized for chat. */
 internal object ReferenceEditAttachment {
     const val LOCAL_EDIT_FIELD = "tamaLocalReferenceEdit"
 
@@ -19,6 +22,20 @@ internal object ReferenceEditAttachment {
         if (!NativeOffloadSession.valid(true, sessionId)) return null
         val ref = mediaStore.saveMediaStreamed(source, mime, sessionId, name) ?: return null
         return Saved(ref, mediaStore.mediaBaseDir.resolve(ref.relativePath))
+    }
+
+    fun storeFromConversation(mediaStore: MediaStore, filesDir: File, sessionId: String, file: File): Saved? {
+        val owned = ConversationImages.ownedFile(filesDir, sessionId, file) ?: return null
+        val length = owned.length()
+        if (length !in 12L..AgnesImages.STUDIO_REFERENCE_BYTES.toLong()) return null
+        val bytes = ByteArray(length.toInt())
+        DataInputStream(Files.newInputStream(owned.toPath(), LinkOption.NOFOLLOW_LINKS)).use {
+            it.readFully(bytes)
+            if (it.read() != -1) return null
+        }
+        if (ConversationImages.ownedFile(filesDir, sessionId, file) != owned) return null
+        val mime = AgnesImages.mimeType(bytes) ?: return null
+        return store(mediaStore, sessionId, owned.name, mime, bytes.inputStream())
     }
 
     private fun isLocalEdit(part: JSONObject) = part.optString("type") == "text" && part.optBoolean(LOCAL_EDIT_FIELD)

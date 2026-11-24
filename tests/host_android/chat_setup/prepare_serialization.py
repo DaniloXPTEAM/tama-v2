@@ -60,6 +60,8 @@ def prepare(output: Path, with_model_history: bool = False) -> None:
     attachment = REFERENCE_ATTACHMENT.read_text(encoding="utf-8")
     marker = section(attachment, "    const val LOCAL_EDIT_FIELD", "    data class Saved(")
     local_edit = section(attachment, "    private fun isLocalEdit(", "\n}\n")
+    saved_output_marker = section(REFERENCE_ATTACHMENT.with_name("ConversationImages.kt").read_text(encoding="utf-8"),
+        "    const val SAVED_OUTPUT_FIELD", "    private const val ATTACHMENT_URL")
     history_import = ""
     history_code = ""
     if with_model_history:
@@ -88,6 +90,9 @@ import java.io.File
 private object ReferenceEditAttachment {
 """ + marker + local_edit + """
 }
+private object ConversationImages {
+""" + saved_output_marker + """
+}
 internal data class AssistantBlock(
     val id: String, val kind: String, val content: String = "", val toolName: String = "",
     val toolTitle: String? = null, val browserURL: String? = null, val imageFilePath: String? = null,
@@ -103,6 +108,7 @@ internal data class ChatMessage(
     val attachmentNames: List<String>, val attachmentUris: List<Uri>,
     val toolBlocks: List<AssistantBlock>, val sourceDbIds: List<String>, val error: String?,
     val isLocalReferenceEdit: Boolean = false,
+    val savedLocalImage: String? = null, val persistedImageCount: Int = imageUris.size,
 )
 internal class FakeRepository {
     val rows = mutableListOf<MessageEntity>()
@@ -112,6 +118,8 @@ internal class FakeRepository {
 internal class SerializationFixture(private val mediaBaseDir: File? = null) {
     private data class MediaStore(val mediaBaseDir: File)
     private val mediaStore get() = MediaStore(checkNotNull(mediaBaseDir))
+    private object R { object string { const val filepreview_image_load_error = 1 } }
+    private object context { fun getString(id: Int) = "Image not available" }
     private object Log { fun w(tag: String, message: String) = Unit }
     private companion object {
         const val TAG = "SavedRowsFixture"

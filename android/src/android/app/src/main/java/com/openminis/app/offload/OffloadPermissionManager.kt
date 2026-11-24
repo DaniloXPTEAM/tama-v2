@@ -2,6 +2,7 @@ package com.openminis.app.offload
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Bitmap
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -35,6 +36,8 @@ object OffloadPermissionManager {
         val sessionId: String,
         /** A legacy shell image call has no trustworthy person-turn provenance. */
         val oneTimeOnly: Boolean = false,
+        /** In-memory thumbnail owned by this chat and this one request. */
+        val referencePreview: Bitmap? = null,
     )
 
     enum class PermissionCategory(val displayName: String) {
@@ -426,7 +429,9 @@ object OffloadPermissionManager {
         sessionId: String,
         requireFreshApproval: Boolean = false,
         grantScope: String? = null,
+        referencePreview: Bitmap? = null,
     ): Boolean {
+        require(referencePreview == null || requireFreshApproval)
         val grant = SessionGrant(toolName, grantScope)
         val (epoch, sessionVersion) = synchronized(permissionStateLock) {
             val current = activeSessionEpochs.getOrPut(sessionId) { SessionEpoch() }
@@ -467,6 +472,7 @@ object OffloadPermissionManager {
                                 description = "Allow ${info?.displayName ?: toolName} access?",
                                 sessionId = sessionId,
                                 oneTimeOnly = requireFreshApproval,
+                                referencePreview = referencePreview,
                             )
                             true
                         }

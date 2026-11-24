@@ -1436,6 +1436,14 @@
     <string name="nm_image_request_failed">The image could not be completed. The request may have been charged; I will not retry without a new request.</string>
     <string name="nm_auto_image_missing">No registered image model currently meets all requirements: enabled and visible, a unique provider and model identity, usable credentials, a supported image route, confirmed generation capability, and separate automatic image permission. Open Settings → Models → Review model permissions and choose the provider and model.</string>
     <string name="nm_auto_image_changed">Image permission, account or configuration changed. No image request was sent; review the model permissions and try again.</string>
+    <string name="nm_reference_edit_how">You can edit a photo already in this chat. Say what to change, for example: “Put the same model in a different setting.” If the app cannot identify one photo, open it and tap Use as reference. Review the photo and allow the edit once, only if you accept possible charges. No image was sent for this question.</string>
+    <string name="nm_image_price_explanation">Approval for automatic routing lets the app select a model; it does not confirm the price. Free text chat does not mean image reading or editing is free. Check the price with the provider before allowing an image request. This warning is not a charge; no request was sent for this explanation.</string>
+    <string name="nm_image_read_previous">To describe the pixels, include the photo in a new message asking what to read. Earlier pictures are not sent automatically for analysis.</string>
+    <string name="nm_reference_edit_choose_chat_photo">Open the picture in this chat and tap Use as reference, or attach one readable PNG, JPEG or WebP. No edit was sent.</string>
+    <string name="nm_reference_edit_describe_change">Tell the app what to change in the selected photo, or remove it to send a chat message. No image was sent.</string>
+    <string name="nm_reference_edit_use_chat_photo">Use as reference</string>
+    <string name="nm_reference_edit_chat_photo">Photo from this chat</string>
+    <string name="nm_reference_edit_preview">Photo to be sent for this edit</string>
     <string name="nm_reference_edit_title">Edit with a reference</string>
     <string name="nm_reference_edit_attachment">Attach one readable original PNG, JPEG or WebP to this message. No edit request was sent.</string>
     <string name="nm_reference_edit_append_hint">Sending this photo edit adds a new message and keeps the earlier ones.</string>

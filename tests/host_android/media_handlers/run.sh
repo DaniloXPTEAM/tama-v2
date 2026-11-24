@@ -36,6 +36,8 @@ kotlinc -nowarn -cp "$CP" -include-runtime -d "$OUT/media-host.jar" \
     "$MAIN/ai/tama/router/ReferenceEditIntent.kt" \
     "$MAIN/ai/tama/media/ReferenceImageEditor.kt" \
     "$MAIN/ai/tama/media/ReferenceEditAttachment.kt" \
+    "$MAIN/ai/tama/media/ConversationImages.kt" \
+    "$TEST/ai/tama/media/ConversationImagesTest.kt" \
     "$MAIN/com/openminis/app/data/storage/MediaStore.kt" \
     "$MAIN/ai/tama/diagnostics/DiagnosticReport.kt" \
     "$MAIN/ai/tama/diagnostics/LocalEligibility.kt" \

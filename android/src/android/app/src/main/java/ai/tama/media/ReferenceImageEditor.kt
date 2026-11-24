@@ -37,7 +37,7 @@ internal class ReferenceImageEditor(
     private val decodable: (File) -> Boolean = ::canDecode,
 ) {
     sealed interface Result {
-        data class Saved(val markdown: String) : Result
+        data class Saved(val markdown: String, val imageName: String) : Result
         data class Blocked(
             val message: Int, val settings: String? = null, val route: String? = null, val retryAfterSeconds: Int? = null,
         ) : Result
@@ -47,6 +47,7 @@ internal class ReferenceImageEditor(
     suspend fun run(
         sessionId: String, prompt: String, attachedImageCount: Int, source: ReferenceEditAttachment.Saved?, chatFreeOnly: Boolean,
         profile: DiagnosticReport.SelectedProfile = DiagnosticReport.SelectedProfile.UNAVAILABLE,
+        showReferencePreview: Boolean = false,
         onSelection: (LocalEligibility) -> Unit = {},
         onEvidence: (ImageAttempt) -> Unit = {},
     ): Result = withContext(Dispatchers.IO) {
@@ -221,12 +222,17 @@ internal class ReferenceImageEditor(
                 }
             }
         }
+        // For a conversation image, the permission UI shows pixels sampled from the
+        // very bytes passed to the transport, not a second, possibly changed file read.
+        val preview = if (showReferencePreview) preview(reference)
+            ?: return@withContext missingFile(R.string.nm_agnes_image_reference_format) else null
         val witnessedGate = object : MediaImageGate by permission {
             override suspend fun allow(endpoint: ImageGen.Endpoint, prompt: String, size: String,
                                        sessionId: String?, freshApproval: Boolean): Boolean {
                 check(freshApproval)
                 record(evidence.copy(stage = ImageStage.OPERATION_APPROVAL, approval = ImageApproval.CHECKING))
-                val allowed = permission.allow(endpoint, prompt, size, sessionId, freshApproval)
+                val allowed = if (preview != null) permission.allowWithReference(endpoint, prompt, size, checkNotNull(sessionId), preview)
+                    else permission.allow(endpoint, prompt, size, sessionId, freshApproval)
                 record(evidence.copy(
                     stage = if (allowed) ImageStage.BEFORE_SEND else ImageStage.OPERATION_APPROVAL,
                     approval = if (allowed) ImageApproval.GRANTED_ONCE else ImageApproval.NOT_GRANTED,
@@ -283,8 +289,9 @@ internal class ReferenceImageEditor(
         if (evidence.dispatch != DispatchEvidence.BOUNDARY_PASSED) return@withContext unconfirmed()
         val saved = ImageToolPresentation.attachSavedPng(ToolExecutionResult(result.output, true), attachments)
         val markdown = ImageToolPresentation.generatedMarkdown(saved.imageFilePath) ?: return@withContext unconfirmed()
+        val imageName = ConversationImages.outputName(saved.imageFilePath) ?: return@withContext unconfirmed()
         record(evidence.copy(dispatch = DispatchEvidence.IMAGE_SAVED, outcome = ImageOutcome.SAVED))
-        Result.Saved(markdown)
+        Result.Saved(markdown, imageName)
     }
 
     private fun failed() = Result.Blocked(R.string.nm_image_request_failed)
@@ -292,6 +299,16 @@ internal class ReferenceImageEditor(
     private fun mediaSettings(message: Int) = Result.Blocked(message, "minis://settings/media")
 
     companion object {
+        private fun preview(bytes: ByteArray): Bitmap? {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
+            val maxEdge = maxOf(opts.outWidth, opts.outHeight)
+            opts.inSampleSize = Integer.highestOneBit(((maxEdge + 511L) / 512L).toInt()).coerceAtLeast(1)
+            opts.inJustDecodeBounds = false
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        }
+
         private fun fingerprint(file: File): ByteArray? {
             val hash = MessageDigest.getInstance("SHA-256")
             file.inputStream().use { input ->

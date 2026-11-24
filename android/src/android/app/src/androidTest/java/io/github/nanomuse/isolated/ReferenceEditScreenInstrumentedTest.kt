@@ -77,6 +77,7 @@ import io.github.nanomuse.avatar.ImageGen
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -264,7 +265,7 @@ class ReferenceEditScreenInstrumentedTest {
                         checkNotNull(permission.pendingRequest.value)
                     }
                     fun allowOnce() = compose.onNodeWithText(context.getString(R.string.offload_perm_allow_once)).performClick()
-                    fun assertStudioPost(post: LocalOpenAiFixture.ImagePost, prompt: String) {
+                    fun assertStudioPost(post: LocalOpenAiFixture.ImagePost, prompt: String, expectedReference: ByteArray = original) {
                         assertEquals("Bearer fixture-editor-key", post.authorization)
                         assertEquals(prompt, post.body.getString("prompt"))
                         assertEquals("agnes-image-2.1-flash", post.body.getString("model"))
@@ -276,7 +277,7 @@ class ReferenceEditScreenInstrumentedTest {
                         assertEquals(1, references.length())
                         val reference = references.getString(0)
                         assertTrue(reference.startsWith("data:image/png;base64,"))
-                        assertArrayEquals(original, Base64.getDecoder().decode(reference.substringAfter(',')))
+                        assertArrayEquals(expectedReference, Base64.getDecoder().decode(reference.substringAfter(',')))
                     }
                     fun editedPixelsVisible(color: Int = ReferenceEmulatorEvidence.blueShirt): Boolean {
                         // A fixture-only colour in the production chat proves actual pixels, not only Markdown.
@@ -441,12 +442,13 @@ class ReferenceEditScreenInstrumentedTest {
                             reopened.clearShareInjectedFlag()
                         }
                     }
-                    evidence.step("FOLLOWUP_NO_HISTORY_UPLOAD") {
-                        submit(reopened, "Agora deixe o vestido vermelho.")
+                    evidence.step("MISSING_NEW_ATTACHMENT_NO_UPLOAD") {
+                        val missing = "Mude a roupa da foto anexada para um casaco verde."
+                        submit(reopened, missing)
                         compose.runOnIdle {
                             assertEquals(1, server.imagePosts.size)
                             assertEquals(0, server.posts.size)
-                            assertEquals("Agora deixe o vestido vermelho.", reopened.inputText.value)
+                            assertEquals(missing, reopened.inputText.value)
                             assertFalse(reopened.isStreaming.value)
                             reopened.setInputText("")
                         }
@@ -651,6 +653,94 @@ class ReferenceEditScreenInstrumentedTest {
                         assertEquals(poseCaption, lastEdit.content)
                         assertNotEquals(sourceUri, lastEdit.imageUris.single())
                         assertArrayEquals(original, File(checkNotNull(lastEdit.imageUris.single().path)).readBytes())
+                    }
+                    val previousOutput = checkNotNull(reopened.messages.value.last { it.role == "assistant" }.savedLocalImage)
+                    compose.runOnIdle { shown = false }
+                    val continued = compose.runOnIdle {
+                        ChatViewModelStore.release(sid)
+                        model().also { shown = true }
+                    }
+                    compose.waitUntil(20_000) { continued.messages.value.lastOrNull { it.role == "assistant" }?.savedLocalImage == previousOutput }
+                    evidence.step("TEXT_QUESTIONS_NO_VISION_OR_POST") {
+                        assertTrue(continued.messages.value.any { it.content == readCaption && it.imageUris.size == 1 })
+                        for ((text, answer) in listOf(
+                            "não consegue editar a última imagem ?" to R.string.nm_reference_edit_how,
+                            "pq ainda precisa confirmar preço desse modelo ?" to R.string.nm_image_price_explanation,
+                        )) {
+                            submit(continued, text)
+                            compose.runOnIdle {
+                                assertFalse(continued.isStreaming.value)
+                                assertNull(continued.nmImageDiagnostic.value)
+                                assertNull(permission.pendingRequest.value)
+                                assertEquals(context.getString(answer), continued.messages.value.last().toolBlocks.single().content)
+                            }
+                        }
+                        assertEquals(4, server.requests.count { it.startsWith("POST ") })
+                        assertTrue(server.posts.isEmpty())
+                    }
+                    val originalOutput = File(context.filesDir, "minis-sessions/$sid/attachments/$previousOutput").readBytes()
+                    val releaseEdit = CompletableDeferred<Unit>()
+                    val parked = AtomicBoolean(false)
+                    val androidImageServices = AndroidMediaImageServices(context)
+                    val parkReference = object : MediaImageServices by androidImageServices {
+                        override suspend fun scopedAgnes(endpoint: ImageGen.Endpoint, references: List<ByteArray>,
+                            prompt: String, size: String, consent: AgnesImageConsent, beforeRequest: (() -> Unit)?): MediaPicture {
+                            if (prompt == settingCaption) {
+                                parked.set(true)
+                                releaseEdit.await()
+                            }
+                            return androidImageServices.scopedAgnes(endpoint, references, prompt, size, consent, beforeRequest)
+                        }
+                    }
+                    fun assertPreview(expectedBytes: ByteArray): Long {
+                        val request = waitPermission()
+                        assertTrue(request.oneTimeOnly)
+                        assertTrue(request.toolTitle.contains("agnes-image-2.1-flash"))
+                        val expected = checkNotNull(BitmapFactory.decodeByteArray(expectedBytes, 0, expectedBytes.size))
+                        try { assertTrue(checkNotNull(request.referencePreview).sameAs(expected)) }
+                        finally { expected.recycle() }
+                        compose.onNodeWithContentDescription(context.getString(R.string.nm_reference_edit_preview)).assertIsDisplayed()
+                        return request.requestId
+                    }
+                    val queuedScene = "Pode editar a última imagem para pôr a modelo em um café?"
+                    evidence.step("REOPENED_IMAGE_EDIT_WITHOUT_PICKER") {
+                        compose.runOnIdle { continued.nmReferenceEditorFixture = ReferenceImageEditor(context, images = parkReference) }
+                        val picks = pickerLaunches
+                        server.replyImage(ReferenceEmulatorEvidence.portrait(ReferenceEmulatorEvidence.blueShirt))
+                        submit(continued, settingCaption)
+                        val requestId = assertPreview(originalOutput)
+                        assertEquals(4, server.imagePosts.size)
+                        allowOnce()
+                        compose.waitUntil(8_000) { parked.get() && permission.pendingRequest.value == null }
+                        submit(continued, queuedScene)
+                        val queued = continued.promptQueue.value.single()
+                        assertEquals(queuedScene, queued.referenceEdit?.prompt)
+                        assertEquals(sid, queued.attachments.single().referenceFrom?.sessionId)
+                        assertEquals(picks, pickerLaunches)
+                        releaseEdit.complete(Unit)
+                        assertNotEquals(requestId, assertPreview(originalOutput))
+                        assertEquals(5, server.imagePosts.size)
+                        assertStudioPost(server.imagePosts.last(), settingCaption, originalOutput)
+                        val nextOutput = checkNotNull(continued.messages.value.last { it.savedLocalImage != null }.savedLocalImage)
+                        assertNotEquals(previousOutput, nextOutput)
+                        val nextFile = File(context.filesDir, "minis-sessions/$sid/attachments/$nextOutput")
+                        assertFalse(originalOutput.contentEquals(nextFile.readBytes()))
+                    }
+                    evidence.step("PINNED_QUEUE_DENIAL_AND_STOP_NO_POST") {
+                        compose.onNodeWithText(context.getString(R.string.offload_perm_deny_session)).performClick()
+                        compose.waitUntil(20_000) { !continued.isStreaming.value && permission.pendingRequest.value == null }
+                        assertEquals(DiagnosticReport.ImageOutcome.OPERATION_NOT_APPROVED, continued.nmImageDiagnostic.value?.outcome)
+                        assertEquals(5, server.imagePosts.size)
+                        compose.runOnIdle { permission.clearSessionGrants(sid) }
+                        submit(continued, queuedScene)
+                        val pending = assertPreview(originalOutput)
+                        compose.runOnIdle {
+                            continued.cancelStream()
+                            permission.respondToRequest(pending, OffloadPermissionManager.Response.ALLOW_ONCE)
+                        }
+                        compose.waitUntil(20_000) { !continued.isStreaming.value && permission.pendingRequest.value == null }
+                        assertEquals(5, server.requests.count { it.startsWith("POST ") })
+                        assertTrue(server.posts.isEmpty())
                     }
                 } finally { providers.removeInstance(text.id) }
             }

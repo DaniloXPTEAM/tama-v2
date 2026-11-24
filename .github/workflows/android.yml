@@ -169,6 +169,8 @@ jobs:
             --tests 'ai.tama.providers.ReviewedModelFeaturesTest' \
             --tests 'ai.tama.media.ImageToolPresentationTest' \
             --tests 'ai.tama.media.MediaOffloadImageTest' \
+            --tests 'ai.tama.media.ConversationImagesTest' \
+            --tests 'ai.tama.router.ImageConversationQuestionTest' \
             --tests 'ai.tama.media.AgnesImageApiTest' \
             --tests 'ai.tama.media.ImageShortcutRunnerTest' \
             --tests 'io.github.nanomuse.avatar.ImageModelRequestsTest' \

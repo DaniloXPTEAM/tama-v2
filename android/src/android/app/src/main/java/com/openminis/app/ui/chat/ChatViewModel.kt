@@ -19,7 +19,9 @@ import ai.tama.pricing.DocumentedFreeChat
 import ai.tama.media.ImageShortcutRunner
 import ai.tama.media.ReferenceImageEditor
 import ai.tama.media.ReferenceEditAttachment
+import ai.tama.media.ConversationImages
 import ai.tama.router.ReferenceEditIntent
+import ai.tama.router.ImageConversationQuestion
 import ai.tama.router.Shortcut
 import ai.tama.tools.BrowserFollowThrough
 import com.openminis.app.tools.VisionGroupResolver
@@ -6639,8 +6641,9 @@ class ChatViewModel(
 
     private fun nmEnqueuePrompt(text: String, petGeneration: Long?) {
         val trimmed = text.trim()
-        val pendingAttachments = _attachments.value
-        if ((trimmed.isBlank() && pendingAttachments.isEmpty()) || !_isStreaming.value) return
+        val draft = _attachments.value
+        if ((trimmed.isBlank() && draft.isEmpty()) || !_isStreaming.value) return
+        if (nmImageQuestion(text, draft, petGeneration)) return
         // nanoMuse: the explicit local command must not become part of a queued chat batch.
         if (nmLocalImageCommand(trimmed, petGeneration)) {
             nmShowImageCommandHint(text)
@@ -6648,7 +6651,11 @@ class ChatViewModel(
         }
 
         // nanoMuse: same decision as a direct send, before chat trim or batching.
-        val referenceEdit = nmReferenceEdit(text, pendingAttachments, petGeneration)
+        val referenceEdit = nmReferenceEdit(text, draft, petGeneration)
+        val pendingAttachments = if (referenceEdit == null) {
+            if (nmRejectUnsentReference(text, draft)) return
+            draft
+        } else nmReferenceDraftAttachments(text, draft)
         if (referenceEdit != null && !nmReferenceEditReady(text, pendingAttachments, queued = true)) return
         val prompt = QueuedPrompt(
             id = "queued_${System.currentTimeMillis()}_${(Math.random() * 1_000_000).toInt()}",
@@ -7117,6 +7124,7 @@ class ChatViewModel(
     }
 
     private fun nmSendMessage(text: String, petGeneration: Long?, fromQueue: Boolean = false) { // nanoMuse: null is an automated prompt.
+        if (nmImageQuestion(text, _attachments.value, petGeneration)) return
         // nanoMuse: explicit device work is routed before any local model or avatar action.
         if (nmRemoteBridge.send(text, io.github.nanomuse.hub.Hub.others(context),
                 _attachments.value.isNotEmpty() || _pastedTexts.value.isNotEmpty(), _isCompacting.value,
@@ -7143,12 +7151,14 @@ class ChatViewModel(
         if (!fromQueue) {
             val pendingAttachments = _attachments.value
             nmReferenceEdit(text, pendingAttachments, petGeneration)?.let { edit ->
-                if (nmReferenceEditReady(text, pendingAttachments)) {
-                    nmStartImageShortcut(text, requireNotNull(petGeneration), edit, pendingAttachments)
+                val proposed = nmReferenceDraftAttachments(text, pendingAttachments)
+                if (nmReferenceEditReady(text, proposed)) {
+                    nmStartImageShortcut(text, requireNotNull(petGeneration), edit, proposed)
                 }
                 return
             }
         }
+        if (nmRejectUnsentReference(text, _attachments.value)) return
         if (!imageCommand && petGeneration != null && nmInterceptAvatar(text, petGeneration)) { nmCountableTurn = false; return }
         // Both branches are explicit so the same decision can be tested with a
         // fake chat client; automated, busy or media-bearing turns fall through.
@@ -7171,13 +7181,84 @@ class ChatViewModel(
     private fun nmReferenceEdit(text: String, attachments: List<InputAttachment>, person: Long?): Shortcut.ReferenceEdit? =
         ReferenceEditIntent.select(text, attachments.any { it.isImage }, person != null,
             com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test",
-            afterLocalEdit = nmLastUserReferenceEdit()) // never re-send a previous photo implicitly
+            afterLocalEdit = nmLastUserReferenceEdit())
+
+    // A question does not enter either the editor or the inference queue, even while busy.
+    private fun nmImageQuestion(text: String, draft: List<InputAttachment>, person: Long?): Boolean {
+        if (com.openminis.app.BuildConfig.APPLICATION_ID != "ai.tama.assistant.tamav2test" || person == null) return false
+        val topic = ImageConversationQuestion.select(text, draft.any { it.isImage && it.referenceFrom == null }) ?: return false
+        if (!_isStreaming.value) {
+            nmClearImageDiagnostic()
+            _nmDiagnosticFailure.value = null
+        }
+        appendSystemInfo(context.getString(when (topic) {
+            ImageConversationQuestion.EDIT_CAPABILITY -> R.string.nm_reference_edit_how
+            ImageConversationQuestion.CONFIRM_PRICE -> R.string.nm_image_price_explanation
+            ImageConversationQuestion.READ_PREVIOUS -> R.string.nm_image_read_previous
+        }), "info")
+        return true
+    }
+
+    private fun nmRejectUnsentReference(text: String, draft: List<InputAttachment>): Boolean {
+        if (draft.none { it.referenceFrom != null }) return false
+        // Do not turn a proposed edit photo into a vision or remote chat attachment.
+        nmReferenceEditDraftNotice(R.string.nm_reference_edit_describe_change)
+        if (_inputText.value.isEmpty()) _inputText.value = text
+        return true
+    }
+
+    private fun nmReferenceDraftAttachments(text: String, draft: List<InputAttachment>): List<InputAttachment> {
+        if (draft.isNotEmpty() || _editingMessageId.value != null || _pastedTexts.value.isNotEmpty() ||
+            _hasInjectedShareContent.value || realSessionId.isEmpty() || !ReferenceEditIntent.canReuseLatest(text, nmLastUserReferenceEdit())) return draft
+        val sid = activeSessionId
+        val rows = _messages.value.asReversed().asSequence().filter { !it.isQueued && !it.isStreaming }.map { row ->
+            ConversationImages.Row(
+                row.id, row.persistedImageCount.takeIf { row.role == "user" } ?: 0,
+                row.imageUris.singleOrNull()?.let(::nmLocalImageFile),
+                row.content.takeIf { row.role == "assistant" }, row.savedLocalImage,
+                row.toolBlocks.any { it.imageFilePath != null },
+            )
+        }
+        return listOfNotNull(ConversationImages.latest(context.filesDir, sid, rows)?.let { nmChatReference(sid, it) })
+    }
+
+    private fun nmLocalImageFile(uri: Uri): java.io.File? = uri.path?.takeIf { uri.scheme == "file" && uri.authority.isNullOrEmpty() }
+        ?.let { java.io.File(it) }
+
+    private fun nmChatReference(sid: String, source: ConversationImages.Source) = InputAttachment(
+        fileName = context.getString(R.string.nm_reference_edit_chat_photo), uri = Uri.fromFile(source.file),
+        mimeType = "image/*", kind = InputAttachment.Kind.IMAGE,
+        referenceFrom = InputAttachment.ChatImageSource(sid, source.messageId),
+    )
+
+    /** The gallery's explicit choice can name a legacy local image without trusting its Markdown. */
+    internal fun nmChooseChatReference(session: String, messageId: String, model: Any): Boolean {
+        if (com.openminis.app.BuildConfig.APPLICATION_ID != "ai.tama.assistant.tamav2test" || session != activeSessionId ||
+            _attachments.value.isNotEmpty() || _editingMessageId.value != null || _pastedTexts.value.isNotEmpty() ||
+            _hasInjectedShareContent.value || _isCompacting.value) return false
+        val row = _messages.value.lastOrNull { it.id == messageId && !it.isQueued && !it.isStreaming } ?: return false
+        val candidate = when (model) {
+            is java.io.File -> model
+            is Uri -> nmLocalImageFile(model)
+            else -> null
+        } ?: return false
+        val belongsToRow = when (row.role) {
+            "user" -> row.imageUris.any { nmLocalImageFile(it) == candidate }
+            "assistant" -> ConversationImages.displaysOutput(row.content, candidate.name)
+            else -> false
+        }
+        if (!belongsToRow) return false
+        val file = ConversationImages.ownedFile(context.filesDir, session, candidate) ?: return false
+        _attachments.value = listOf(nmChatReference(session, ConversationImages.Source(messageId, file)))
+        return true
+    }
 
     // nanoMuse: once recognized as an edit, an invalid draft must not fall through to chat.
     private fun nmReferenceEditReady(text: String, attachments: List<InputAttachment>, queued: Boolean = false): Boolean {
         val problem = when {
             queued && _editingMessageId.value != null -> R.string.nm_prompt_size_busy
             _isCompacting.value -> R.string.nm_reference_edit_compacting
+            attachments.isEmpty() && _editingMessageId.value == null -> R.string.nm_reference_edit_choose_chat_photo
             attachments.singleOrNull()?.isImage != true -> R.string.nm_reference_edit_attachment
             else -> return true
         }
@@ -7207,7 +7288,7 @@ class ChatViewModel(
         }
 
     private suspend fun nmRunReferenceEdit(
-        sid: String, image: Shortcut.ReferenceEdit, imageCount: Int, source: ReferenceEditAttachment.Saved?,
+        sid: String, image: Shortcut.ReferenceEdit, imageCount: Int, source: ReferenceEditAttachment.Saved?, fromConversation: Boolean,
         commit: suspend (ImageShortcutRunner.Reply) -> Unit,
     ) {
         val owner = kotlin.coroutines.coroutineContext[Job]
@@ -7220,7 +7301,7 @@ class ChatViewModel(
         try {
             val editor = (if (com.openminis.app.BuildConfig.DEBUG) nmReferenceEditorFixture else null) ?: ReferenceImageEditor(context)
             val result = editor.run(sid, image.prompt, imageCount, source, nmFreeImageOnly(), profile,
-                onSelection = { eligibility = it }) { evidence = it }
+                showReferencePreview = fromConversation, onSelection = { eligibility = it }) { evidence = it }
             kotlin.coroutines.coroutineContext.ensureActive()
             withContext(Dispatchers.Main) {
                 if (activeSessionId != sid) throw CancellationException("Chat changed before reference edit reply")
@@ -7228,7 +7309,7 @@ class ChatViewModel(
                 _nmImageEligibility.value = eligibility
                 _nmImageDiagnostic.value = evidence
                 val reply = when (result) {
-                    is ReferenceImageEditor.Result.Saved -> ImageShortcutRunner.Reply(result.markdown, true)
+                    is ReferenceImageEditor.Result.Saved -> ImageShortcutRunner.Reply(result.markdown, true, result.imageName)
                     is ReferenceImageEditor.Result.Blocked -> {
                         val route = context.getString(R.string.nm_image_route_line, result.route ?: context.getString(R.string.nm_image_no_route))
                         val failure = ai.tama.media.CustomImageRoute.withRetryHint(context, context.getString(result.message), result.retryAfterSeconds)
@@ -7304,12 +7385,13 @@ class ChatViewModel(
         val ownReferenceDraft = !fromQueue && image is Shortcut.ReferenceEdit
         val restoreShareFlag = ownReferenceDraft && _hasInjectedShareContent.value
         val editingId = _editingMessageId.value.takeIf { ownReferenceDraft }
+        val originalDraft = _attachments.value.takeIf { ownReferenceDraft }.orEmpty()
         // nanoMuse: restore an unsent edit as a pair, never mix the old photo and a new draft.
         fun restoreUnsentDraft() {
             if (fromQueue || _inputText.value.isNotEmpty()) return
             if (image is Shortcut.ReferenceEdit) {
                 if (_attachments.value.isNotEmpty() || _editingMessageId.value != null) return
-                _attachments.value = attachments
+                _attachments.value = originalDraft
                 if (restoreShareFlag) markShareInjected()
                 _editingMessageId.value = editingId?.takeIf { id -> _messages.value.any { it.id == id } }
             }
@@ -7365,10 +7447,19 @@ class ChatViewModel(
                 val promotionOwner = ownJob.takeIf { com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test" }
                 val sid = ensureSession(promotionOwner)
                 if (promotionOwner != null) coroutineContext.ensureActive()
+                val fromChat = attachments.singleOrNull()?.referenceFrom
+                if (fromChat != null && (sid != fromChat.sessionId || sid != activeSessionId || _messages.value.none {
+                        !it.isQueued && !it.isStreaming && (it.id == fromChat.messageId || fromChat.messageId in it.sourceDbIds)
+                    })) {
+                    nmReferenceEditDraftNotice(R.string.nm_reference_edit_choose_chat_photo)
+                    return@launch
+                }
                 val reference = if (image is Shortcut.ReferenceEdit) withContext(Dispatchers.IO) {
                     val attachment = attachments.singleOrNull()?.takeIf { it.isImage } ?: return@withContext null
                     try {
-                        context.contentResolver.openInputStream(attachment.uri)?.use {
+                        if (fromChat != null) nmLocalImageFile(attachment.uri)?.let {
+                            ReferenceEditAttachment.storeFromConversation(mediaStore, context.filesDir, sid, it)
+                        } else context.contentResolver.openInputStream(attachment.uri)?.use {
                             ReferenceEditAttachment.store(mediaStore, sid, attachment.fileName, attachment.mimeType, it)
                         }
                     } catch (e: CancellationException) {
@@ -7379,9 +7470,9 @@ class ChatViewModel(
                 } else null
                 // nanoMuse: a stale thumbnail is not a readable original. In edit mode keep
                 // the whole draft, rather than saving a new caption without its source photo.
-                if (editingId != null && reference == null) {
+                if ((editingId != null || fromChat != null) && reference == null) {
                     coroutineContext.ensureActive()
-                    nmReferenceEditDraftNotice(R.string.nm_reference_edit_attachment)
+                    nmReferenceEditDraftNotice(if (fromChat == null) R.string.nm_reference_edit_attachment else R.string.nm_reference_edit_choose_chat_photo)
                     return@launch
                 }
                 val rowId = if (image !is Shortcut.ReferenceEdit) nmAppendUserLine(sid, text.trim(), petGeneration) else {
@@ -7428,7 +7519,7 @@ class ChatViewModel(
                                 !reply.success && _promptQueue.value.isEmpty() && activeSessionId == sid
                         }
                         val shown = if (retry != null) reply.text + "\n\n" + context.getString(R.string.nm_image_retry_question) else reply.text
-                        nmAppendAssistantLine(sid, shown)
+                        nmAppendAssistantLine(sid, shown, reply.savedImage)
                         val last = _messages.value.lastOrNull()
                         if (retry != null && _promptQueue.value.isEmpty() && activeSessionId == sid &&
                             last?.role == "assistant" && last.content == shown) {
@@ -7437,7 +7528,7 @@ class ChatViewModel(
                         finished = true
                     }
                     when (image) {
-                        is Shortcut.ReferenceEdit -> nmRunReferenceEdit(sid, image, attachments.size, reference, commit)
+                        is Shortcut.ReferenceEdit -> nmRunReferenceEdit(sid, image, attachments.size, reference, fromChat != null, commit)
                         is Shortcut.Image -> nmRunImageShortcut(sid, image, commit)
                         else -> error("Not a local image request")
                     }
@@ -7889,9 +7980,13 @@ class ChatViewModel(
         return entity.id
     }
 
-    private suspend fun nmAppendAssistantLine(sid: String, text: String) {
+    private suspend fun nmAppendAssistantLine(sid: String, text: String, savedImage: String? = null) {
         val parts = listOf<AgentContentPart>(AgentContentPart.Text(text))
-        val entity = chatRepository.appendMessage(sid, "assistant", buildAssistantPartsJson(parts))
+        val partsJson = buildAssistantPartsJson(parts)
+        val withReceipt = if (savedImage == null) partsJson else org.json.JSONArray(partsJson).apply {
+            getJSONObject(0).put(ConversationImages.SAVED_OUTPUT_FIELD, savedImage)
+        }.toString()
+        val entity = chatRepository.appendMessage(sid, "assistant", withReceipt)
         agentHistory.add(LLMMessage(role = LLMMessage.Role.ASSISTANT, content = text, contentParts = parts, dbMessageId = entity.id))
         // The transcript now ends on a reply, so a stale "interrupted" banner no longer applies.
         _canResume.value = false
@@ -7900,6 +7995,7 @@ class ChatViewModel(
             role = "assistant",
             content = text,
             toolBlocks = listOf(AssistantBlock(id = "${entity.id}_text", kind = "text", content = text)),
+            savedLocalImage = savedImage,
         )
     }
     // ───────────────────────────────────────────────────────────────────────
@@ -9767,13 +9863,16 @@ class ChatViewModel(
 
         // nanoMuse: opaque reasoning and thought signatures never cross a model/instance
         // boundary. The saved history, tool calls and completed results remain untouched.
+        fun nmHistoryForTurn(): List<LLMMessage> = effectiveAgentHistory().let {
+            if (tamaV2Test) AttachmentVision.currentPixels(it, nmLatestUserRequest()) else it
+        }
         fun nmRequestHistory(): List<LLMMessage> {
             val instanceId = providerRepository.config.value.modelEntries
                 .find { it.id == _activeEntryId.value && it.model.id == currentProvider.model.id }
                 ?.takeIf { this@ChatViewModel.currentProvider === currentProvider }
                 ?.providerInstanceId
             val history = ai.tama.router.ModelRouteHistory.forProvider(
-                effectiveAgentHistory(), instanceId, currentProvider.model.id, nmRouteFingerprint(currentProvider),
+                nmHistoryForTurn(), instanceId, currentProvider.model.id, nmRouteFingerprint(currentProvider),
             )
             // nanoMuse: use the actual outbound route after fallback, not the model that accepted the attachment.
             return if (tamaV2Test && !currentProvider.model.hasImageInput) AttachmentVision.forTextModel(history) else history
@@ -9895,9 +9994,7 @@ class ChatViewModel(
             // Image generation is a separate endpoint, not a property required of
             // the chat model. The media path must authorize its own image model.
             addAll(nmRoute.needs - Need.IMAGE_GENERATION)
-            if (messages.any { message -> message.imageParts.isNotEmpty() || message.contentParts.any { part ->
-                    part is AgentContentPart.ImageData || (part is AgentContentPart.ToolResult && part.imageData != null)
-                } }) add(Need.VISION)
+            if (messages.any(AttachmentVision::hasPixels)) add(Need.VISION)
         }
         // nanoMuse: the same pixel predicate is used for selection and live revalidation.
         fun nmAutoPixelCostBlock(instance: ProviderInstance, automatic: Boolean): DiagnosticReport.EligibilityGate? {
@@ -10214,7 +10311,7 @@ class ChatViewModel(
             val turnState = checkNotNull(nmAutoTurn)
             while (true) {
                 if (!AutoModelStore.enabled(context)) throw LLMError.ProviderError(context.getString(R.string.nm_auto_disabled_during_turn))
-                val messages = applyRequestImageBudget(effectiveAgentHistory(), preview = true)
+                val messages = applyRequestImageBudget(nmHistoryForTurn(), preview = true)
                 // nanoMuse: unknown or equal windows are not evidence of a larger model.
                 val needs = nmAutoNeeds(messages)
                 val needsPixels = Need.VISION in needs
@@ -15929,6 +16026,8 @@ class ChatViewModel(
         return mapNotNull { entity ->
             var text = ""
             var localReferenceEdit = false // nanoMuse: local edit or older standalone edit excluded from chat replay.
+            var savedLocalImage: String? = null
+            var persistedImageCount = 0
             val blocks = mutableListOf<AssistantBlock>()
             // T128: media attachments persisted under user messages as `mediaRef`
             // parts. Restored to file:// URIs (stable across app restarts) and
@@ -15974,6 +16073,9 @@ class ChatViewModel(
                     when (obj.optString("type")) {
                         "text" -> {
                             val raw = obj.optString("value", "")
+                            if (entity.role == "assistant" && obj.has(ConversationImages.SAVED_OUTPUT_FIELD)) {
+                                savedLocalImage = obj.optString(ConversationImages.SAVED_OUTPUT_FIELD)
+                            }
                             // Strip <system-reminder>...</system-reminder> blocks
                             // here only — agentHistory in memory and the DB row
                             // both keep the raw text, so the LLM still sees the
@@ -16037,11 +16139,12 @@ class ChatViewModel(
                         "mediaRef" -> {
                             if (entity.role != "user") continue
                             val value = obj.optJSONObject("value") ?: continue
+                            val mime = value.optString("mimeType", "")
+                            if (mime.startsWith("image/")) persistedImageCount++
                             val rel = value.optString("relativePath", "")
                             if (rel.isEmpty()) continue
                             val file = java.io.File(mediaStore.mediaBaseDir, rel)
                             if (!file.exists()) continue
-                            val mime = value.optString("mimeType", "")
                             val name = value.optString("originalFileName", "").ifEmpty { file.name }
                             // T150: branch on mime so non-image mediaRefs land
                             // in the file-chip column instead of polluting
@@ -16095,7 +16198,10 @@ class ChatViewModel(
             // or messages that were entirely a system-reminder). A user message that is
             // *only* an image attachment (no caption) still has visible content and must
             // not be skipped — restoredImageUris carries it.
-            if (entity.role == "user" && text.isBlank() && restoredImageUris.isEmpty()) return@mapNotNull null
+            if (entity.role == "user" && text.isBlank() && restoredImageUris.isEmpty()) {
+                if (persistedImageCount == 0 || com.openminis.app.BuildConfig.APPLICATION_ID != "ai.tama.assistant.tamav2test") return@mapNotNull null
+                text = context.getString(R.string.filepreview_image_load_error)
+            }
             // Skip assistant messages that became empty after stripping system-reminders
             // and have no tool / thinking blocks to fall back on — would otherwise
             // render as a phantom blank assistant bubble.
@@ -16106,6 +16212,8 @@ class ChatViewModel(
                 content = text,
                 imageUris = restoredImageUris,
                 isLocalReferenceEdit = localReferenceEdit,
+                savedLocalImage = savedLocalImage,
+                persistedImageCount = persistedImageCount,
                 // Image names first, then file names — the invariant
                 // UserAttachmentList's `drop(imageUris.size)` relies on.
                 attachmentNames = restoredImageNames + restoredFileNames,
@@ -16145,6 +16253,7 @@ class ChatViewModel(
                     merged[merged.lastIndex] = prev.copy(
                         id = msg.id,
                         content = combinedText,
+                        savedLocalImage = msg.savedLocalImage ?: prev.savedLocalImage,
                         toolBlocks = combinedBlocks,
                         // T126-marker: keep every source dbId so Phase 2.5
                         // can resolve markers that point at any of the

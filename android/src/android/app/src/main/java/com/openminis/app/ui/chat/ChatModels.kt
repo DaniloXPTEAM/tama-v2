@@ -148,6 +148,8 @@ data class ChatMessage(
     // role (AIChatViewModel.swift:3411, 3421).
     val sourceDbIds: List<String> = emptyList(),
     val isLocalReferenceEdit: Boolean = false, // nanoMuse: not a retryable chat-model request.
+    val savedLocalImage: String? = null, // native receipt, not a URL nominated by chat text.
+    val persistedImageCount: Int = imageUris.size, // includes missing mediaRefs after reload.
 ) {
     /**
      * [T-bridge-message-ui-leak-android] True when this UI message is the

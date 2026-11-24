@@ -99,6 +99,32 @@ internal object AttachmentVision {
         .filterIsInstance<AgentContentPart.ImageData>().map { it.linuxPath }
         .ifEmpty { message.imageParts.map { it.linuxPath } }
 
+    fun hasPixels(message: LLMMessage): Boolean = message.imageParts.isNotEmpty() || message.contentParts.any {
+        it is AgentContentPart.ImageData || (it is AgentContentPart.ToolResult && it.imageData != null)
+    }
+
+    /** Old pixels are not a fresh request. Retain text, descriptions and structured tool pairs. */
+    fun currentPixels(history: List<LLMMessage>, request: LLMMessage?): List<LLMMessage> {
+        val start = if (request == null) -1 else history.indexOfLast {
+            it === request || (request.dbMessageId != null && it.dbMessageId == request.dbMessageId)
+        }
+        return history.mapIndexed { index, message ->
+            if ((start >= 0 && index >= start) || !hasPixels(message)) return@mapIndexed message
+            val parts = message.contentParts.mapNotNull {
+                when (it) {
+                    is AgentContentPart.ImageData -> null
+                    is AgentContentPart.ToolResult -> if (it.imageData == null) it else it.copy(
+                        imageData = null, imageMimeType = null, imageLinuxPath = null,
+                    )
+                    else -> it
+                }
+            }
+            val content = if (parts.isEmpty() && message.content.isBlank() && message.audioParts.isEmpty())
+                "[Earlier image not included in this request.]" else message.content
+            message.copy(imageParts = emptyList(), content = content, contentParts = parts)
+        }
+    }
+
     fun forTextModel(history: List<LLMMessage>): List<LLMMessage> = history.map { message ->
         if (message.role != LLMMessage.Role.USER) return@map message
         val paths = paths(message)
