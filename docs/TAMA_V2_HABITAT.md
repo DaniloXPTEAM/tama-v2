@@ -21,13 +21,33 @@ Pip cumprimenta na reentrada. Há uma única rotina de cena enquanto ele está v
 
 ### Verificação
 
-- **P1 histórica, não aprovada:** a [execução `45270850702`](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45270850702), no Android 15 `x86_64` (`9648a99`), produziu um vídeo curto na rede restrita a loopback. Controle, demo, persistência e movimento reduzido passaram; presença e Habitat tiveram falhas. A amostra anterior de CPU, PSS e quadros foi obtida com o gravador concorrente no `swangle`, não é um perfil de aparelho.
-- **Revisão atual:** o ensaio de Android usa o Test e dados sintéticos no emulador descartável, com egresso IPv4/IPv6 bloqueado, exceto loopback. O roteiro prevê dois cortes em tempo real, 60 segundos sem interação e um trecho curto de toques, carinho, trabalho, sucesso, erro, Stop e cansaço. CPU, PSS e quadros são amostrados antes de iniciar o gravador. Compilar ou passar testes no host não comprova a aparência dos movimentos.
-- **Status:** gravações novas e métricas do Android pendentes. Nenhum APK publicado ou instalado em aparelho. Plano e critérios em [Habitat do Pip](planos/TAMA_V2_HABITAT_IMERSIVO.md).
+**Código testado: `a7daa47`.** A [execução final no Android 15 `x86_64`](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45388141705/job/138424389233) passou **120 testes JVM e 19 no emulador**: 1 controle, 1 demo, 3 de presença, 8 de persistência, 5 de Habitat e 1 de redução de movimento. O guest era descartável, com dados sintéticos e IPv4/IPv6 restritos a loopback. Não houve chamada a provedor. No host, 79 testes Kotlin conferiram os comportamentos locais, fases, necessidades, recompensas, vestuário e registros do pet.
+
+| Gravação real do emulador | Duração | Observação |
+|---|---:|---|
+| `pip-habitat-60s.mp4` | 60,00 s | Pip Companheiro no ateliê, sem toques. É possível ver os deslocamentos, a mudança de escala e as pausas. A faixa de nome, nível e XP fica acima da cena, sem tapar o rosto. |
+| `pip-habitat-interacoes.mp4` | 19,92 s | Dois toques, toque prolongado, convite pelo chão e passagem por trabalho, sucesso, erro, Stop e cansaço. Os eventos são da fixture local; não são uma chamada real a um modelo. |
+
+[Baixar os dois MP4 em maior resolução](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45388141705/artifacts/14918417068), com retenção de sete dias. As cópias compactas e os recibos com SHA-256 ficam em `entregas/tama-pip-habitat/` no workspace. A taxa de 12 fps das cópias é do arquivo, não do app.
+
+**Desempenho ainda pendente em aparelho.** Antes de gravar, foram medidos 3.224 ms de CPU do processo em 6.001 ms, PSS de 267.573 KiB e 61 de 62 quadros com jank (`gfxinfo`, p50 de 150 ms) no renderer `swangle`. O vídeo confirma que há movimento e reação, mas a renderização no emulador foi irregular e não comprova fluidez no POCO. A revisão visual cobriu o ateliê; os outros mapas de chão foram exercitados no host. O seletor real de fotos e um teste no telefone continuam fora desta validação.
+
+<details>
+<summary>Histórico da P1 e correções de verificação</summary>
+
+- [P1 `45270850702`](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45270850702), `9648a99`: vídeo curto real; controle, demo, persistência e movimento reduzido passaram, com falhas em presença e Habitat. A amostra de desempenho rodou com o gravador ativo e não é diretamente comparável.
+- `9bf69f9` implementou deslocamento e atalhos. A [primeira execução desta revisão](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45380490974) gravou, mas o exportador rejeitou trilhas do gravador.
+- `fd0d713` separou a invalidação da figura, da posição e da sombra e exportou só a trilha de vídeo. Na [segunda execução](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45383370868) os dois cortes foram publicados, mas os testes de tela ainda falharam em Aplicativos e Restaurar. Os avisos de cuidado aparecem por cima dessa área; as verificações passaram ao aguardar que saíssem antes de tocar, sem trocar regras de cuidado ou asserções.
+- `30a4487` reduziu o tamanho dos trechos publicados pelo GitHub, que truncava a cópia compacta, e ajustou a espera nos testes. A [terceira execução](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45385690668) passou com a mesma fonte de app de `fd0d713`. Ao revisar o vídeo, viu-se que o painel de XP podia cobrir o rosto no extremo esquerdo. `a7daa47` moveu o painel para fora da cena e foi gravado novamente.
+
+</details>
+
+As seis artes, `PipMotion.kt`, `PipRig.kt`, o player de avatar e as regras em `io.github.nanomuse.pet` ficaram intactos. Sem merge, novo APK publicado ou instalação em aparelho. Plano em [Habitat do Pip](planos/TAMA_V2_HABITAT_IMERSIVO.md).
+
 
 ## Cuidado e progresso
 
-- O cartão principal mostra o nome, o nível, o XP real e a figura escolhida. O botão no canto amplia o cenário. **Usar avatar do perfil** mantém a foto, o emoji ou o vídeo já configurado.
+- A faixa acima da cena mostra nome, nível e XP sem cobrir o pet. O botão no canto amplia o cenário. **Usar avatar do perfil** mantém a foto, o emoji ou o vídeo já configurado.
 - **Alimentar**, **Brincar** e **Descansar** chamam os mesmos cuidados de antes. A faixa abaixo dos botões mostra o humor e o prazo para alimentar e abre as necessidades detalhadas.
 - **Higiene** dá um banho de espuma visual. Não muda necessidades, XP nem o prazo da alimentação.
 - **Evoluir** abre a evolução, as fases e as missões. Não concede XP nem avança o nível por toque. A área de trabalho abre as atividades e os minijogos que já existiam. O menu mantém acesso ao histórico quando há gerações anteriores.

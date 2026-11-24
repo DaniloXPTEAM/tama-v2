@@ -22,3 +22,12 @@ Se o dono quiser mais tarde uma marcha articulada ou um ovo oficial, a proposta 
 ## Evidência
 
 Verificar com dados sintéticos no Android isolado: pelo menos um minuto no Habitat sem toque, resposta ao toque e ao carinho, retorno, trabalho e resultado, baixa energia, preservação do estado e pausa da animação. Registrar separadamente CPU do processo, memória e quadros no emulador, sem extrapolar para um aparelho físico. O vídeo do ovo fica condicionado a uma apresentação aprovada; imagens estáticas e testes no host não substituem gravação do app.
+
+## Registro de execução
+
+- `9bf69f9`: chão, perspectiva, trajetos, interações, acesso inferior e visuais do Habitat. O seletor mostra as quatro imagens que já vinham no app, além de Pip e perfil. Não executa a adoção do Studio.
+- `fd0d713`: a sombra não é redesenhada só porque o corpo respirou. A posição é atualizada quando o pet se desloca, e a sombra, quando há deslocamento, elevação ou um sinal de interação. O exportador guarda só a trilha de vídeo.
+- `30a4487`: testou a hipótese de o aviso estar sobre os botões e ajustou a recuperação dos cortes compactos. Nenhuma mudança na fonte do app em relação a `fd0d713`.
+- `a7daa47`: a revisão do vídeo mostrou que nome, nível e XP podiam encobrir Pip. A faixa passou para fora da cena também na ampliação, sem redesenhar ou reanimar o personagem.
+- A execução final do `a7daa47` passou 120 testes JVM e 19 no Android isolado. Os dois vídeos, de 60,00 s e 19,92 s, mostram a faixa fora da cena. `gfxinfo` ainda mostra jank alto no renderer em software.
+- Resultados, métricas, regressões e vídeos ficam no [MD principal](../TAMA_V2_HABITAT.md#verificação). Ficam fora deste recorte uma marcha articulada, o ovo sem arte aprovada e a medição em aparelho físico.
