@@ -302,7 +302,9 @@ class PipCareArtInstrumentedTest {
         var maxDrift = 0f
         val lift = mutableMapOf<Int, Float>()
         var advance = 0f
-        val end = SystemClock.elapsedRealtime() + 4_500L
+        // Sample the requested travel plus landing, before the autonomous next visit can
+        // shorten the reverse path. Do not pause or replace the Habitat clock for the camera.
+        val end = SystemClock.elapsedRealtime() + 2_450L
         while (SystemClock.elapsedRealtime() < end) {
             val now = gait(scene)
             if (now.id == travel && now.traveling) {

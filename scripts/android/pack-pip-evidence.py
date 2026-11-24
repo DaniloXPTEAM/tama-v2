@@ -239,7 +239,7 @@ def package(
         times = read_cues(raw, out, labels, f"{care}-cues.txt", first_limit_ms=28_000)
         # Real-time Android actions and at least one visible final hold. This is not a storyboard.
         intervals = [b - a for a, b in zip(times, times[1:], strict=False)]
-        minimum = (6300, 5400, 650, 5400) if care == "care-art" else (650, 4300, 4300)
+        minimum = (6300, 5400, 650, 5400) if care == "care-art" else (650, 2350, 2350)
         require(
             all(x >= y for x, y in zip(intervals, minimum, strict=True)),
             "Care capture lost a phase.",
