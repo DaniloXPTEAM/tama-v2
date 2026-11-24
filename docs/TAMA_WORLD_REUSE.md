@@ -38,6 +38,10 @@ O lote-fonte aprovado para direção visual não é um lote pronto para composi�
 
 Cairnfall (link do handoff) retornou 404. Catálogo Quaternius Ultimate e itens OpenGameArt/SpriteCanvas não foram incorporados nem declarados licenciados/compatíveis sem conferir pacote original. Não baixar uma coleção inteira nem gerar substituto genérico para fechar tabela.
 
+## Reutilização local: player e GIFs antes de outro motor
+
+A [auditoria do player de avatares e dos clipes do Habitat](TAMA_WORLD_CLIPES.md) registra as rotas, a cópia funcional do `LoopingClip` para a prova MP4 isolada, a adaptação do poster e ciclo de vida para GIF e a comparação restrita ao Test. Clipes dos avatares e seis GIFs opacos originais não são arte final do Habitat. O [gate Gemini Live](TAMA_WORLD_GEMINI_LIVE.md) é somente uma inspeção de escopo, sem mudança no assistente.
+
 ## Como validar o recorte atual
 
 - `[tama-world-f1]` no commit dispara o modo isolado da CI existente, somente variante Test. APK de CI temporário: pacote, ABI e digest do APK e certificado, imagem descartável API 35, egress cercado antes da instalação; retirar APK ao final. Hash do certificado debug **não** comprova atualização do APK privado instalado no telefone.

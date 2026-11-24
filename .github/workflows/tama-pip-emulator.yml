@@ -39,6 +39,7 @@ jobs:
       TAMA_WORLD_PROFILE_ONLY: ${{ contains(github.event.head_commit.message, '[tama-world-profile-only]') }}
       TAMA_WORLD_UI_ONLY: ${{ contains(github.event.head_commit.message, '[tama-world-ui-only]') }}
       TAMA_WORLD_UPGRADE_ONLY: ${{ contains(github.event.head_commit.message, '[tama-world-upgrade-only]') }}
+      TAMA_WORLD_CLIPS_ONLY: ${{ contains(github.event.head_commit.message, '[tama-world-clips-only]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -109,7 +110,7 @@ jobs:
           test -c /dev/kvm
           sudo chmod a+rw /dev/kvm
       - name: Prepare the screen recording tools
-        if: env.TAMA_WORLD_PROFILE_ONLY != 'true' && env.TAMA_WORLD_UPGRADE_ONLY != 'true'
+        if: env.TAMA_WORLD_PROFILE_ONLY != 'true' && env.TAMA_WORLD_UPGRADE_ONLY != 'true' && env.TAMA_WORLD_CLIPS_ONLY != 'true'
         timeout-minutes: 4
         run: |
           set -euo pipefail
@@ -141,7 +142,7 @@ jobs:
         id: pip_report
         run: |
           d="$RUNNER_TEMP/tama-pip-evidence"
-          for f in test-summary metrics metrics-recorded cues egg-metrics egg-cues world-apk world-profile world-profile-recorded world-cycle-cues; do
+          for f in test-summary metrics metrics-recorded cues egg-metrics egg-cues world-apk world-profile world-profile-recorded world-cycle-cues clip-probe clip-probe-recorded; do
             if [[ ! -s "$d/$f.txt" ]]; then continue; fi
             value=$(<"$d/$f.txt")
             printf '::notice title=tama-pip-%s::%s\n' "$f" "${value//$'\n'/%0A}"

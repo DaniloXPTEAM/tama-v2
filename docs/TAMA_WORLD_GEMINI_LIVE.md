@@ -1,0 +1,12 @@
+# GEMINI_LIVE_TAMA_V2_STATUS: NÃO_IMPLEMENTADO
+
+`LIVE_NOT_IMPLEMENTED_IN_TAMA_V2`, inspeção estática da árvore Test em `f09e8816bc59d093ec2dff00ac95e7042354f20b`. Nenhum ID Live selecionado em uma sessão Live; não há rota automática, override por conversa ou fallback **Live** a corrigir nesse código. Este resultado não é um teste de disponibilidade da API ou da conta do proprietário.
+
+| Superfície inspecionada | Evidência e limite |
+| --- | --- |
+| Catálogo incorporado `android/src/android/app/src/main/assets/models-dev-api.json` | Tem entradas `google/gemini-3.1-flash-live-preview` e no catálogo Vercel `google/gemini-3.8-live` / `google/gemini-3.8-live-extended-thinking`. Metadados de catálogo não instanciam protocolo Live. |
+| `com/openminis/app/provider/gemini/GeminiProvider.kt:56,124–173,229–238` | Modelo do provider de chat, notadamente `gemini25Flash` no construtor; HTTP `streamGenerateContent?alt=sse`, `functionCall` no fluxo de chat. Não é `BidiGenerateContent`. `ai/tama/pricing/DocumentedChatDispatch.kt` e `ProviderEndpoints.kt:35,56` usam os caminhos HTTP do Test, não handshake de sessão Live. |
+| `com/openminis/app/provider/voice/VoiceProviderFactory.kt:97–106`, `VoiceProviderVendors.kt:452–498` | `GeminiVoiceProvider` usa HTTP `generateContent` com modalidade AUDIO para sintetizar texto, decodifica PCM da resposta. TTS não é mic/voz Live em mão dupla. |
+| `android/src/android/app/src/main/AndroidManifest.xml:10`, `ui/chat/voice/InlineVoiceInputPanel.kt:324–353`, `data/repository/ProviderRepository.kt:2112–2171,2255–2332` | Há permissão de microfone, reconhecimento/transcrição e seleção persistida para entrada e saída de voz. Não há slot Gemini Live. A busca por `newWebSocket` no app encontrou Hub, DashScope e um provider de voz distinto, não a API Live do Gemini. Busca aditiva por `BidiGenerateContent`, `realtimeInput` e `LiveServerMessage` não encontrou implementação Android. |
+
+O `ESTADO-ATUAL.md` correspondente não foi localizado no checkout, nos anexos ou por nome no Drive habilitado. Não se importou código ou configuração do GabiTama. Latências e ferramentas reportadas pelo proprietário continuam evidência do ambiente dele, não do APK Test. Nenhum segredo foi consultado, nenhuma chamada externa foi feita e nenhum modelo, router, permissão ou política de custo foi alterado. Testes de ferramenta, rede, interrupção e áudio **Live** não se aplicam até existir implementação autorizada.

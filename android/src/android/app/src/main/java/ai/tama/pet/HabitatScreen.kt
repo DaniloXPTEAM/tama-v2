@@ -163,6 +163,10 @@ internal fun HabitatScreen(
     val creature = state.world
     var playingBirth by remember(creature?.id) { mutableStateOf(false) }
     val showCare = state.allowsCare && !playingBirth
+    val clipMedia = LocalPipClipLibrary.current[creature?.stage].takeIf { pip && showCare && nativePetGifAvailable() }
+    val clips = remember(state.life.generation, creature?.stage, clipMedia) {
+        clipMedia?.takeIf { it.isNotEmpty() }?.let(::PetClipSession)
+    }
     val feedingMs = timing?.deathAt(state.life.lastFedAt)?.let { (it - now).coerceAtLeast(0) }
 
     fun save(next: HabitatAppearance) {
@@ -199,6 +203,11 @@ internal fun HabitatScreen(
     fun care(action: PetCareAction) {
         val receipt = PetStore.performCare(context, action, expectedGeneration = state.life.generation)
         if (receipt.accepted) {
+            clips?.controller?.offer(when (action) {
+                PetCareAction.FEED -> PetClip.EAT
+                PetCareAction.REST -> PetClip.SIT
+                PetCareAction.PLAY -> PetClip.PLAY
+            })
             feedback(R.string.nm_habitat_care_done)
         }
     }
@@ -241,7 +250,7 @@ internal fun HabitatScreen(
                             HabitatSceneSummary(state, Modifier.fillMaxWidth())
                             HabitatHero(
                                 state, mood, pose, scene, appearance, photo, revision, bath,
-                                expanded = false, front = !expanded && panel == null,
+                                expanded = false, front = !expanded && panel == null, clips = clips,
                                 onExpand = { expanded = true }, modifier = Modifier.fillMaxWidth().aspectRatio(sceneRatio),
                             )
                         }
@@ -254,8 +263,10 @@ internal fun HabitatScreen(
                                 HabitatCare.FEED -> care(PetCareAction.FEED)
                                 HabitatCare.BATH -> if (pose.resting) {
                                     if (PetStore.wash(context, state.life.generation)) {
-                                        scene.bathe()
-                                        ++bath
+                                        if (clips != null) clips.controller.offer(PetClip.BATH) else {
+                                            scene.bathe()
+                                            ++bath
+                                        }
                                         feedback(R.string.nm_habitat_bath_done)
                                     } else if (PetStore.state.value.allowsCare) {
                                         panel = HabitatPanel.STATUS
@@ -313,7 +324,7 @@ internal fun HabitatScreen(
                         HabitatSceneSummary(state, Modifier.fillMaxWidth())
                         HabitatHero(
                             state, mood, pose, scene, appearance, photo, revision, bath,
-                            expanded = true, front = panel == null,
+                            expanded = true, front = panel == null, clips = clips,
                             onExpand = { expanded = false }, modifier = Modifier.fillMaxWidth().aspectRatio(ratio),
                         )
                     }

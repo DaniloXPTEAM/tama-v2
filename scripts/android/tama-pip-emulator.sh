@@ -32,6 +32,10 @@ mkdir -- "$out"
 app=ai.tama.assistant.tamav2test
 apks=android/src/android/app/build/outputs/apk
 upgrade_only=${TAMA_WORLD_UPGRADE_ONLY:-false}
+clips_only=${TAMA_WORLD_CLIPS_ONLY:-false}
+if [[ $clips_only == true ]]; then
+    [[ ${TAMA_WORLD_REHEARSAL:-false} == true && $upgrade_only != true && ${TAMA_WORLD_UI_ONLY:-false} != true && ${TAMA_WORLD_PROFILE_ONLY:-false} != true ]]
+fi
 if [[ $upgrade_only == true ]]; then
     [[ ${TAMA_WORLD_REHEARSAL:-false} == true && ${TAMA_WORLD_UI_ONLY:-false} != true && ${TAMA_WORLD_PROFILE_ONLY:-false} != true ]]
 fi
@@ -89,7 +93,7 @@ run_test() {
         demo) opts=(-e tama_pip_demo true) ;;
         assistant-chat) opts=(-e tama_loopback_fenced true) ;;
         upgrade-before|upgrade-after) opts=(-e tama_upgrade_fixture true) ;;
-        world-profile-recorded) opts=(-e tama_profile_recorded true) ;;
+        world-profile-recorded|clips-ab-recorded) opts=(-e tama_profile_recorded true) ;;
     esac
     fence || exit 1
     guest shell 'input keyevent 224 && wm dismiss-keyguard' >/dev/null
@@ -164,6 +168,50 @@ if [[ $upgrade_only == true ]]; then
     printf 'same_signer_replace=success\n' >> "$out/test-summary.txt"
     fail=0
     run_test upgrade-after "$upgrade#readAfterSameSignerReplacement" 1 || fail=1
+    fence
+    printf 'network_after_tests=loopback_only_ipv4_ipv6\n' >> "$out/test-summary.txt"
+    exit "$fail"
+fi
+if [[ $clips_only == true ]]; then
+    printf 'scope=habitat_clip_receipts_and_gif_avc_only\n' >> "$out/test-summary.txt"
+    clip=io.github.nanomuse.isolated.PipClipHabitatInstrumentedTest
+    probe=io.github.nanomuse.isolated.PipClipPlaybackInstrumentedTest
+    fail=0
+    run_test clips-habitat "$clip#careReceiptsPlayOnceAndReturnToIdle,$clip#pauseCancelsAnEventAndResumeDoesNotReplayIt" 2 || fail=1
+    guest shell settings put global animator_duration_scale 0
+    run_test clips-reduced "$clip#reducedMotionKeepsCareButNeverStartsTheDecoder" 1 || fail=1
+    guest shell settings put global animator_duration_scale 1
+    run_test portraits io.github.nanomuse.pet.PetScreenInstrumentedTest#readyPortraitSelectionsStayInHabitatAndSurviveReopening 1 || fail=1
+    collect_clip_probe() {
+        guest shell -T run-as "$app" cat cache/tama-clip-probe.txt > "$out/$1.txt" || return 1
+        grep -q '^disposed=pass$' "$out/$1.txt"
+    }
+    if run_test clips-ab "$probe" 1; then
+        collect_clip_probe clip-probe || fail=1
+    else
+        collect_clip_probe clip-probe || true
+        fail=1
+    fi
+    fence
+    guest shell -T run-as "$app" rm -f cache/tama-clip-probe.txt
+    guest shell rm -f /data/local/tmp/tama-clip-probe.mp4
+    guest shell screenrecord --size 720x1280 --time-limit 100 --bit-rate 1800000 /data/local/tmp/tama-clip-probe.mp4 > "$raw/clip-rec.log" 2>&1 &
+    recorder=$!
+    sleep 2
+    if run_test clips-ab-recorded "$probe" 1; then
+        collect_clip_probe clip-probe-recorded || fail=1
+    else
+        collect_clip_probe clip-probe-recorded || true
+        fail=1
+    fi
+    stop_recorder || fail=1
+    if ! wait "$recorder" || ! guest shell 'test -s /data/local/tmp/tama-clip-probe.mp4'; then
+        rm -f "$out/clip-probe-recorded.txt"
+        printf 'clip_probe_recording=not_verified\n' >> "$out/test-summary.txt"
+        fail=1
+    fi
+    # Recorder used only to measure overhead on the disposable display. No new visual approval.
+    guest shell rm -f /data/local/tmp/tama-clip-probe.mp4
     fence
     printf 'network_after_tests=loopback_only_ipv4_ipv6\n' >> "$out/test-summary.txt"
     exit "$fail"

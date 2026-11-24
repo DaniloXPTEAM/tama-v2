@@ -172,10 +172,12 @@ internal fun PetStage.habitatDrawable(): Int = when (this) {
 private fun HabitatPet(
     state: PetState, mood: AgentMood, pose: PipPose, scene: PipScene, front: Boolean,
     look: HabitatLook, pip: Boolean, floor: HabitatFloor, projection: PipProjection, modifier: Modifier,
+    clips: PetClipSession?,
 ) {
     Box(modifier, contentAlignment = Alignment.BottomCenter) {
         if (pip) {
-            PipFigure(state.progress.stage, pose, state.needs, PetWorldReactions.curiosity(state.curiosity, state.world?.trait), floor, projection, scene, front, Modifier.fillMaxSize())
+            PipFigure(state.progress.stage, pose, state.needs, PetWorldReactions.curiosity(state.curiosity, state.world?.trait),
+                floor, projection, scene, front, Modifier.fillMaxSize(), clips = clips)
         } else if (look == HabitatLook.CURRENT) {
             // The profile keeps its existing pose/clip player. Do not apply the Pip rig to it.
             PipFigure(
@@ -267,12 +269,13 @@ internal fun HabitatHero(
     front: Boolean,
     onExpand: () -> Unit,
     modifier: Modifier = Modifier,
+    clips: PetClipSession? = null,
 ) {
     val room = appearance.visibleRoom(photo != null)
     val floor = HabitatFloor.forRoom(room)
     val pip = showsPip(appearance.look)
     val invite = stringResource(R.string.nm_habitat_invite)
-    val floorGesture = if (pip && front && pose.resting && !pose.tired) Modifier.pointerInput(scene, floor) {
+    val floorGesture = if (pip && clips == null && front && pose.resting && !pose.tired) Modifier.pointerInput(scene, floor) {
         detectTapGestures { point ->
             val w = size.width.coerceAtLeast(1).toFloat()
             val h = size.height.coerceAtLeast(1).toFloat()
@@ -297,7 +300,7 @@ internal fun HabitatHero(
         val projection = remember(roomWidth, roomHeight, actorWidth) { PipProjection(roomWidth, roomHeight, actorWidth) }
         HabitatRoomArt(room, photo, revision, Modifier.matchParentSize())
         HabitatSceneLayers(appearance, room, Modifier.matchParentSize())
-        HabitatContact(scene, pip, front, actorWidth, Modifier.matchParentSize())
+        if (clips == null) HabitatContact(scene, pip, front, actorWidth, Modifier.matchParentSize())
         HabitatPet(
             state, mood, pose, scene, front, appearance.look, pip, floor, projection,
             Modifier.align(Alignment.BottomCenter).size(actorSize).graphicsLayer {
@@ -308,8 +311,9 @@ internal fun HabitatHero(
                 translationX = roomWidth * ((location?.x ?: .558f) - .5f)
                 translationY = roomHeight * ((location?.y ?: .915f) - 1f)
             },
+            clips,
         )
-        if (!expanded && bath > 0) BathBubbles(bath, front && pose.resting, scene, pip, actorWidth, Modifier.matchParentSize())
+        if (clips == null && !expanded && bath > 0) BathBubbles(bath, front && pose.resting, scene, pip, actorWidth, Modifier.matchParentSize())
         IconButton(
             onClick = onExpand,
             modifier = Modifier.align(Alignment.TopEnd).padding(7.dp).size(48.dp),

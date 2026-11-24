@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -227,6 +228,7 @@ internal fun PipFigure(
     scene: PipScene,
     front: Boolean,
     modifier: Modifier = Modifier,
+    clips: PetClipSession? = null,
     custom: (@Composable () -> Unit)? = null,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -236,9 +238,11 @@ internal fun PipFigure(
     val owner = remember { Any() }
     val pip = custom == null
     val assets = LocalContext.current.assets
-    var rig by remember(scene, assets, stage, pip) { mutableStateOf(if (pip) scene.preparedRig(assets, stage) else null) }
-    LaunchedEffect(scene, assets, stage, pip) {
-        if (pip && rig == null) {
+    var rig by remember(scene, assets, stage, pip, clips) {
+        mutableStateOf(if (pip && clips == null) scene.preparedRig(assets, stage) else null)
+    }
+    LaunchedEffect(scene, assets, stage, pip, clips) {
+        if (pip && clips == null && rig == null) {
             try {
                 rig = scene.prepareRig(assets, stage)
             } catch (_: IOException) {
@@ -254,7 +258,7 @@ internal fun PipFigure(
             }
         }
     }
-    val ready = !pip || rig != null
+    val ready = !pip || rig != null || clips != null
     var moving by remember(scene) { mutableStateOf(false) }
     var tapCount by remember(scene) { mutableIntStateOf(0) }
     var stillTouch by remember(scene) { mutableStateOf(false) }
@@ -280,11 +284,19 @@ internal fun PipFigure(
             stretch = if (pose.tired) -.025f else 0f
         }
     }
-    LaunchedEffect(scene, active, pip, ready, stage) {
+    val ambient = if (pose == PipPose.DOZING) PetClip.SLEEP else PetClip.IDLE
+    val nextAmbient by rememberUpdatedState(ambient)
+    SideEffect { clips?.controller?.ambient(owner, ambient) }
+    LaunchedEffect(scene, active, pip, ready, stage.takeIf { clips == null }, clips) {
         if (!active || !ready) return@LaunchedEffect
         val duration = currentCoroutineContext()[MotionDurationScale]
         snapshotFlow { (duration?.scaleFactor ?: 1f) > 0f }.collectLatest { useMotion ->
             if (!useMotion || !ValueAnimator.areAnimatorsEnabled()) return@collectLatest
+            if (clips != null) {
+                // Do not also tick the old rig or slide a poster without an approved walk clip.
+                clips.controller.attach(owner, nextAmbient)
+                try { awaitCancellation() } finally { clips.controller.detach(owner) }
+            }
             var last = SystemClock.uptimeMillis()
             try {
                 scene.play(owner, pip)
@@ -313,8 +325,11 @@ internal fun PipFigure(
     val faceLabel = stringResource(R.string.tama_pet_face_description)
     val touch: (Float, Float, Boolean) -> Boolean = { x, y, stroke ->
         if (pip && !pose.resting) false else {
-            if (animate) scene.touch(x, y, stroke) else tapCount++
-            true
+            if (clips != null) clips.controller.offer(if (stroke) PetClip.PET else PetClip.HOP)
+            else {
+                if (animate) scene.touch(x, y, stroke) else tapCount++
+                true
+            }
         }
     }
     val currentTouch by rememberUpdatedState(touch)
@@ -358,7 +373,19 @@ internal fun PipFigure(
         }.then(target),
         contentAlignment = Alignment.BottomCenter,
     ) {
-        if (custom == null) {
+        if (custom == null && clips != null && nativePetGifAvailable()) {
+            val playing by clips.controller.playback.collectAsState()
+            val playback = playing.takeIf { active }
+            val asset = playback?.let { clips.media[it.clip] }
+            val poster: @Composable () -> Unit = {
+                Image(painterResource(stage.habitatDrawable()), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            }
+            if (playback != null && asset != null) {
+                PetAnimationPlayer(asset, playback, Modifier.matchParentSize(), onFinished = { item, failed ->
+                    clips.controller.finished(owner, item.token, failed)
+                }, poster = poster)
+            } else poster()
+        } else if (custom == null) {
             val drawing = rig
             if (drawing == null) {
                 // Only the existing unanimated painting while preparation is pending. No travel.
