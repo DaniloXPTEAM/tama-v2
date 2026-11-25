@@ -20,4 +20,4 @@ A jornada `BrowserChatInstrumentedTest` parte do compositor, verifica a ferramen
 
 ## Evidência
 
-A matriz de intenção e os testes host de transporte usam dados sintéticos e POSTs locais, com comparação byte a byte das referências e resposta. A jornada de dispositivo usa o contrato de retorno do seletor e o compositor real, mas não interage com a interface do seletor do fabricante. O verificador do CI só conserva resultados sanitizados. Não há APK publicado nem alteração da entrega `.8-poco`, do Habitat ou da variante Normal.
+A matriz de intenção e os testes host de transporte usam dados sintéticos e POSTs locais, com comparação byte a byte das referências e resposta. A jornada de dispositivo usa o contrato de retorno do seletor e o compositor real, mas não interage com a interface do seletor do fabricante. Inclui anexar uma segunda foto pela galeria do chat e verificar que edições enfileiradas recebem aprovações independentes e seguem a ordem de envio. O verificador do CI só conserva resultados sanitizados. Não há APK publicado nem alteração da entrega `.8-poco`, do Habitat ou da variante Normal.

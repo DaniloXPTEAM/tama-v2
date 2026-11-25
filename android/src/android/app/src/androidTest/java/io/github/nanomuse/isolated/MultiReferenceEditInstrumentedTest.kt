@@ -1,7 +1,12 @@
 package io.github.nanomuse.isolated
 
 import ai.tama.diagnostics.DiagnosticReport
+import ai.tama.media.AgnesImageConsent
 import ai.tama.media.AgnesImages
+import ai.tama.media.AndroidMediaImageServices
+import ai.tama.media.MediaImageServices
+import ai.tama.media.MediaPicture
+import ai.tama.media.ReferenceImageEditor
 import ai.tama.pricing.ModelCostGuard
 import ai.tama.providers.ProviderEndpoints
 import ai.tama.router.AutoModelStore
@@ -53,6 +58,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
@@ -94,14 +101,14 @@ class MultiReferenceEditInstrumentedTest {
             File.createTempFile("synthetic-ref-", ".png", dir).apply { writeBytes(bytes) }
         }
         val uris = originals.map { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", it) }
-        var wanted = 1
+        var chosen = uris.take(1)
         val picker = object : ActivityResultRegistryOwner {
             override val activityResultRegistry = object : ActivityResultRegistry() {
                 override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>,
                     input: I, options: ActivityOptionsCompat?) {
                     check(contract is ActivityResultContracts.PickMultipleVisualMedia)
-                    val clip = ClipData.newUri(context.contentResolver, "synthetic refs", uris.first())
-                    for (uri in uris.take(wanted).drop(1)) clip.addItem(ClipData.Item(uri))
+                    val clip = ClipData.newUri(context.contentResolver, "synthetic refs", chosen.first())
+                    for (uri in chosen.drop(1)) clip.addItem(ClipData.Item(uri))
                     Handler(Looper.getMainLooper()).post {
                         check(dispatchResult(requestCode, Activity.RESULT_OK, Intent().apply { clipData = clip }))
                     }
@@ -137,32 +144,120 @@ class MultiReferenceEditInstrumentedTest {
                 }
                 compose.waitUntil(15_000) { ChatViewModelStore.activeSessionId == id }
                 var lastSubmit = 0L
-                fun submit(text: String, count: Int) {
-                    compose.waitUntil(4_000) { SystemClock.elapsedRealtime() - lastSubmit >= 350 }
-                    wanted = count
+                val originalsInOrder = listOf(subject, scenery)
+                fun pick(count: Int, startAt: Int = 0) {
+                    chosen = uris.drop(startAt).take(count)
+                    assertEquals(count, chosen.size)
                     compose.onNodeWithContentDescription("Attach").assertIsDisplayed().performClick()
                     compose.onNodeWithText(context.getString(R.string.chat_attach_choose_photos_videos)).assertIsDisplayed().performClick()
                     compose.waitUntil(10_000) { vm.attachments.value.size == count }
-                    assertEquals(uris.take(count), vm.attachments.value.map { it.uri })
-                    if (count == 2) listOf("#1", "#2").forEach { compose.onNodeWithText(it).assertIsDisplayed() }
+                    assertEquals(chosen, vm.attachments.value.map { it.uri })
+                }
+                fun checkPositions() = listOf("#1", "#2").forEach { compose.onNodeWithText(it).assertIsDisplayed() }
+                fun send(text: String) {
+                    compose.waitUntil(4_000) { SystemClock.elapsedRealtime() - lastSubmit >= 350 }
                     compose.onNode(hasSetTextAction()).performTextInput(text)
                     compose.runOnIdle { assertEquals(text, vm.inputText.value) }
                     compose.onNodeWithContentDescription("Send").assertIsDisplayed().performClick()
                     lastSubmit = SystemClock.elapsedRealtime()
                 }
-                fun checkOffer(count: Int, before: Int) {
+                fun submit(text: String, count: Int) {
+                    pick(count)
+                    if (count == 2) checkPositions()
+                    send(text)
+                }
+                fun checkOffer(expected: List<ByteArray>, before: Int): Long {
                     compose.waitUntil(20_000) { gate.pendingRequest.value?.sessionId == id }
                     val offer = checkNotNull(gate.pendingRequest.value)
                     assertTrue(offer.oneTimeOnly)
                     assertEquals(0, server.posts.size)
                     assertEquals(before, server.imagePosts.size)
-                    assertEquals(count, offer.referencePreviews.size)
-                    listOf(subject, scenery).take(count).forEachIndexed { index, bytes ->
+                    assertEquals(expected.size, offer.referencePreviews.size)
+                    expected.forEachIndexed { index, bytes ->
                         val bitmap = checkNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
                         try { assertTrue(offer.referencePreviews[index].sameAs(bitmap)) } finally { bitmap.recycle() }
                         val title = context.getString(R.string.nm_reference_edit_preview)
                         compose.onNodeWithContentDescription("$title #${index + 1}").assertIsDisplayed()
                     }
+                    return offer.requestId
+                }
+                fun allowOnce() = compose.onNodeWithText(context.getString(R.string.offload_perm_allow_once)).performClick()
+                fun waitSaved() {
+                    compose.waitUntil(25_000) { !vm.isStreaming.value && gate.pendingRequest.value == null }
+                    assertEquals(DiagnosticReport.ImageDispatch.IMAGE_SAVED, vm.nmImageDiagnostic.value?.dispatch)
+                }
+                fun assertPost(caption: String, expected: List<ByteArray>, index: Int) {
+                    val body = server.imagePosts[index].body
+                    assertEquals(caption, body.getString("prompt"))
+                    assertEquals(AgnesImages.DEFAULT, body.getString("model"))
+                    assertEquals(1, body.getInt("n"))
+                    assertEquals("url", body.getJSONObject("extra_body").getString("response_format"))
+                    val refs = body.getJSONArray("image")
+                    assertEquals(expected.size, refs.length())
+                    val row = vm.messages.value.last { it.isLocalReferenceEdit && !it.isQueued && it.content == caption }
+                    assertEquals(expected.size, row.imageUris.size)
+                    expected.forEachIndexed { slot, bytes ->
+                        val encoded = refs.getString(slot)
+                        assertTrue(encoded.startsWith("data:image/png;base64,"))
+                        assertArrayEquals(bytes, Base64.getDecoder().decode(encoded.substringAfter(',')))
+                        assertArrayEquals(bytes, File(checkNotNull(row.imageUris[slot].path)).readBytes())
+                    }
+                    assertEquals(0, server.posts.size)
+                }
+                fun tryGalleryThenQueue() {
+                    val oldUri = vm.messages.value.single { it.isLocalReferenceEdit }.imageUris.single()
+                    val mixed = "Faça uma composição usando as duas fotos"
+                    val next = "Coloque a modelo da primeira foto no cenário da segunda foto"
+                    val last = "duplique a modelo e faça uma identifca só lado dela"
+                    val before = server.imagePosts.size
+                    val parked = AtomicBoolean(false)
+                    val releaseWire = CompletableDeferred<Unit>()
+                    val service = AndroidMediaImageServices(context)
+                    val heldService = object : MediaImageServices by service {
+                        override suspend fun scopedAgnes(endpoint: ImageGen.Endpoint, references: List<ByteArray>,
+                            prompt: String, size: String, consent: AgnesImageConsent, beforeRequest: (() -> Unit)?): MediaPicture {
+                            if (prompt == mixed) {
+                                parked.set(true)
+                                releaseWire.await()
+                            }
+                            return service.scopedAgnes(endpoint, references, prompt, size, consent, beforeRequest)
+                        }
+                    }
+                    // There is one earlier image attachment in the conversation, not a composer thumbnail.
+                    pick(1, startAt = 1)
+                    compose.onNodeWithContentDescription("Image attachment").assertIsDisplayed().performClick()
+                    compose.onNodeWithText(context.getString(R.string.nm_reference_edit_use_chat_photo)).assertIsDisplayed().performClick()
+                    compose.waitUntil(10_000) { vm.attachments.value.size == 2 }
+                    assertEquals(listOf(uris[1], oldUri), vm.attachments.value.map { it.uri })
+                    assertNull(vm.attachments.value.first().referenceFrom)
+                    assertEquals(id, vm.attachments.value.last().referenceFrom?.sessionId)
+                    checkPositions()
+                    compose.runOnIdle { vm.nmReferenceEditorFixture = ReferenceImageEditor(context, images = heldService) }
+                    send(mixed)
+                    val mixedReferences = originalsInOrder.reversed()
+                    val firstId = checkOffer(mixedReferences, before)
+                    allowOnce()
+                    compose.waitUntil(15_000) { parked.get() && gate.pendingRequest.value == null }
+                    // Hold the already-approved edit just before I/O while two distinct drafts queue.
+                    submit(next, 2)
+                    submit(last, 1)
+                    assertEquals(listOf(next, last), vm.promptQueue.value.map { it.text })
+                    assertEquals(before, server.imagePosts.size)
+                    releaseWire.complete(Unit)
+                    val nextId = checkOffer(originalsInOrder, before + 1)
+                    assertNotEquals(firstId, nextId)
+                    assertPost(mixed, mixedReferences, before)
+                    assertEquals(listOf(last), vm.promptQueue.value.map { it.text })
+                    allowOnce()
+                    val lastId = checkOffer(originalsInOrder.take(1), before + 2)
+                    assertEquals(3, setOf(firstId, nextId, lastId).size)
+                    assertPost(next, originalsInOrder, before + 1)
+                    assertTrue(vm.promptQueue.value.isEmpty())
+                    allowOnce()
+                    waitSaved()
+                    assertEquals(before + 3, server.imagePosts.size)
+                    assertPost(last, originalsInOrder.take(1), before + 2)
+                    compose.runOnIdle { vm.nmReferenceEditorFixture = null }
                 }
                 evidence.step("MISSING_SECOND_NO_POST") {
                     submit(pair, 1)
@@ -188,28 +283,14 @@ class MultiReferenceEditInstrumentedTest {
                         val color = Color.rgb(24, 82, 160 + index * 20)
                         val returned = ReferenceEmulatorEvidence.portrait(color)
                         server.replyImage(returned)
+                        val before = server.imagePosts.size
                         submit(caption, count)
-                        checkOffer(count, index)
-                        compose.onNodeWithText(context.getString(R.string.offload_perm_allow_once)).performClick()
-                        compose.waitUntil(25_000) { !vm.isStreaming.value && gate.pendingRequest.value == null }
-                        assertEquals(DiagnosticReport.ImageDispatch.IMAGE_SAVED, vm.nmImageDiagnostic.value?.dispatch)
-                        assertEquals(index + 1, server.imagePosts.size)
-                        val body = server.imagePosts.last().body
-                        assertEquals(caption, body.getString("prompt"))
-                        assertEquals(AgnesImages.DEFAULT, body.getString("model"))
-                        assertEquals(1, body.getInt("n"))
-                        assertEquals("url", body.getJSONObject("extra_body").getString("response_format"))
-                        val refs = body.getJSONArray("image")
-                        assertEquals(count, refs.length())
-                        val row = vm.messages.value.last { it.isLocalReferenceEdit }
-                        assertEquals(caption, row.content)
-                        assertEquals(count, row.imageUris.size)
-                        listOf(subject, scenery).take(count).forEachIndexed { slot, bytes ->
-                            val encoded = refs.getString(slot)
-                            assertTrue(encoded.startsWith("data:image/png;base64,"))
-                            assertArrayEquals(bytes, Base64.getDecoder().decode(encoded.substringAfter(',')))
-                            assertArrayEquals(bytes, File(checkNotNull(row.imageUris[slot].path)).readBytes())
-                        }
+                        val expectedReferences = originalsInOrder.take(count)
+                        checkOffer(expectedReferences, before)
+                        allowOnce()
+                        waitSaved()
+                        assertEquals(before + 1, server.imagePosts.size)
+                        assertPost(caption, expectedReferences, before)
                         val reply = vm.messages.value.last { it.role == "assistant" && it.content.startsWith("![](") }
                         val url = reply.content.substringAfter("](").substringBefore(')')
                         // Android decodes and re-encodes the output PNG. Compare output
@@ -225,29 +306,34 @@ class MultiReferenceEditInstrumentedTest {
                         }
                         assertEquals(0, server.posts.size)
                     }
+                    if (index == 0) evidence.step("GALLERY_SECOND_AND_FIFO", ::tryGalleryThenQueue)
                 }
                 evidence.step("DENIED_PAIR_NO_POST") {
+                    val before = server.imagePosts.size
                     submit(pair, 2)
-                    checkOffer(2, captions.size)
+                    checkOffer(originalsInOrder, before)
                     compose.onNodeWithText(context.getString(R.string.offload_perm_deny_session)).performClick()
                     compose.waitUntil(20_000) { !vm.isStreaming.value && gate.pendingRequest.value == null }
-                    assertEquals(captions.size, server.imagePosts.size)
+                    assertEquals(before, server.imagePosts.size)
                     assertEquals(0, server.posts.size)
                     assertTrue(server.errors.isEmpty())
                     assertFalse(ModelCostGuard.permits())
                     assertFalse(AutoModelStore.allowUnverifiedAutomaticCost(context))
                 }
             } finally {
-                ImageGen.nmAgnesWireFixture = null
-                sid?.let { id ->
-                    compose.runOnIdle { mounted = false; ChatViewModelStore.release(id) }
-                    gate.clearSessionGrants(id)
-                    runBlocking { chats.deleteSession(id) }
+                try {
+                    sid?.let { id ->
+                        compose.runOnIdle { mounted = false; ChatViewModelStore.release(id) }
+                        gate.clearSessionGrants(id)
+                        runBlocking { chats.deleteSession(id) }
+                    }
+                } finally {
+                    ImageGen.nmAgnesWireFixture = null
+                    AutoModelStore.setEnabled(context, mode)
+                    gate.setLevel("image_generation", level)
+                    providers.removeInstance(editor.id)
+                    originals.forEach { it.delete() }
                 }
-                AutoModelStore.setEnabled(context, mode)
-                gate.setLevel("image_generation", level)
-                providers.removeInstance(editor.id)
-                originals.forEach { it.delete() }
             }
         }
     }
