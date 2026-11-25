@@ -19,11 +19,12 @@ env:
 jobs:
   android-check:
     # Only the reviewed default branch may perform private delivery. A branch push never uploads.
-    # Focused emulator checks use transient debug APKs, not the optional private signer here.
+    # Focused guest or device assembly checks use temporary debug APKs, not the private signer.
     if: >-
       ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/arena/a4704b56-tama-v2'
              && (contains(github.event.head_commit.message, '[tama-pip-p1]')
-                 || contains(github.event.head_commit.message, '[tama-agnes-regression]')))
+                 || contains(github.event.head_commit.message, '[tama-agnes-regression]')
+                 || contains(github.event.head_commit.message, '[tama-pip-device-qa]')))
           && (!inputs.deliver_to_drive || (github.event_name == 'workflow_dispatch'
               && github.repository == 'DaniloXPTEAM/tama-v2' && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-24.04

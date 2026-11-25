@@ -7,7 +7,7 @@
 | **Arte e continuidade** | Sono do filhote; clipes próprios e transições de juvenil e adulto; ninho limpo, casca e sombra em camadas próprias. Os retratos por XP e o atlas composto do ovo não preenchem essas lacunas. |
 | **Desempenho** | O custo adicional de conteúdo dinâmico na janela ainda mistura cadência, decode, upload e renderização. Falta medir os prazos de apresentação na cena real sem gravador e confirmar a fluidez no aparelho-alvo. |
 | **Regras** | Aprovar incubação, crescimento e migração dos seis estágios; confirmar a saída do memorial para um único novo ovo. A política com relógio sintético não é regra do Test instalado. Ver [decisões separadas](TAMA_WORLD_F1_DECISOES.md). |
-| **Teste físico** | Build local arm64 de revisão, conferência do pacote/assinatura e autorização para testar em instalação limpa no POCO. O modo novo é só de montagem, não foi compilado nem instalado neste ensaio. O fallback de API 26/27 também carece de prova própria. Ver [roteiro do POCO](TAMA_WORLD_F1_POCO.md). |
+| **Teste físico** | Montagem local do candidato, conferência do pacote/assinatura e autorização para avaliar em instalação limpa no POCO. A montagem arm64 tem uma checagem própria no CI, só de empacotamento: não instala nem distribui. O fallback de API 26/27 carece de prova própria. Ver [roteiro do POCO](TAMA_WORLD_F1_POCO.md). |
 
 ## 1. Catálogo por idade, não por XP
 

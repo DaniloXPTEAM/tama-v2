@@ -28,16 +28,21 @@ check(!tamaHabitatCarePreview || (providers.gradleProperty("tamaTestInstrumentat
     providers.gradleProperty("nm.abi").orNull == "x86_64" && System.getenv("TAMA_TEST_KEYSTORE_FILE").isNullOrBlank())) {
     "Habitat artwork review needs an unsigned-for-delivery x86_64 Test guest with instrumentation"
 }
-// nanoMuse: preparation for a separately authorized device session. Assemble only, never an
-// install task, a CI delivery, a privately signed update, or a change to the default Test/Normal.
+// nanoMuse: assembly only. The one dedicated CI job discards its APK and never receives a
+// delivery signer. Neither the regular Android verification nor the delivery job can opt in.
 val tamaHabitatCareDeviceQa = providers.gradleProperty("tamaHabitatCareDeviceQa").orNull == "true"
+val localPipDeviceQa = System.getenv("CI").isNullOrBlank() && System.getenv("GITHUB_ACTIONS").isNullOrBlank()
+val pipDeviceQaBuildCheck = System.getenv("CI") == "true" && System.getenv("GITHUB_ACTIONS") == "true" &&
+    System.getenv("GITHUB_EVENT_NAME") == "push" && System.getenv("GITHUB_REPOSITORY") == "DaniloXPTEAM/tama-v2" &&
+    System.getenv("GITHUB_REF") == "refs/heads/arena/a4704b56-tama-v2" &&
+    System.getenv("GITHUB_WORKFLOW_REF") ==
+        "DaniloXPTEAM/tama-v2/.github/workflows/tama-pip-device-qa.yml@refs/heads/arena/a4704b56-tama-v2"
 check(!tamaHabitatCareDeviceQa || (!tamaHabitatCarePreview &&
     providers.gradleProperty("tamaTestInstrumentation").orNull != "true" &&
-    providers.gradleProperty("nm.abi").orNull == "arm64-v8a" &&
-    System.getenv("CI").isNullOrBlank() && System.getenv("GITHUB_ACTIONS").isNullOrBlank() &&
+    providers.gradleProperty("nm.abi").orNull == "arm64-v8a" && (localPipDeviceQa || pipDeviceQaBuildCheck) &&
     System.getenv("TAMA_TEST_KEYSTORE_FILE").isNullOrBlank() &&
     gradle.startParameter.taskNames == listOf(":app:assembleTamaTest"))) {
-    "Pip device QA is restricted to a local debug-signed arm64-v8a :app:assembleTamaTest"
+    "Pip device QA needs the local or isolated build check, debug-signed arm64-v8a :app:assembleTamaTest only"
 }
 val includePipCarePreview = tamaHabitatCarePreview || tamaHabitatCareDeviceQa
 

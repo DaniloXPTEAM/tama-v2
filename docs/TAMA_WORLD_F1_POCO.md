@@ -1,12 +1,12 @@
 # F1, preparação do Test no POCO
 
-**Estado: roteiro e trava de montagem preparados. Nenhum APK de revisão física montado, instalado ou distribuído nesta rodada.** Este documento não autoriza instalação, envio, assinatura para entrega, redefinição de dados ou uso de conta. O Test padrão arm64 já verificado não contém os WebP de cuidados; instalá-lo não avaliaria a prévia de `36b744c`. O APK x86_64 do guest também não serve para o POCO.
+**Este roteiro não autoriza instalação, envio, assinatura para entrega, redefinição de dados ou uso de conta.** O [CI padrão arm64](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45525772616) confirmou que o Test padrão e o Normal não contêm os WebP de cuidados. O APK x86_64 do guest também não serve para o POCO. Um build descartável que passe a conferência abaixo não é validação física.
 
 ## Preparar o candidato, sem conectar o telefone
 
-A propriedade `tamaHabitatCareDeviceQa` é só para montagem **local** de `tamaTest` para `arm64-v8a`. Reusa os mesmos arquivos e o mesmo filtro do Pip do opt-in x86 (Despertar, sem idade definida ou filhote, API ≥ 28). Não cria runtime switch, muda a identidade do pacote nem ativa a política sintética. Só entra no `sourceSet` do Test. A verificação de distribuição existente continua rejeitando qualquer APK padrão/entrega que contenha o pack.
+A propriedade `tamaHabitatCareDeviceQa` é só para montagem de `tamaTest` para `arm64-v8a`. Reusa os mesmos arquivos e o mesmo filtro do Pip do opt-in x86 (Despertar, sem idade definida ou filhote, API ≥ 28). Não cria runtime switch, muda a identidade do pacote nem ativa a política sintética. Só entra no `sourceSet` do Test. A verificação de distribuição existente continua rejeitando qualquer APK padrão/entrega que contenha o pack.
 
-A nova trava rejeita CI, assinatura privada de distribuição, combinação com a opção do emulador ou instrumentação e qualquer pedido que não seja exatamente `:app:assembleTamaTest`. A assinatura é a debug local, não a temporária do GitHub nem a do Android Normal. Não use o APK de QA para atualizar um Test já instalado.
+A trava aceita o comando local e o [job descartável de conferência](../.github/workflows/tama-pip-device-qa.yml) desta branch, sem acesso a assinador de entrega, sem ADB, sem emulador e sem upload. Os demais workflows não podem ativá-la. Ambos os caminhos rejeitam assinatura privada, instrumentação, combinação com a prévia x86 e qualquer pedido que não seja exatamente `:app:assembleTamaTest`. O candidato local usa a assinatura debug local; a do CI é temporária e o APK é descartado. Não use o APK de QA para atualizar um Test já instalado.
 
 Procedimento a executar **em sessão privada autorizada para preparar o candidato**, com SDK 36, build-tools 35, JDK 21, NDK r27c, CMake 3.22.1 e dependências nativas prontas (`scripts/android/build-natives.sh` conforme CI). Não executar workflow de entrega nem tarefa Gradle de instalação:
 
