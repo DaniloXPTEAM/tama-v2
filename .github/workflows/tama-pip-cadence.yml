@@ -15,10 +15,15 @@ jobs:
   compare:
     if: github.repository == 'DaniloXPTEAM/tama-v2' && contains(github.event.head_commit.message, '[tama-pip-cadence]')
     runs-on: ubuntu-24.04
-    timeout-minutes: 43
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        renderer: [swangle, swiftshader]
     env:
       NDK_VERSION: 27.2.12479018
       TAMA_PIP_CADENCE_ONLY: 'true'
+      TAMA_PIP_PRESENTATION_ONLY: ${{ contains(github.event.head_commit.message, '[tama-pip-presentation-only]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -94,16 +99,10 @@ jobs:
         run: |
           test -c /dev/kvm
           sudo chmod a+rw /dev/kvm
-      - name: Measure the matched inputs on SwANGLE, without a recorder
-        timeout-minutes: 8
+      - name: Measure the matched inputs on ${{ matrix.renderer }}, without a recorder
+        timeout-minutes: 9
         env:
-          TAMA_PIP_RENDERER: swangle
-        run: bash scripts/android/start-pip-guest.sh
-      - name: Measure the matched inputs on SwiftShader, without a recorder
-        if: ${{ !cancelled() && steps.kvm.outcome == 'success' }}
-        timeout-minutes: 8
-        env:
-          TAMA_PIP_RENDERER: swiftshader
+          TAMA_PIP_RENDERER: ${{ matrix.renderer }}
         run: bash scripts/android/start-pip-guest.sh
       - name: Discard APKs and temporary inputs, never publish them
         if: ${{ always() }}

@@ -54,11 +54,15 @@ class PipCadenceInstrumentedTest {
         requireIsolatedEmulator()
         check(android.os.Build.VERSION.SDK_INT == 35 && BuildConfig.TAMA_HABITAT_CARE_PREVIEW)
         check(app.packageName == "ai.tama.assistant.tamav2test")
-        val renderer = InstrumentationRegistry.getArguments().getString("tama_pip_renderer")
+        val args = InstrumentationRegistry.getArguments()
+        val renderer = args.getString("tama_pip_renderer")
+        val presentOnly = args.getString("tama_pip_presentation_only") == "true"
         check(renderer == "swangle" || renderer == "swiftshader")
         assertNoRecorder()
         val report = File(app.cacheDir, "pip-cadence.txt")
-        report.writeText("scope=idle45_local_buffers_no_recorder\nrenderer=$renderer\n")
+        val scope = if (presentOnly) "idle45_presentation_only" else "idle45_local_buffers_no_recorder"
+        report.writeText("scope=$scope\nrenderer=$renderer\n")
+        val windows = File(app.cacheDir, "pip-cadence-windows.tsv").apply { writeText("") }
         val original = app.assets.open(IDLE).use { it.readBytes() }
         val sha = MessageDigest.getInstance("SHA-256").digest(original).joinToString("") { "%02x".format(it) }
         check(sha == SOURCE_SHA)
@@ -76,6 +80,27 @@ class PipCadenceInstrumentedTest {
 
         // Use the platform decoder for both independent VP8L strips and full offline PNGs.
         // Data is already in memory: timed calls omit disk/ZIP reads and all drawing.
+        val bitmaps = if (presentOnly) List(POSES) { decode(testBytes("pose-$it.png")) }
+            else validateInputsAndMeasureDecode(report, original, frames)
+        checkNotNull(decodePetAnimation(nativeAsset())) // prime decoder class loading before any timing
+        val room = checkNotNull(BitmapFactory.decodeResource(app.resources, R.drawable.tama_habitat_noite))
+        val callback = HandlerThread("pip-cadence-metrics").apply { start() }
+        val handler = Handler(callback.looper)
+        try {
+            for ((index, native) in listOf(true, false, false, true).withIndex()) {
+                val name = if (native) "webp_${if (index == 0) 1 else 2}" else "rgba_${index}"
+                measure(name, index, if (native) nativeAsset() else null, bitmaps, holds, room, handler, report, windows)
+            }
+            assertNoRecorder()
+        } finally {
+            callback.quitSafely()
+        }
+        if (!presentOnly) report.appendText(probeCadenceTextureTransfer(bitmaps))
+        assertNoRecorder()
+        report.appendText("\ncontrols=pass\n")
+    }
+
+    private fun validateInputsAndMeasureDecode(report: File, original: ByteArray, frames: List<RectSpec>): List<Bitmap> {
         val png = List(POSES) { testBytes("pose-$it.png") }
         val webp = List(POSES) { testBytes("rect-$it.webp") }
         repeat(4) { decode(png[it]).recycle(); decode(webp[it]).recycle() }
@@ -111,27 +136,12 @@ class PipCadenceInstrumentedTest {
         }
         check(pixelDelta(first, bitmaps.first()) <= 1) { "Animated WebP first pose differs" }
         first.recycle()
-        checkNotNull(decodePetAnimation(nativeAsset())) // prime decoder class loading before any timing
-        val room = checkNotNull(BitmapFactory.decodeResource(app.resources, R.drawable.tama_habitat_noite))
-        val callback = HandlerThread("pip-cadence-metrics").apply { start() }
-        val handler = Handler(callback.looper)
-        try {
-            for ((index, native) in listOf(true, false, false, true).withIndex()) {
-                val name = if (native) "webp_${if (index == 0) 1 else 2}" else "rgba_${index}"
-                measure(name, index, if (native) nativeAsset() else null, bitmaps, holds, room, handler, report)
-            }
-            assertNoRecorder()
-        } finally {
-            callback.quitSafely()
-        }
-        report.appendText(probeCadenceTextureTransfer(bitmaps))
-        assertNoRecorder()
-        report.appendText("\ncontrols=pass\n")
+        return bitmaps
     }
 
     private fun measure(
         name: String, cookie: Int, asset: PetAnimatedAsset?, frames: List<Bitmap>, holds: List<Long>,
-        room: Bitmap, handler: Handler, report: File,
+        room: Bitmap, handler: Handler, report: File, windows: File,
     ) {
         val startPrep = SystemClock.elapsedRealtimeNanos()
         val webp = asset?.let { checkNotNull(decodePetAnimation(it)) }
@@ -149,6 +159,8 @@ class PipCadenceInstrumentedTest {
         var started = 0L
         var wall = 0L
         var counters = ""
+        var startBootNs = 0L
+        var endBootNs = 0L
         try {
             activity.scenario.onActivity { host ->
                 view = ActorView(host, room, webp, frames, holds)
@@ -170,12 +182,14 @@ class PipCadenceInstrumentedTest {
                 }
                 Trace.beginAsyncSection("PipCadence_$name", cookie)
                 tracing = true
-                started = SystemClock.elapsedRealtime()
+                startBootNs = SystemClock.elapsedRealtimeNanos()
+                started = startBootNs / 1_000_000L
                 cpu = Process.getElapsedCpuTime()
             }
             SystemClock.sleep(maxOf(0L, started + 2 * CYCLE_MS - SystemClock.elapsedRealtime()))
             activity.scenario.onActivity { host ->
-                wall = SystemClock.elapsedRealtime() - started
+                endBootNs = SystemClock.elapsedRealtimeNanos()
+                wall = (endBootNs - startBootNs) / 1_000_000L
                 cpu = Process.getElapsedCpuTime() - cpu
                 Trace.endAsyncSection("PipCadence_$name", cookie)
                 tracing = false
@@ -193,6 +207,8 @@ class PipCadenceInstrumentedTest {
             report.appendText("\n[$name]\nwall_ms=$wall cpu_ms=$cpu pss_kib=$pss drawable_prepare_us=$prepUs\n" +
                 "$counters\n${metrics.report()}\n")
             check(metrics.count >= 30)
+            // Local correlation only. Do not publish an app PID or absolute trace clock.
+            windows.appendText("$name\t$startBootNs\t$endBootNs\t${Process.myPid()}\n")
         } finally {
             activity.scenario.onActivity { host ->
                 if (tracing) Trace.endAsyncSection("PipCadence_$name", cookie)

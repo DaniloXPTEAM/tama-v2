@@ -21,7 +21,17 @@ cleanup() {
     fi
     if [[ -n ${pid:-} ]] && kill -0 "$pid" 2>/dev/null; then
         kill "$pid" 2>/dev/null || true
-        wait "$pid" 2>/dev/null || true
+        if [[ ${TAMA_PIP_CADENCE_ONLY:-false} == true ]]; then
+            # This dedicated runner may have a stalled guest backend. Do not block on D-state
+            # after receipts are already emitted. The hosted runner is destroyed after the job.
+            for _ in 1 2 3 4 5; do
+                kill -0 "$pid" 2>/dev/null || break
+                sleep 1
+            done
+            kill -KILL "$pid" 2>/dev/null || true
+        else
+            wait "$pid" 2>/dev/null || true
+        fi
     fi
     if [[ $owns_adb == true ]]; then timeout 4 adb kill-server >/dev/null 2>&1 || true; fi
     rm -rf -- "$work"

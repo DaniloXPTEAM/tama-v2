@@ -14,19 +14,13 @@ from itertools import pairwise
 from pathlib import Path
 
 MODES = ("webp_1", "rgba_1", "rgba_2", "webp_2")
-PHASES = """phases AS (
-  SELECT substr(name, 12) AS mode, ts, ts + dur AS end_ts
-  FROM slice
-  WHERE name IN ('PipCadence_webp_1', 'PipCadence_rgba_1', 'PipCadence_rgba_2', 'PipCadence_webp_2')
-    AND dur >= 12000000000 AND dur <= 15000000000
-)"""
-APP = "ai.tama.assistant.tamav2test"
-PRESENT = f"""
-WITH {PHASES},
+PRESENT = """
+WITH {phases},
 display AS (
-  SELECT display_frame_token, MAX(f.ts + f.dur) AS ns
-  FROM actual_frame_timeline_slice f JOIN process p USING (upid)
-  WHERE p.name GLOB '*surfaceflinger' AND f.dur > 0 AND display_frame_token > 0
+  SELECT display_frame_token, MAX(ts + dur) AS ns
+  FROM actual_frame_timeline_slice
+  WHERE dur > 0 AND display_frame_token > 0
+    AND (surface_frame_token IS NULL OR surface_frame_token <= 0)
     AND present_type NOT IN ('Dropped Frame', 'Unknown Present', 'Unspecified Present')
   GROUP BY display_frame_token
 ),
@@ -34,8 +28,8 @@ app_frames AS (
   SELECT phase.mode, f.display_frame_token, f.surface_frame_token,
          f.ts, f.dur, f.present_type, f.jank_type
   FROM actual_frame_timeline_slice f JOIN process p USING (upid)
-       JOIN phases phase ON f.ts >= phase.ts AND f.ts < phase.end_ts
-  WHERE p.name = '{APP}' AND f.surface_frame_token > 0
+       JOIN phases phase ON p.pid = phase.pid AND f.ts >= phase.ts AND f.ts < phase.end_ts
+  WHERE f.surface_frame_token > 0
 )
 SELECT a.mode, a.display_frame_token, a.surface_frame_token, a.present_type, a.jank_type,
        CAST(d.ns AS INTEGER) AS display_ns,
@@ -44,17 +38,48 @@ SELECT a.mode, a.display_frame_token, a.surface_frame_token, a.present_type, a.j
 FROM app_frames a LEFT JOIN display d USING (display_frame_token)
 ORDER BY a.mode, a.ts
 """
-CPU = f"""
-WITH {PHASES}
+CPU = """
+WITH {phases}
 SELECT phase.mode, COUNT(s.id) AS worker_slices,
        CAST(SUM(MIN(s.ts + s.dur, phase.end_ts) - MAX(s.ts, phase.ts)) AS INTEGER) AS worker_cpu_ns
 FROM phases phase
 JOIN sched s ON s.ts < phase.end_ts AND s.ts + s.dur > phase.ts
 JOIN thread t USING (utid)
 JOIN process p USING (upid)
-WHERE p.name = '{APP}' AND t.name GLOB 'AnimatedImage*' AND s.dur > 0
+WHERE p.pid = phase.pid AND t.name GLOB 'AnimatedImage*' AND s.dur > 0
 GROUP BY phase.mode
 """
+COVERAGE = """
+WITH {phases}
+SELECT (SELECT COUNT(*) FROM phases
+        WHERE ts >= trace_start() AND end_ts <= trace_end()) AS boot_windows_covered,
+       (SELECT COUNT(*) FROM slice WHERE name GLOB 'PipCadence_*') AS trace_markers,
+       COUNT(*) AS surface_and_display_events,
+       SUM(CASE WHEN surface_frame_token > 0 AND p.pid IN (SELECT pid FROM phases)
+           THEN 1 ELSE 0 END) AS app_events_by_pid,
+       SUM(CASE WHEN surface_frame_token IS NULL OR surface_frame_token <= 0
+           THEN 1 ELSE 0 END) AS display_events
+FROM actual_frame_timeline_slice f JOIN process p USING (upid)
+"""
+
+
+def window_query(path: Path) -> str:
+    """Use Android's BOOTTIME and local PID, not asynchronous marker names, for alignment."""
+    rows = []
+    pids, labels = set(), []
+    for line in path.read_text(encoding="ascii").splitlines():
+        name, start, end, pid = line.split("\t")
+        lo, hi, proc = int(start), int(end), int(pid)
+        if name not in MODES or not (
+            0 < lo < hi and 12_000_000_000 <= hi - lo <= 15_000_000_000 and proc > 1
+        ):
+            raise ValueError("Unexpected local window bounds")
+        pids.add(proc)
+        labels.append(name)
+        rows.append(f"('{name}',{lo},{hi},{proc})")
+    if tuple(labels) != MODES or len(pids) != 1:
+        raise ValueError("The four ordered windows must use one app process")
+    return "phases(mode, ts, end_ts, pid) AS (VALUES " + ",".join(rows) + ")"
 
 
 def query(tool: Path, trace: Path, sql: str) -> list[dict[str, str]]:
@@ -85,7 +110,13 @@ def summarize(rows: list[dict[str, str]], mode: str) -> dict:
         unique[token] = r
     samples = list(unique.values())
     known = {"On-time Present", "Early Present", "Late Present"}
-    displayed = [r for r in samples if r["present_type"] in known and r["display_ns"].isdigit()]
+    displayed = [
+        r
+        for r in samples
+        if r["present_type"] in known
+        and r["display_ns"].isdigit()
+        and r["app_to_present_ns"].isdigit()
+    ]
     present_times = sorted({int(r["display_ns"]) for r in displayed})
     return {
         "surface_events": len(samples),
@@ -110,27 +141,49 @@ def main() -> None:
     p.add_argument("tool", type=Path)
     p.add_argument("trace", type=Path)
     p.add_argument("report", type=Path)
+    p.add_argument("windows", type=Path)
     p.add_argument("renderer", choices=["swangle", "swiftshader"])
     args = p.parse_args()
     perf = args.report.read_text(encoding="utf-8")
     allowed = re.compile(r"[a-z0-9 _=\.\-\[\]\n]+")
     if not allowed.fullmatch(perf) or len(perf) > 9900 or "\ncontrols=pass\n" not in perf:
         p.error("Missing instrumented receipt")
-    for i, block in enumerate(re.split(r"\n(?=\[[a-z0-9_]+\])", perf)):
-        print(
-            f"::notice title=pip-cadence-{args.renderer}-{i:02}::{block.strip().replace(chr(10), '%0A')}"
-        )
-    worker = {r["mode"]: r for r in query(args.tool, args.trace, CPU)}
-    frames = query(args.tool, args.trace, PRESENT)
-    quality = True
+    by_mode = {}
+    independent = []
+    for block in re.split(r"\n(?=\[[a-z0-9_]+\])", perf):
+        block = block.strip()
+        match = re.match(r"\[([a-z0-9_]+)\]", block)
+        if match and match[1] in MODES:
+            by_mode[match[1]] = block
+        else:
+            independent.append(block)
+    # Only six notices per renderer. Actions keeps a limited number per step.
+    for mode in MODES:
+        if mode not in by_mode:
+            p.error("Missing window receipt")
+    text = "%0A%0A".join(b.replace(chr(10), "%0A") for b in independent)
+    print(f"::notice title=pip-inputs-{args.renderer}::{text}", flush=True)
+    phases = window_query(args.windows)
+    (coverage,) = query(args.tool, args.trace, COVERAGE.format(phases=phases))
+    compact = {k: int(v) if v.isdigit() else None for k, v in coverage.items()}
+    print(
+        f"::notice title=pip-coverage-{args.renderer}::{json.dumps(compact, separators=(',', ':'))}",
+        flush=True,
+    )
+    worker = {r["mode"]: r for r in query(args.tool, args.trace, CPU.format(phases=phases))}
+    frames = query(args.tool, args.trace, PRESENT.format(phases=phases))
+    quality = compact.get("boot_windows_covered") == len(MODES)
     for mode in MODES:
         result = summarize(frames, mode)
         w = worker.get(mode)
         result["animated_image_worker_slices"] = int(w["worker_slices"]) if w else 0
         result["animated_image_worker_cpu_us"] = int(w["worker_cpu_ns"]) // 1000 if w else None
         quality &= result["display_frames"] >= 30
+        text = by_mode[mode].replace(chr(10), "%0A")
         print(
-            f"::notice title=pip-present-{args.renderer}-{mode}::{json.dumps(result, separators=(',', ':'))}"
+            f"::notice title=pip-phase-{args.renderer}-{mode}::{text}%0A"
+            f"presentation={json.dumps(result, separators=(',', ':'))}",
+            flush=True,
         )
     if not quality:
         p.error("The trace did not verify at least 30 display frames in every window")

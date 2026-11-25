@@ -70,9 +70,11 @@ EOF
 pid=$(timeout 36 adb -s emulator-5554 shell -T perfetto --txt -c - -o "$trace" --background-wait < "$work/trace.cfg" 2> "$work/perfetto" | tr -d '\r')
 test "$pid" -gt 1
 stage=android_instrumentation
+opts=()
+if [[ ${TAMA_PIP_PRESENTATION_ONLY:-false} == true ]]; then opts=(-e tama_pip_presentation_only true); fi
 status=0
 timeout 150 adb -s emulator-5554 shell am instrument -w -r -e tama_isolated true -e tama_pip_renderer "$renderer" \
-    -e class io.github.nanomuse.isolated.PipCadenceInstrumentedTest "$app.test/androidx.test.runner.AndroidJUnitRunner" \
+    "${opts[@]}" -e class io.github.nanomuse.isolated.PipCadenceInstrumentedTest "$app.test/androidx.test.runner.AndroidJUnitRunner" \
     > "$work/instrument" 2>&1 || status=$?
 if [[ $status != 0 ]] || ! grep -Eq '^OK \(1 test\)[[:space:]]*$' "$work/instrument" ||
     grep -Eq '^INSTRUMENTATION_FAILED|^INSTRUMENTATION_RESULT: shortMsg=|^INSTRUMENTATION_STATUS_CODE: -[1-4]\b' "$work/instrument"; then
@@ -89,7 +91,8 @@ test "$guard_trace" -gt 1000 && test "$guard_trace" -le 100000000
 guest exec-out cat "$trace" > "$work/trace"
 test "$(wc -c < "$work/trace")" = "$guard_trace"
 guest exec-out run-as "$app" cat cache/pip-cadence.txt > "$work/report"
+guest exec-out run-as "$app" cat cache/pip-cadence-windows.tsv > "$work/windows"
 stage=frametimeline_readback
-python3 scripts/android/summarize-pip-cadence.py "$PIP_TRACE_PROCESSOR" "$work/trace" "$work/report" "$renderer"
+python3 scripts/android/summarize-pip-cadence.py "$PIP_TRACE_PROCESSOR" "$work/trace" "$work/report" "$work/windows" "$renderer"
 guest shell 'iptables -w -C OUTPUT ! -o lo -j DROP && ip6tables -w -C OUTPUT ! -o lo -j DROP'
 printf '::notice title=pip-cadence-scope::source=%s API=35 abi=x86_64 renderer=%s network=loopback_only_ipv4_ipv6 test=pass recorder=absent\n' "$GITHUB_SHA" "$renderer"
