@@ -10,6 +10,7 @@ import json
 import math
 import re
 import subprocess
+from collections import Counter
 from itertools import pairwise
 from pathlib import Path
 
@@ -108,6 +109,89 @@ FROM actual_frame_timeline_slice f JOIN process p USING (upid)
 """
 
 
+# Scoped to the actual Test Activity's window buffer. AOSP's DrawFrameTask::run and
+# CanvasContext::prepareAndDraw carry the very vsync ID that HWUI passes to the native window.
+# Only after joining that surface token, and a unique compositor token, measure the nested
+# Skia scopes. Neither AndroidView callbacks nor proximity to a global SF call are fallbacks.
+HABITAT_FRAMES = """
+WITH {phases},
+app AS (
+  SELECT phase.mode, phase.ts AS begin_ns, phase.end_ts AS end_ns, f.upid,
+         f.surface_frame_token, f.display_frame_token, f.ts AS app_ns, f.dur AS app_dur,
+         f.present_type, f.jank_type, f.id
+  FROM actual_frame_timeline_slice f JOIN process p USING (upid)
+  JOIN phases phase ON phase.pid = p.pid AND f.ts >= phase.ts AND f.ts < phase.end_ts
+  WHERE f.surface_frame_token > 0
+    AND extract_arg(f.arg_set_id, 'Layer name') GLOB
+        '*ai.tama.assistant.tamav2test/androidx.activity.ComponentActivity*'
+    AND COALESCE(extract_arg(f.arg_set_id, 'Is Buffer?'), 'Unspecified') <> 'No'
+  GROUP BY phase.mode, f.surface_frame_token HAVING COUNT(*) = 1
+),
+display AS (
+  SELECT f.upid, f.display_frame_token, f.ts, f.ts + f.dur AS present_ns, f.present_type, f.jank_type
+  FROM actual_frame_timeline_slice f JOIN process p USING (upid)
+  WHERE p.name GLOB '*surfaceflinger' AND f.display_frame_token > 0
+    AND COALESCE(f.surface_frame_token, 0) <= 0
+  GROUP BY f.display_frame_token HAVING COUNT(*) = 1
+),
+composition AS (
+  SELECT a.id, s.dur AS composite_ns
+  FROM app a JOIN display d USING (display_frame_token)
+  JOIN thread t ON t.upid = d.upid JOIN thread_track tt USING (utid)
+  JOIN slice s ON s.track_id = tt.id
+  WHERE a.present_type <> 'Dropped Frame' AND s.name = 'composite ' || d.display_frame_token
+    AND s.ts >= MAX(d.ts, a.app_ns) AND s.ts < a.end_ns AND s.dur > 0
+  GROUP BY a.id HAVING COUNT(*) = 1
+),
+render AS (
+  SELECT a.id, s.track_id, s.ts, s.dur, s.depth, s.name GLOB 'prepareAndDraw *' AS rt_only
+  FROM app a JOIN thread t USING (upid) JOIN thread_track tt USING (utid)
+  JOIN slice s ON s.track_id = tt.id
+  WHERE t.name = 'RenderThread' AND s.dur > 0 AND s.ts >= a.begin_ns
+    AND s.ts + s.dur > a.app_ns AND s.ts + s.dur <= a.end_ns
+    AND (s.name = 'DrawFrames ' || a.surface_frame_token
+         OR s.name = 'prepareAndDraw ' || a.surface_frame_token)
+  GROUP BY a.id HAVING COUNT(*) = 1
+),
+texture_scopes AS (
+  SELECT r.id, s.dur, s.name GLOB 'Texture upload([0-9]*) 320x320' AS write_pixels
+  FROM render r JOIN slice s USING (track_id)
+  WHERE s.dur > 0 AND s.depth > r.depth AND s.ts >= r.ts AND s.ts + s.dur <= r.ts + r.dur
+    AND (s.name GLOB 'Texture upload([0-9]*) 320x320'
+         OR s.name IN ('Upload Texture [320x320]', 'Upload MipMap Texture [320x320]'))
+),
+upload AS (
+  SELECT id, SUM(write_pixels) AS writes, SUM(1 - write_pixels) AS proxies,
+         SUM(CASE WHEN write_pixels THEN dur END) AS write_ns,
+         SUM(CASE WHEN NOT write_pixels THEN dur END) AS proxy_ns
+  FROM texture_scopes GROUP BY id
+)
+SELECT a.mode, a.display_frame_token, a.surface_frame_token, a.present_type, a.jank_type,
+       d.present_ns AS display_ns, d.present_ns - a.app_ns AS app_to_present_ns,
+       CASE WHEN a.app_dur > 0 THEN d.present_ns - (a.app_ns + a.app_dur) END AS ready_to_present_ns,
+       c.composite_ns, CASE WHEN r.ts <= d.present_ns THEN r.dur END AS render_ns,
+       r.rt_only, u.writes, u.proxies, u.write_ns, u.proxy_ns
+FROM app a LEFT JOIN display d ON d.display_frame_token = a.display_frame_token
+    AND d.present_type IN ('On-time Present', 'Early Present', 'Late Present')
+    AND d.jank_type NOT GLOB '*Unknown*' AND d.jank_type NOT GLOB '*Display HAL*'
+    AND d.present_ns > d.ts AND d.present_ns > a.app_ns AND d.present_ns <= trace_end()
+LEFT JOIN composition c USING (id) LEFT JOIN render r USING (id) LEFT JOIN upload u USING (id)
+ORDER BY a.mode, a.app_ns
+"""
+
+# A positive probe elsewhere in this app's capture distinguishes missing instrumentation
+# from no scoped 320 px uploads on a warm path. It is not itself used to time the actor.
+HABITAT_UPLOAD_PROBE = """
+WITH {phases}
+SELECT COUNT(*) AS app_rt_upload_probe_slices
+FROM slice s JOIN thread_track tt ON s.track_id = tt.id
+JOIN thread t USING (utid) JOIN process p USING (upid)
+WHERE p.pid IN (SELECT pid FROM phases) AND t.name = 'RenderThread' AND s.dur > 0
+  AND (s.name GLOB 'Texture upload([0-9]*) *x*'
+       OR s.name GLOB 'Upload *Texture [[]*x*[]]')
+"""
+
+
 def window_query(path: Path) -> str:
     """Use Android's BOOTTIME and local PID, not asynchronous marker names, for alignment."""
     rows = []
@@ -181,6 +265,72 @@ def summarize(rows: list[dict[str, str]], mode: str) -> dict:
     }
 
 
+def summarize_habitat(rows: list[dict[str, str]], mode: str) -> dict:
+    result = summarize(rows, mode)
+    presented = [
+        r
+        for r in rows
+        if r["mode"] == mode
+        and r["display_ns"].isdigit()
+        and r["present_type"] in {"On-time Present", "Early Present", "Late Present"}
+    ]
+    tokens = Counter(r["display_frame_token"] for r in presented)
+    times = Counter(r["display_ns"] for r in presented)
+    unique = [
+        r for r in presented if tokens[r["display_frame_token"]] == times[r["display_ns"]] == 1
+    ]
+
+    def measured(selected: list[dict[str, str]], key: str) -> list[int]:
+        return [int(r[key]) for r in selected if r[key].isdigit()]
+
+    chain = [r for r in unique if r["composite_ns"].isdigit() and r["render_ns"].isdigit()]
+    result.update(
+        sf_composite_matched_wall=micros(measured(unique, "composite_ns")),
+        renderthread_matched_wall=micros(measured(unique, "render_ns")),
+        complete_token_chains=len(chain),
+        rt_animation_chains=sum(r["rt_only"] == "1" for r in chain),
+        hwui_write_pixels_slices=sum(measured(chain, "writes")),
+        hwui_bitmap_proxy_slices=sum(measured(chain, "proxies")),
+        hwui_write_pixels_wall_per_upload_frame=micros(measured(chain, "write_ns")),
+        hwui_bitmap_proxy_wall_per_upload_frame=micros(measured(chain, "proxy_ns")),
+    )
+    return result
+
+
+def habitat_readback(args: argparse.Namespace, by_mode: dict[str, str], phases: str) -> bool:
+    coverage = {"trace_bytes": args.trace.stat().st_size if args.trace.is_file() else 0}
+    rows = []
+    if coverage["trace_bytes"]:
+        try:
+            for sql in (COVERAGE.replace("PipCadence_*", "PipHabitat_*"), HABITAT_UPLOAD_PROBE):
+                (raw,) = query(args.tool, args.trace, sql.format(phases=phases))
+                coverage.update({k: int(v) if v.isdigit() else None for k, v in raw.items()})
+            rows = query(args.tool, args.trace, HABITAT_FRAMES.format(phases=phases))
+        except (ValueError, subprocess.TimeoutExpired):
+            coverage["habitat_query_error"] = True
+    print(
+        f"::notice title=pip-coverage-{args.renderer}::{json.dumps(coverage, separators=(',', ':'))}",
+        flush=True,
+    )
+    complete = (
+        coverage.get("boot_windows_covered") == len(MODES)
+        and coverage.get("trace_markers") == len(MODES)
+        and (coverage.get("app_rt_upload_probe_slices") or 0) > 0
+    )
+    for mode in MODES:
+        result = summarize_habitat(rows, mode)
+        complete = (
+            complete and result["display_frames"] >= 75 and result["complete_token_chains"] >= 60
+        )
+        text = by_mode[mode].replace(chr(10), "%0A")
+        print(
+            f"::notice title=pip-phase-{args.renderer}-{mode}::{text}%0A"
+            f"habitat={json.dumps(result, separators=(',', ':'))}",
+            flush=True,
+        )
+    return complete
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("tool", type=Path)
@@ -188,11 +338,14 @@ def main() -> None:
     p.add_argument("report", type=Path)
     p.add_argument("windows", type=Path)
     p.add_argument("renderer", choices=["swangle", "swiftshader"])
+    p.add_argument("--habitat", action="store_true")
     args = p.parse_args()
     perf = args.report.read_text(encoding="utf-8")
     allowed = re.compile(r"[a-z0-9 _=\.\-\[\]\n]+")
     if not allowed.fullmatch(perf) or len(perf) > 9900 or "\ncontrols=pass\n" not in perf:
         p.error("Missing instrumented receipt")
+    if args.habitat != perf.startswith("scope=habitat_screen_idle45_no_recorder\n"):
+        p.error("Instrumented receipt does not match the requested scope")
     by_mode = {}
     independent = []
     for block in re.split(r"\n(?=\[[a-z0-9_]+\])", perf):
@@ -209,6 +362,12 @@ def main() -> None:
     text = "%0A%0A".join(b.replace(chr(10), "%0A") for b in independent)
     print(f"::notice title=pip-inputs-{args.renderer}::{text}", flush=True)
     phases = window_query(args.windows)
+    if args.habitat:
+        if not habitat_readback(args, by_mode, phases):
+            p.error(
+                "Incomplete Habitat presentation, RenderThread/compositor chain or upload probe coverage"
+            )
+        return
     compact = {"trace_bytes": args.trace.stat().st_size if args.trace.is_file() else 0}
     worker = {}
     frames = []

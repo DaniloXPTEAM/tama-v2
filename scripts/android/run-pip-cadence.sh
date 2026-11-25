@@ -73,10 +73,33 @@ for variant in tamaTest androidTest/tamaTest; do
 done
 guest shell 'settings put system screen_off_timeout 2147483647 && svc power stayon true && input keyevent 224 && wm dismiss-keyguard && settings put global animator_duration_scale 1' >/dev/null
 stage=start_frametimeline
+duration_ms=113000
+trace_timeout=130
+extra_category=
+reader_opts=()
+opts=()
+test_class=PipCadenceInstrumentedTest
+if [[ ${TAMA_PIP_HABITAT_ONLY:-false} == true ]]; then
+    stage=hwui_trace_setup
+    [[ ${TAMA_PIP_PRESENTATION_ONLY:-false} != true ]]
+    # Only on this fresh guest, before the app process starts. Collect both known Skia upload
+    # scopes on ATrace, without enabling the resource dump or changing the renderer.
+    guest shell 'setprop debug.hwui.skia_tracing_enabled true && setprop debug.hwui.skia_use_perfetto_track_events false && setprop debug.hwui.trace_gpu_resources false'
+    [[ $(guest shell getprop debug.hwui.skia_tracing_enabled | tr -d '\r') == true ]]
+    duration_ms=123000
+    trace_timeout=140
+    max_trace_bytes=100000000
+    extra_category='atrace_categories: "view"'
+    reader_opts=(--habitat)
+    test_class=PipCadenceHabitatInstrumentedTest
+elif [[ ${TAMA_PIP_PRESENTATION_ONLY:-false} == true ]]; then
+    opts=(-e tama_pip_presentation_only true)
+fi
+stage=start_frametimeline
 cat > "$work/trace.cfg" <<EOF
 buffers { size_kb: 8192 fill_policy: RING_BUFFER }
 buffers { size_kb: 32768 fill_policy: RING_BUFFER }
-duration_ms: 113000
+duration_ms: $duration_ms
 write_into_file: true
 file_write_period_ms: 2500
 max_file_size_bytes: $max_trace_bytes
@@ -91,6 +114,7 @@ data_sources {
       ftrace_events: "sched/sched_process_exit"
       atrace_apps: "$app"
       atrace_categories: "gfx"
+      $extra_category
       compact_sched { enabled: true }
       drain_period_ms: 250
     }
@@ -105,7 +129,7 @@ if grep -Fq linux.ftrace "$work/producers"; then ftrace=listed; fi
 printf '::notice title=pip-producers-%s::frametimeline=%s ftrace=%s\n' "$renderer" "$sf" "$ftrace"
 # Perfetto's SELinux domain can read stdin, not a shell-owned file in /data/local/tmp.
 # Use the service's trace directory and normal close; keep SELinux and guest fencing intact.
-timeout -k 5 130 adb -s emulator-5554 shell -T perfetto --txt -c - -o "$remote_trace" \
+timeout -k 5 "$trace_timeout" adb -s emulator-5554 shell -T perfetto --txt -c - -o "$remote_trace" \
     < "$work/trace.cfg" > "$work/perfetto" 2>&1 &
 capture=$!
 trace_started=false
@@ -133,11 +157,9 @@ if [[ $trace_started != true ]]; then
     exit 2
 fi
 stage=android_instrumentation
-opts=()
-if [[ ${TAMA_PIP_PRESENTATION_ONLY:-false} == true ]]; then opts=(-e tama_pip_presentation_only true); fi
 status=0
 timeout 150 adb -s emulator-5554 shell am instrument -w -r -e tama_isolated true -e tama_pip_renderer "$renderer" \
-    "${opts[@]}" -e class io.github.nanomuse.isolated.PipCadenceInstrumentedTest "$app.test/androidx.test.runner.AndroidJUnitRunner" \
+    "${opts[@]}" -e class "io.github.nanomuse.isolated.$test_class" "$app.test/androidx.test.runner.AndroidJUnitRunner" \
     > "$work/instrument" 2>&1 || status=$?
 if [[ $status != 0 ]] || ! grep -Eq '^OK \(1 test\)[[:space:]]*$' "$work/instrument" ||
     grep -Eq '^INSTRUMENTATION_FAILED|^INSTRUMENTATION_RESULT: shortMsg=|^INSTRUMENTATION_STATUS_CODE: -[1-4]\b' "$work/instrument"; then
@@ -146,8 +168,8 @@ if [[ $status != 0 ]] || ! grep -Eq '^OK \(1 test\)[[:space:]]*$' "$work/instrum
         checkpoint=unavailable
     fi
     # Sanitize both location and failure kind, never forward stdout/logcat.
-    refs=$(grep -Eo 'PipCadence(InstrumentedTest|TextureProbe)\.kt:[0-9]{1,5}' "$work/instrument" | sort -u | head -5 | tr '\n' ' ' || true)
-    kind=$(grep -Eo 'window_not_ready|window_metrics_timeout|window_metrics_insufficient|AssertionError|IllegalStateException|SecurityException|DeadObjectException|INSTRUMENTATION_FAILED' \
+    refs=$(grep -Eo 'PipCadence((Habitat)?InstrumentedTest|TextureProbe)\.kt:[0-9]{1,5}' "$work/instrument" | sort -u | head -5 | tr '\n' ' ' || true)
+    kind=$(grep -Eo 'habitat_(idle_not_drawn|trace_not_enabled|actor_changed|actor_missing|native_missing|native_changed|control_cadence)|window_not_ready|window_metrics_timeout|window_metrics_insufficient|AssertionError|IllegalStateException|SecurityException|DeadObjectException|INSTRUMENTATION_FAILED' \
         "$work/instrument" | sort -u | head -5 | tr '\n' ' ' || true)
     count=$(grep -Eoc '^OK \(1 test\)[[:space:]]*$' "$work/instrument" || true)
     printf '::notice title=pip-instrument-%s::shell=%s phase=%s junit_ok=%s kind=%s locations=%s\n' \
@@ -185,4 +207,4 @@ guest shell 'iptables -w -C OUTPUT ! -o lo -j DROP && ip6tables -w -C OUTPUT ! -
 printf '::notice title=pip-cadence-scope::source=%s API=35 abi=x86_64 renderer=%s network=loopback_only_ipv4_ipv6 instrumentation=pass recorder=absent test_sha256=%s instrumentation_sha256=%s\n' \
     "$GITHUB_SHA" "$renderer" "${apk_hashes[0]}" "${apk_hashes[1]}"
 stage=frametimeline_readback
-python3 scripts/android/summarize-pip-cadence.py "$PIP_TRACE_PROCESSOR" "$work/trace.pftrace" "$work/report" "$work/windows" "$renderer"
+python3 scripts/android/summarize-pip-cadence.py "$PIP_TRACE_PROCESSOR" "$work/trace.pftrace" "$work/report" "$work/windows" "$renderer" "${reader_opts[@]}"
