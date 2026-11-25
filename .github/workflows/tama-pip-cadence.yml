@@ -121,6 +121,21 @@ jobs:
           # intermediates. On this runner avoid competing with the disposable AVD for disk.
           a=android/src/android/app/build
           rm -rf -- "$a/intermediates" "$a/tmp"
+          available() { df -PB1 "$RUNNER_TEMP" | awk 'NR == 2 {print $4}'; }
+          before=$(available)
+          # The guest needs a 4 GiB data partition and room for installation/readback. These
+          # build-only inputs belong to this disposable runner; no post-build step needs them.
+          if (( before < 5 * 1024 ** 3 )); then
+            rm -rf -- "${HOME:?}/.gradle/caches" "${HOME:?}/.gradle/wrapper/dists"
+            go clean -cache -modcache
+            sudo rm -rf -- "${ANDROID_HOME:?}/ndk/${NDK_VERSION:?}"
+          fi
+          after=$(available)
+          printf '::notice title=Pip Habitat runner budget::before_bytes=%s after_bytes=%s\n' "$before" "$after"
+          if (( after < 5 * 1024 ** 3 )); then
+            printf '::error title=Pip Habitat runner budget::Not enough disk space for a fresh 4 GiB guest and trace.\n'
+            exit 1
+          fi
           status=0
           bash scripts/android/start-pip-guest.sh || status=$?
           if [[ $status != 75 ]]; then exit "$status"; fi
