@@ -244,20 +244,28 @@ class StreamReceiptHostTest {
                 "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==",
             )
             val original = directory.resolve("original.png").apply { writeBytes(photo) }
+            val scene = directory.resolve("scene.png").apply { writeBytes(Base64.getDecoder().decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAD0lEQVR4nGNgYPgPQzAWADXeBfvilmCeAAAAAElFTkSuQmCC",
+            )) }
             val edit = "enviando de novo a imagens e referência. mantenha a mesma modelo só mude a roupa dela"
+            val pair = "Use a modelo da primeira imagem no cenário da segunda imagem"
             val serializer = SerializationFixture(directory)
-            val cases = listOf(Triple(edit, true, true), Triple(edit, false, true), Triple("Descreva a foto", false, false))
-            for ((caption, marked, protected) in cases) {
+            data class Case(val caption: String, val marked: Boolean, val protected: Boolean, val files: List<java.io.File>)
+            val cases = listOf(Case(edit, true, true, listOf(original)), Case(edit, false, true, listOf(original)),
+                Case(pair, true, true, listOf(original, scene)), Case(pair, false, true, listOf(original, scene)),
+                Case("Compare a primeira e a segunda foto", false, false, listOf(original, scene)))
+            for ((caption, marked, protected, files) in cases) {
                 val textPart = JSONObject().put("type", "text").put("value", caption)
                 if (marked) textPart.put("tamaLocalReferenceEdit", true)
-                val mediaPart = JSONObject().put("type", "mediaRef").put("value", JSONObject()
-                    .put("relativePath", original.name).put("originalFileName", "reference.png").put("mimeType", "image/png"))
-                val saved = row("original", "user", JSONArray().put(textPart).put(mediaPart).toString())
+                val parts = JSONArray().put(textPart)
+                for (file in files) parts.put(JSONObject().put("type", "mediaRef").put("value", JSONObject()
+                    .put("relativePath", file.name).put("originalFileName", file.name).put("mimeType", "image/png")))
+                val saved = row("original", "user", parts.toString())
                 val reopened = serializer.reopen(listOf(saved)).single()
                 assertEquals(parallel && protected, reopened.isLocalReferenceEdit)
                 assertEquals(caption, reopened.content)
-                assertEquals(listOf("reference.png"), reopened.attachmentNames)
-                assertEquals(original.toURI().toString(), reopened.imageUris.single().value)
+                assertEquals(files.map { it.name }, reopened.attachmentNames)
+                assertEquals(files.map { it.toURI().toString() }, reopened.imageUris.map { it.value })
                 assertArrayEquals(photo, original.readBytes())
 
                 val history = serializer.modelHistory(saved)
@@ -276,12 +284,15 @@ class StreamReceiptHostTest {
                     assertEquals(listOf(AgentContentPart.Text(caption)), history.contentParts)
                     assertEquals(caption, wire.getString("content"))
                     assertFalse(wire.toString().contains("image_url"))
-                    assertFalse(wire.toString().contains(original.name))
+                    files.forEach { assertFalse(wire.toString().contains(it.name)) }
                 } else {
                     val content = wire.getJSONArray("content")
-                    val attachment = (0 until content.length()).map(content::getJSONObject).single { it.optString("type") == "image_url" }
-                    val data = attachment.getJSONObject("image_url").getString("url")
-                    assertArrayEquals(photo, Base64.getDecoder().decode(data.substringAfter(',')))
+                    val attachments = (0 until content.length()).map(content::getJSONObject).filter { it.optString("type") == "image_url" }
+                    assertEquals(files.size, attachments.size)
+                    files.zip(attachments).forEach { (file, attachment) ->
+                        val data = attachment.getJSONObject("image_url").getString("url")
+                        assertArrayEquals(file.readBytes(), Base64.getDecoder().decode(data.substringAfter(',')))
+                    }
                 }
             }
             assertEquals(cases.size, server.requestCount)

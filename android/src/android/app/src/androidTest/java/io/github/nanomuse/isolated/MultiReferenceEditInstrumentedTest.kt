@@ -45,6 +45,7 @@ import com.openminis.app.offload.OffloadPermissionManager
 import com.openminis.app.ui.chat.ChatScreen
 import com.openminis.app.ui.chat.ChatViewModel
 import com.openminis.app.ui.chat.ChatViewModelStore
+import com.openminis.app.ui.chat.clearAttachments
 import com.openminis.app.ui.chat.resolveMdMediaFile
 import com.openminis.app.ui.theme.MinisTheme
 import io.github.nanomuse.avatar.ImageGen

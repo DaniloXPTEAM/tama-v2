@@ -58,7 +58,7 @@ def prepare(output: Path, with_model_history: bool = False) -> None:
     # The marker is part of the saved-row contract. Copy its actual declaration
     # and predicate, not the Android ContentResolver/MediaStore code.
     attachment = REFERENCE_ATTACHMENT.read_text(encoding="utf-8")
-    marker = section(attachment, "    const val LOCAL_EDIT_FIELD", "    data class Saved(")
+    marker = section(attachment, "    const val MAX_COUNT", "    data class Saved(")
     local_edit = section(attachment, "    private fun isLocalEdit(", "\n}\n")
     saved_output_marker = section(REFERENCE_ATTACHMENT.with_name("ConversationImages.kt").read_text(encoding="utf-8"),
         "    const val SAVED_OUTPUT_FIELD", "    private const val ATTACHMENT_URL")

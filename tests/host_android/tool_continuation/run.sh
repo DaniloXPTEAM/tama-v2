@@ -26,11 +26,11 @@ kotlinc -cp "$CP" -include-runtime -d "$OUT/tool-tests.jar" \
     "$TEST"/ai/tama/chat/AttachmentVisionTest.kt \
     "$TEST"/ai/tama/tools/BrowserFollowThroughTest.kt \
     "$TEST"/ai/tama/media/{ImageRawToolFilterTest,MediaPromptTest}.kt \
-    "$TEST"/ai/tama/router/{ShortcutParserTest,ImageConversationQuestionTest,ImageShortcutEligibilityTest,ImageTurnGuardTest,ModelRouterTest,AutoImageRouterTest}.kt \
+    "$TEST"/ai/tama/router/{ShortcutParserTest,ReferenceEditIntentTest,ImageConversationQuestionTest,ImageShortcutEligibilityTest,ImageTurnGuardTest,ModelRouterTest,AutoImageRouterTest}.kt \
     "$TEST"/ai/tama/diagnostics/DiagnosticReportTest.kt
 java -cp "$OUT/tool-tests.jar:$CP" org.junit.runner.JUnitCore \
     ai.tama.chat.AttachmentVisionTest ai.tama.tools.BrowserFollowThroughTest \
     ai.tama.media.ImageRawToolFilterTest ai.tama.media.MediaPromptTest \
-    ai.tama.router.ShortcutParserTest ai.tama.router.ImageConversationQuestionTest ai.tama.router.ImageShortcutEligibilityTest ai.tama.router.ImageTurnGuardTest \
+    ai.tama.router.ShortcutParserTest ai.tama.router.ReferenceEditIntentTest ai.tama.router.ImageConversationQuestionTest ai.tama.router.ImageShortcutEligibilityTest ai.tama.router.ImageTurnGuardTest \
     ai.tama.diagnostics.DiagnosticReportTest ai.tama.router.ModelRouterTest ai.tama.router.AutoImageRouterTest
 node --test "$ROOT/tests/host_android/tool_continuation/BrowserDom.test.cjs"
