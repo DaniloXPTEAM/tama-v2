@@ -1623,6 +1623,9 @@
     <string name="nm_habitat_background">Background ng tirahan</string>
     <string name="nm_habitat_background_hint">Pumili ng tanawin o gamitin ang sarili mong larawan.</string>
     <string name="nm_habitat_bath_done">Tapos na ang paligong may bula.</string>
+    <string name="nm_habitat_bath_already_clean">Malinis na ang alaga mo.</string>
+    <string name="nm_habitat_bath_unavailable">Hindi puwedeng paliguan ang alaga ngayon.</string>
+    <string name="nm_habitat_bath_save_failed">Hindi na-save ang paligo. Subukan ulit.</string>
     <string name="nm_habitat_beach">Maaraw na dalampasigan</string>
     <string name="nm_habitat_care_done">Naitala ang pag-aalaga.</string>
     <string name="nm_habitat_choose_image">Pumili ng larawan</string>

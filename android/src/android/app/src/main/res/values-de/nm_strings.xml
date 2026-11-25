@@ -1623,6 +1623,9 @@
     <string name="nm_habitat_background">Habitat-Hintergrund</string>
     <string name="nm_habitat_background_hint">Wähle eine Kulisse oder verwende dein eigenes Foto.</string>
     <string name="nm_habitat_bath_done">Schaumbad fertig.</string>
+    <string name="nm_habitat_bath_already_clean">Dein Haustier ist schon sauber.</string>
+    <string name="nm_habitat_bath_unavailable">Dein Haustier kann gerade nicht baden.</string>
+    <string name="nm_habitat_bath_save_failed">Das Bad konnte nicht gespeichert werden. Versuche es noch einmal.</string>
     <string name="nm_habitat_beach">Sonnenstrand</string>
     <string name="nm_habitat_care_done">Pflege erfasst.</string>
     <string name="nm_habitat_choose_image">Bild wählen</string>

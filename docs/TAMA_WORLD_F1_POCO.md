@@ -2,6 +2,13 @@
 
 **Este roteiro não autoriza instalação, envio, assinatura para entrega, redefinição de dados ou uso de conta.** O [CI padrão arm64](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45525772616) confirmou que o Test padrão e o Normal não contêm os WebP de cuidados. O APK x86_64 do guest também não serve para o POCO. Um build descartável que passe a conferência abaixo não é validação física.
 
+## Resultado informado pelo proprietário em 25/11/2026
+
+**Avaliação no POCO reprovada.** Chat, botão Higiene e animação têm pendências separadas em
+[Registro da incidência](TAMA_V2_POCO_INCIDENCIA_2026_11_25.md). A animação por quadros foi
+rejeitada e precisa ser refeita. Não foi identificado o APK instalado. O smoke e a entrega
+privada abaixo são evidências históricas, não aceite em aparelho.
+
 ## Montagem privada para avaliação pessoal, separada do QA
 
 A avaliação expressamente autorizada pelo proprietário usa `tamaPocoEvaluation` no workflow

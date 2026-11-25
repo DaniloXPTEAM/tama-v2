@@ -1631,6 +1631,9 @@
     <string name="nm_habitat_background">Tło siedliska</string>
     <string name="nm_habitat_background_hint">Wybierz scenerię lub użyj własnego zdjęcia.</string>
     <string name="nm_habitat_bath_done">Kąpiel z pianą zakończona.</string>
+    <string name="nm_habitat_bath_already_clean">Twój pupil jest już czysty.</string>
+    <string name="nm_habitat_bath_unavailable">Nie można teraz wykąpać pupila.</string>
+    <string name="nm_habitat_bath_save_failed">Nie udało się zapisać kąpieli. Spróbuj ponownie.</string>
     <string name="nm_habitat_beach">Słoneczna plaża</string>
     <string name="nm_habitat_care_done">Zapisano opiekę.</string>
     <string name="nm_habitat_choose_image">Wybierz obraz</string>

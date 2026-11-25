@@ -176,8 +176,15 @@ class PetScreenInstrumentedTest {
         fun tap(label: Int) {
             compose.onNodeWithText(context.getString(label)).performScrollTo().performClick()
         }
-        tap(R.string.nm_habitat_hygiene)
+        tapVisible(R.string.nm_habitat_hygiene)
+        compose.onNodeWithText(context.getString(R.string.nm_habitat_bath_done)).assertIsDisplayed()
         awaitSnackbarDismissed(R.string.nm_habitat_bath_done)
+        val washed = PetStore.state.value.world
+        tapVisible(R.string.nm_habitat_hygiene)
+        compose.onNodeWithText(context.getString(R.string.nm_habitat_bath_already_clean)).assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.nm_habitat_status)).assertDoesNotExist()
+        compose.runOnIdle { assertEquals(washed, PetStore.state.value.world) }
+        awaitSnackbarDismissed(R.string.nm_habitat_bath_already_clean)
         tap(R.string.nm_habitat_furniture)
         tap(R.string.nm_habitat_mint)
         tap(R.string.nm_habitat_equipment)

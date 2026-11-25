@@ -2,7 +2,8 @@
 
 A revisão do personagem e a comparação com o recorte anterior estão em
 [Pip: recorte, marcha e reações](TAMA_V2_PIP_ANIMACAO.md). Os registros abaixo descrevem
-a rodada de Habitat anterior, não a aprovação da animação.
+rodadas anteriores. O proprietário rejeitou a animação exibida no POCO. Ver [o registro e os
+critérios para refazer a animação](TAMA_V2_POCO_INCIDENCIA_2026_11_25.md).
 
 O Habitat é a tela do pet no pacote Android `ai.tama.assistant.tamav2test`. Abra **Habitat** pelo ícone de casa ao lado das cinco abas da barra inferior. Você também pode continuar usando os acessos anteriores. Ao voltar, o app mostra a mesma aba. O Android Normal continua com o percurso anterior.
 

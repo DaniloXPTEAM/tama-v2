@@ -1619,6 +1619,9 @@
     <string name="nm_habitat_background">ハビタットの背景</string>
     <string name="nm_habitat_background_hint">風景を選ぶか、ご自身の写真を使えます。</string>
     <string name="nm_habitat_bath_done">泡風呂が終わりました。</string>
+    <string name="nm_habitat_bath_already_clean">ペットはもうきれいです。</string>
+    <string name="nm_habitat_bath_unavailable">今はお風呂に入れません。</string>
+    <string name="nm_habitat_bath_save_failed">入浴の記録を保存できませんでした。もう一度お試しください。</string>
     <string name="nm_habitat_beach">晴れたビーチ</string>
     <string name="nm_habitat_care_done">お世話を記録しました。</string>
     <string name="nm_habitat_choose_image">画像を選ぶ</string>

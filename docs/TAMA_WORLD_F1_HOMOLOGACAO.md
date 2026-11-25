@@ -1,15 +1,20 @@
 # F1 do Pip: catálogo e lacunas de homologação
 
-**F1 não homologada.** A referência de execução é `36b744c`, no [PR #7](https://github.com/DaniloXPTEAM/tama-v2/pull/7). A revisão usa o vídeo e os controles já aprovados do [convidado API 35](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45514779428) e preserva a [conferência do arm64 QA de `9b997ef`](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45530273952). Não regrava o ensaio. Não muda player, marcha, banho, arte embarcada, regras de cuidado, avatares, perfil ou dados. Sem instalação física, distribuição ou merge. F2 a F4 não iniciadas.
+**F1 não homologada.** O proprietário rejeitou a animação do Habitat ao avaliar o POCO.
+Refazer e aprovar o movimento no app é requisito de aceite, independente da correção de Higiene
+ou da medição de cadência. Ver [incidência de 25/11/2026](TAMA_V2_POCO_INCIDENCIA_2026_11_25.md).
+F2 a F4 não iniciadas.
+
+A referência histórica de execução é `36b744c`, no [PR #7](https://github.com/DaniloXPTEAM/tama-v2/pull/7). A revisão usa o vídeo e os controles do [convidado API 35](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45514779428) e preserva a [conferência do arm64 QA de `9b997ef`](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45530273952). Esses ensaios não homologam a animação no POCO.
 
 As seções 1 a 4 documentam a revisão da prova existente. A [rodada seguinte](#5-rodada-de-contraste-e-arte-candidata) registra somente a comparação com cadência igual e a arte de revisão que não entrou no Android.
 
 | Frente | O que ainda impede a homologação |
 |---|---|
-| **Arte e continuidade** | Sono do filhote; clipes próprios e transições de juvenil e adulto; ninho limpo, casca e sombra em camadas próprias. Os retratos por XP e o atlas composto do ovo não preenchem essas lacunas. |
+| **Arte e continuidade** | Refazer a animação atual do Pip para o Habitat e aprová-la em movimento. Também faltam sono do filhote, clipes próprios e transições de juvenil e adulto, ninho limpo, casca e sombra em camadas próprias. Os retratos por XP e o atlas composto do ovo não preenchem essas lacunas. |
 | **Desempenho** | Decode, atualização explícita de textura, composição e apresentação foram medidos no contraste controlado do Test x86_64. Falta confirmar os prazos e o custo no Habitat real, inclusive upload HWUI, e a fluidez no aparelho-alvo. |
 | **Regras** | Aprovar incubação, crescimento e migração dos seis estágios; confirmar a saída do memorial para um único novo ovo. A política com relógio sintético não é regra do Test instalado. Ver [decisões separadas](TAMA_WORLD_F1_DECISOES.md). |
-| **Teste físico** | Montagem local do candidato, conferência do pacote/assinatura e autorização para avaliar em instalação limpa no POCO. A montagem arm64 tem uma checagem própria no CI, só de empacotamento: não instala nem distribui. O fallback de API 26/27 carece de prova própria. Ver [roteiro do POCO](TAMA_WORLD_F1_POCO.md). |
+| **Teste físico** | O teste do proprietário reprovou a experiência atual; o build instalado não está identificado. Uma futura rodada precisa de versão e assinatura conferidas, autorização para testar e novo aceite em aparelho. O fallback de API 26/27 carece de prova própria. Ver [roteiro do POCO](TAMA_WORLD_F1_POCO.md). |
 
 ## 1. Catálogo por idade, não por XP
 

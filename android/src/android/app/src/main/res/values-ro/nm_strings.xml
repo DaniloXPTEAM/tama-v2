@@ -1627,6 +1627,9 @@
     <string name="nm_habitat_background">Fundalul habitatului</string>
     <string name="nm_habitat_background_hint">Alege un decor sau folosește fotografia ta.</string>
     <string name="nm_habitat_bath_done">Baia cu spumă s-a încheiat.</string>
+    <string name="nm_habitat_bath_already_clean">Animalul tău de companie este deja curat.</string>
+    <string name="nm_habitat_bath_unavailable">Baia nu este disponibilă acum.</string>
+    <string name="nm_habitat_bath_save_failed">Baia nu a putut fi salvată. Încearcă din nou.</string>
     <string name="nm_habitat_beach">Plajă însorită</string>
     <string name="nm_habitat_care_done">Îngrijirea a fost înregistrată.</string>
     <string name="nm_habitat_choose_image">Alege imaginea</string>

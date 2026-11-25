@@ -1623,6 +1623,9 @@
     <string name="nm_habitat_background">Yaşam alanı arka planı</string>
     <string name="nm_habitat_background_hint">Bir ortam seçin veya kendi fotoğrafınızı kullanın.</string>
     <string name="nm_habitat_bath_done">Köpük banyosu tamamlandı.</string>
+    <string name="nm_habitat_bath_already_clean">Evcil hayvanın zaten temiz.</string>
+    <string name="nm_habitat_bath_unavailable">Şu anda banyo yapılamıyor.</string>
+    <string name="nm_habitat_bath_save_failed">Banyo kaydedilemedi. Tekrar dene.</string>
     <string name="nm_habitat_beach">Güneşli plaj</string>
     <string name="nm_habitat_care_done">Bakım kaydedildi.</string>
     <string name="nm_habitat_choose_image">Görsel seç</string>

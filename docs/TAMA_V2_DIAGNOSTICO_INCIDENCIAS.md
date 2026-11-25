@@ -1,5 +1,7 @@
 # TAMA V2 Test: chamadas de ferramenta, referências e custo
 
+Para o relato do POCO de 25/11/2026, ver [a incidência da edição com foto e do erro textual](TAMA_V2_POCO_INCIDENCIA_2026_11_25.md). Os casos abaixo são históricos e não determinam a causa do erro textual novo.
+
 ## Identidade e escopo
 
 `INSTALLED_BUILD=UNKNOWN`. Base da investigação: `701397c74e287c5a4bf71e27ab057de01c3a2651`, na branch `arena/a4704b56-tama-v2`, [PR #7](https://github.com/DaniloXPTEAM/tama-v2/pull/7). Sem ADB disponível, dispositivo conectado ou outra leitura autorizada do pacote instalado. A [entrega privada registrada](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45016375612) foi de `e15feb1e8246bfeb2bb202db78eda46013833b3a`, `ai.tama.assistant.tamav2test`, `1.0.9-tama.1-teste.3` (530), SHA-256 do APK `43ef5f3db4bff5752831eefc360d15d01aa11a9a2dbc3023506dedf29d62f845`, certificado `e59cba96efa4eb219ed5a1903fd68f87aabb6cd27507cd6f88d104e25e0f934f`. A diferença líquida dessa fonte para `701397c` é a retirada de um workflow temporário. Mesmo pacote, versão e certificado não distinguem compilados diferentes. Falta medir o hash do APK instalado e compará-lo ao recibo.

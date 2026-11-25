@@ -95,6 +95,16 @@ class TurnRouterTest {
         assertEquals(Profile.FULL, TurnRouter.route("oi", override = Profile.FULL).profile)
     }
 
+    @Test fun `animes question without a new attachment stays textual`() {
+        val text = "me mostra a lista dos mllhores animes desse ano"
+        val previousPhotoTurn = SessionState(Profile.LEAN, setOf(ToolGroup.VISION), previousTurnUsedTools = false)
+        for (session in listOf(SessionState(), previousPhotoTurn)) {
+            val route = TurnRouter.route(text, session, parallelTest = true)
+            assertEquals(setOf(Need.CHAT), route.needs)
+            assertFalse(route.referenceImage)
+        }
+    }
+
     @Test fun `personal chat can write code without weakening tool or continuity needs`() {
         for (text in listOf("Escreva um código de exemplo", "Faz um script em Python", "Write a Python function")) {
             val route = TurnRouter.route(text, preferTextCode = true)

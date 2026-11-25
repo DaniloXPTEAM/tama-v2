@@ -1624,6 +1624,9 @@
     <string name="nm_habitat_background">Fond de l’habitat</string>
     <string name="nm_habitat_background_hint">Choisissez un décor ou utilisez votre photo.</string>
     <string name="nm_habitat_bath_done">Bain moussant terminé.</string>
+    <string name="nm_habitat_bath_already_clean">Votre compagnon est déjà propre.</string>
+    <string name="nm_habitat_bath_unavailable">Le bain n’est pas disponible pour le moment.</string>
+    <string name="nm_habitat_bath_save_failed">Impossible d’enregistrer le bain. Réessayez.</string>
     <string name="nm_habitat_beach">Plage ensoleillée</string>
     <string name="nm_habitat_care_done">Soin enregistré.</string>
     <string name="nm_habitat_choose_image">Choisir une image</string>

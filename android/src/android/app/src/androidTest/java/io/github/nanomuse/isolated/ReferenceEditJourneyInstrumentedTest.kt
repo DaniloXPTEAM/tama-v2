@@ -167,7 +167,7 @@ class ReferenceEditJourneyInstrumentedTest {
                     compose.runOnIdle { send() }
                     compose.waitUntil(15_000) { approvals.pendingRequest.value?.sessionId == session }
                     val stoppedRequest = checkNotNull(approvals.pendingRequest.value)
-                    val queuedCaption = "Troque a roupa por um casaco azul"
+                    val queuedCaption = "duplique a modelo e faça uma identifca só lado dela"
                     val draft = InputAttachment(fileName = "draft.png", uri = Uri.fromFile(localPhoto),
                         mimeType = "image/png", kind = InputAttachment.Kind.IMAGE)
                     val draftText = "Rascunho ainda não enviado"

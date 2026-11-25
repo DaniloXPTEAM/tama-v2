@@ -439,17 +439,20 @@ object PetStore {
         return true
     }
 
+    internal enum class BathResult { WASHED, ALREADY_CLEAN, UNAVAILABLE, SAVE_FAILED }
+
     /** Only a completed, valid wash mutates hygiene. Animation and rewards are not part of this edit. */
     @Synchronized
-    internal fun wash(context: Context, expectedGeneration: Long, nowMillis: Long = now(context)): Boolean {
+    internal fun wash(context: Context, expectedGeneration: Long, nowMillis: Long = now(context)): BathResult {
         load(context, nowMillis)
         val before = _state.value
-        val world = before.world ?: return false
-        if (!before.allowsCare || before.life.generation != expectedGeneration || world.cleanliness(nowMillis) == 100) return false
+        if (!before.allowsCare || before.life.generation != expectedGeneration) return BathResult.UNAVAILABLE
+        val world = before.world ?: return BathResult.UNAVAILABLE
+        if (world.cleanliness(nowMillis) == 100) return BathResult.ALREADY_CLEAN
         val after = before.copy(world = world.copy(cleanSince = maxOf(world.cleanSince, nowMillis)))
-        if (!editState(context, after).commit()) return false
+        if (!editState(context, after).commit()) return BathResult.SAVE_FAILED
         publish(after)
-        return true
+        return BathResult.WASHED
     }
 
     @Synchronized

@@ -1619,6 +1619,9 @@
     <string name="nm_habitat_background">서식지 배경</string>
     <string name="nm_habitat_background_hint">풍경을 고르거나 내 사진을 사용하세요.</string>
     <string name="nm_habitat_bath_done">거품 목욕을 마쳤어요.</string>
+    <string name="nm_habitat_bath_already_clean">반려동물이 이미 깨끗해요.</string>
+    <string name="nm_habitat_bath_unavailable">지금은 목욕할 수 없어요.</string>
+    <string name="nm_habitat_bath_save_failed">목욕 기록을 저장하지 못했어요. 다시 시도해 주세요.</string>
     <string name="nm_habitat_beach">햇살 해변</string>
     <string name="nm_habitat_care_done">돌봄이 기록되었어요.</string>
     <string name="nm_habitat_choose_image">이미지 선택</string>

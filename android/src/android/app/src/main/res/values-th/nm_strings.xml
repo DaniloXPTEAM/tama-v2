@@ -1619,6 +1619,9 @@
     <string name="nm_habitat_background">พื้นหลังของบ้าน</string>
     <string name="nm_habitat_background_hint">เลือกฉากหรือใช้รูปของคุณเอง</string>
     <string name="nm_habitat_bath_done">อาบน้ำฟองเสร็จแล้ว</string>
+    <string name="nm_habitat_bath_already_clean">สัตว์เลี้ยงของคุณสะอาดอยู่แล้ว</string>
+    <string name="nm_habitat_bath_unavailable">ยังอาบน้ำให้สัตว์เลี้ยงไม่ได้ในตอนนี้</string>
+    <string name="nm_habitat_bath_save_failed">บันทึกการอาบน้ำไม่สำเร็จ โปรดลองอีกครั้ง</string>
     <string name="nm_habitat_beach">ชายหาดแดดใส</string>
     <string name="nm_habitat_care_done">บันทึกการดูแลแล้ว</string>
     <string name="nm_habitat_choose_image">เลือกรูป</string>

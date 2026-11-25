@@ -1619,6 +1619,9 @@
     <string name="nm_habitat_background">Latar habitat</string>
     <string name="nm_habitat_background_hint">Pilih suasana atau gunakan foto sendiri.</string>
     <string name="nm_habitat_bath_done">Mandian buih selesai.</string>
+    <string name="nm_habitat_bath_already_clean">Haiwan peliharaan anda sudah bersih.</string>
+    <string name="nm_habitat_bath_unavailable">Mandian tidak tersedia buat masa ini.</string>
+    <string name="nm_habitat_bath_save_failed">Rekod mandian tidak dapat disimpan. Cuba lagi.</string>
     <string name="nm_habitat_beach">Pantai cerah</string>
     <string name="nm_habitat_care_done">Penjagaan direkodkan.</string>
     <string name="nm_habitat_choose_image">Pilih imej</string>

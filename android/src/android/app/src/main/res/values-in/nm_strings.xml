@@ -1619,6 +1619,9 @@
     <string name="nm_habitat_background">Latar habitat</string>
     <string name="nm_habitat_background_hint">Pilih pemandangan atau gunakan foto sendiri.</string>
     <string name="nm_habitat_bath_done">Mandi busa selesai.</string>
+    <string name="nm_habitat_bath_already_clean">Peliharaanmu sudah bersih.</string>
+    <string name="nm_habitat_bath_unavailable">Peliharaan belum bisa dimandikan sekarang.</string>
+    <string name="nm_habitat_bath_save_failed">Mandi tidak dapat dicatat. Coba lagi.</string>
     <string name="nm_habitat_beach">Pantai cerah</string>
     <string name="nm_habitat_care_done">Perawatan dicatat.</string>
     <string name="nm_habitat_choose_image">Pilih gambar</string>

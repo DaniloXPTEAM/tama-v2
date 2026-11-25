@@ -1631,6 +1631,9 @@
     <string name="nm_habitat_background">Фон домика</string>
     <string name="nm_habitat_background_hint">Выберите пейзаж или используйте своё фото.</string>
     <string name="nm_habitat_bath_done">Пенная ванна окончена.</string>
+    <string name="nm_habitat_bath_already_clean">Питомец уже чист.</string>
+    <string name="nm_habitat_bath_unavailable">Сейчас нельзя искупать питомца.</string>
+    <string name="nm_habitat_bath_save_failed">Не удалось сохранить результат купания. Попробуйте ещё раз.</string>
     <string name="nm_habitat_beach">Солнечный пляж</string>
     <string name="nm_habitat_care_done">Уход записан.</string>
     <string name="nm_habitat_choose_image">Выбрать изображение</string>

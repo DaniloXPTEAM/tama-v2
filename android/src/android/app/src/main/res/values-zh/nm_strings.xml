@@ -1596,6 +1596,9 @@
     <string name="nm_habitat_background">栖息地背景</string>
     <string name="nm_habitat_background_hint">选择一个场景，或使用自己的照片。</string>
     <string name="nm_habitat_bath_done">泡泡浴完成。</string>
+    <string name="nm_habitat_bath_already_clean">宠物已经干净了。</string>
+    <string name="nm_habitat_bath_unavailable">现在不能给宠物洗澡。</string>
+    <string name="nm_habitat_bath_save_failed">未能保存洗澡记录。请重试。</string>
     <string name="nm_habitat_beach">阳光海滩</string>
     <string name="nm_habitat_care_done">已记录照料。</string>
     <string name="nm_habitat_choose_image">选择图片</string>

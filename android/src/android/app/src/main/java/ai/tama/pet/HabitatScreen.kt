@@ -311,16 +311,19 @@ internal fun HabitatScreen(
                         HabitatCareRow { action ->
                             when (action) {
                                 HabitatCare.FEED -> care(PetCareAction.FEED)
-                                HabitatCare.BATH -> if (pose.resting) {
-                                    if (PetStore.wash(context, state.life.generation)) {
+                                HabitatCare.BATH -> if (!pose.resting) {
+                                    feedback(R.string.nm_habitat_bath_unavailable)
+                                } else when (PetStore.wash(context, state.life.generation)) {
+                                    PetStore.BathResult.WASHED -> {
                                         if (clips != null) offerClip(PetClip.BATH) else {
                                             scene.bathe()
                                             ++bath
                                         }
                                         feedback(R.string.nm_habitat_bath_done)
-                                    } else if (PetStore.state.value.allowsCare) {
-                                        panel = HabitatPanel.STATUS
                                     }
+                                    PetStore.BathResult.ALREADY_CLEAN -> feedback(R.string.nm_habitat_bath_already_clean)
+                                    PetStore.BathResult.UNAVAILABLE -> feedback(R.string.nm_habitat_bath_unavailable)
+                                    PetStore.BathResult.SAVE_FAILED -> feedback(R.string.nm_habitat_bath_save_failed)
                                 }
                                 HabitatCare.PLAY -> care(PetCareAction.PLAY)
                                 HabitatCare.REST -> care(PetCareAction.REST)

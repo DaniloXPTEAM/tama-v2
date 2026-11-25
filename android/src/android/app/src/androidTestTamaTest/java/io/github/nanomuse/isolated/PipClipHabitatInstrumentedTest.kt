@@ -106,9 +106,11 @@ class PipClipHabitatInstrumentedTest {
         assertEquals(ate.progress, PetStore.state.value.progress)
         assertEquals(ate.life.lastFedAt, PetStore.state.value.life.lastFedAt)
         assertFalse(playing(PetClip.BATH))
-        click(R.string.nm_habitat_hygiene) // Engine rejects the second wash (already clean).
-        compose.waitForIdle()
+        val cleanWorld = PetStore.state.value.world
+        click(R.string.nm_habitat_hygiene)
+        compose.onNodeWithText(target.getString(R.string.nm_habitat_status)).assertDoesNotExist()
         assertFalse(playing(PetClip.BATH))
+        assertEquals(cleanWorld, PetStore.state.value.world)
         assertEquals(ate.progress, PetStore.state.value.progress)
     }
 

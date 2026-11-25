@@ -1623,6 +1623,9 @@
     <string name="nm_habitat_background">Fondo del hábitat</string>
     <string name="nm_habitat_background_hint">Elige un entorno o usa una foto tuya.</string>
     <string name="nm_habitat_bath_done">Baño de espuma terminado.</string>
+    <string name="nm_habitat_bath_already_clean">Tu mascota ya está limpia.</string>
+    <string name="nm_habitat_bath_unavailable">No se puede bañar a tu mascota ahora.</string>
+    <string name="nm_habitat_bath_save_failed">No se pudo guardar el baño. Inténtalo de nuevo.</string>
     <string name="nm_habitat_beach">Playa soleada</string>
     <string name="nm_habitat_care_done">Cuidado registrado.</string>
     <string name="nm_habitat_choose_image">Elegir imagen</string>

@@ -31,6 +31,15 @@ internal object ReferenceEditIntent {
     private const val FULL_BODY = "(?:de corpo inteiro|em corpo inteiro|dos pes a cabeca|full[- ]body|full[- ]length|head to toe)"
     private val reframing = Regex(CLAUSE + REQUEST + "(?:quero(?: ver)?|gostaria de(?: ver)?|mostre|mostra|faca|i want(?: to see)?|show|make)\\s+" +
         "$ARTICLES$SUBJECT\\s+$FULL_BODY\\b")
+    // Duplicating a photographed subject beside itself changes the composition, not the
+    // model configuration. Only match an isolated request and an explicit image in this turn.
+    // Keep the reported "identifca so lado dela" spelling local to this pattern.
+    private val duplicateBeside = Regex(
+        "^$REQUEST(?:duplique|duplica|duplicar|duplicate)\\s+$ARTICLES$SUBJECT\\s+" +
+            "(?:(?:e\\s+(?:faz|faca|fazer)\\s+uma\\s+(?:copia(?:\\s+identica)?|identica(?:\\s+copia)?|identifca|igual)|" +
+            "and\\s+make\\s+an?\\s+(?:identical\\s+)?copy)\\s+)?" +
+            "(?:lado\\s+a\\s+lado|(?:ao|do|so)\\s+lado\\s+del[ae]|side[- ]by[- ]side|next\\s+to\\s+(?:her|him|them))[ .!]*$",
+    )
     private val sameSubject = Regex("^(?:a mesma|o mesmo|essa|esta|esse|este|the same|this)\\s+$SUBJECT\\s+" +
         "(?:andando|caminhando|em pe|sentad[ao]|$FULL_BODY|walking|standing|sitting)\\b")
     private const val SETTING = "(?:ambiente|cenario|fundo|paisagem|local|lugar)"
@@ -108,7 +117,8 @@ internal object ReferenceEditIntent {
         // existing reference hint with a composition request is a single edit.
         val transforms = scene || editObject.containsMatchIn(normalized) || restyle.containsMatchIn(normalized) ||
             poseOrScene.containsMatchIn(normalized) || desired.containsMatchIn(normalized) ||
-            reframing.containsMatchIn(normalized) || ((hasImage || sameIdentity.containsMatchIn(normalized)) &&
+            reframing.containsMatchIn(normalized) || (hasImage && duplicateBeside.matches(normalized)) ||
+            ((hasImage || sameIdentity.containsMatchIn(normalized)) &&
                 (sameSubject.containsMatchIn(normalized) || sameSubjectWithNewOutfit.containsMatchIn(normalized)))
         val generationClauses = otherGeneration.findAll(normalized).count()
         if (newImage || generationClauses != 0) {

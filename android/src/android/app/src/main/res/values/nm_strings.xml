@@ -1670,6 +1670,9 @@
     <string name="nm_habitat_background">Habitat background</string>
     <string name="nm_habitat_background_hint">Choose a scene or use your own photo.</string>
     <string name="nm_habitat_bath_done">Bubble bath done.</string>
+    <string name="nm_habitat_bath_already_clean">Your pet is already clean.</string>
+    <string name="nm_habitat_bath_unavailable">A bath isn’t available right now.</string>
+    <string name="nm_habitat_bath_save_failed">Couldn’t save the bath. Try again.</string>
     <string name="nm_habitat_beach">Sunny beach</string>
     <string name="nm_habitat_care_done">Care recorded.</string>
     <string name="nm_habitat_choose_image">Choose image</string>

@@ -1691,6 +1691,9 @@
     <string name="nm_habitat_background">Plano de fundo do habitat</string>
     <string name="nm_habitat_background_hint">Escolha um ambiente ou use uma imagem sua.</string>
     <string name="nm_habitat_bath_done">Banho de espuma concluído.</string>
+    <string name="nm_habitat_bath_already_clean">Seu pet já está limpo.</string>
+    <string name="nm_habitat_bath_unavailable">O banho não está disponível agora.</string>
+    <string name="nm_habitat_bath_save_failed">Não foi possível salvar o banho. Tente novamente.</string>
     <string name="nm_habitat_beach">Praia ensolarada</string>
     <string name="nm_habitat_care_done">Cuidado registrado.</string>
     <string name="nm_habitat_choose_image">Escolher imagem</string>
