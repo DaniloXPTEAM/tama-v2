@@ -75,6 +75,7 @@ guest shell 'settings put system screen_off_timeout 2147483647 && svc power stay
 stage=start_frametimeline
 duration_ms=113000
 trace_timeout=130
+pull_timeout=24
 extra_category=
 reader_opts=()
 opts=()
@@ -86,9 +87,12 @@ if [[ ${TAMA_PIP_HABITAT_ONLY:-false} == true ]]; then
     # scopes on ATrace, without enabling the resource dump or changing the renderer.
     guest shell 'setprop debug.hwui.skia_tracing_enabled true && setprop debug.hwui.skia_use_perfetto_track_events false && setprop debug.hwui.trace_gpu_resources false'
     [[ $(guest shell getprop debug.hwui.skia_tracing_enabled | tr -d '\r') == true ]]
-    duration_ms=123000
-    trace_timeout=140
-    max_trace_bytes=100000000
+    # Allow the richer HWUI trace to stay active throughout the 150 s instrumentation
+    # deadline and startup. Keep a bounded file even if one renderer emits more events.
+    duration_ms=175000
+    trace_timeout=193
+    max_trace_bytes=256000000
+    pull_timeout=50
     extra_category='atrace_categories: "view"'
     reader_opts=(--habitat)
     test_class=PipCadenceHabitatInstrumentedTest
@@ -132,6 +136,7 @@ printf '::notice title=pip-producers-%s::frametimeline=%s ftrace=%s\n' "$rendere
 timeout -k 5 "$trace_timeout" adb -s emulator-5554 shell -T perfetto --txt -c - -o "$remote_trace" \
     < "$work/trace.cfg" > "$work/perfetto" 2>&1 &
 capture=$!
+trace_begin_s=$SECONDS
 trace_started=false
 for _ in {1..16}; do
     kill -0 "$capture" 2>/dev/null || break
@@ -172,8 +177,21 @@ if [[ $status != 0 ]] || ! grep -Eq '^OK \(1 test\)[[:space:]]*$' "$work/instrum
     kind=$(grep -Eo 'habitat_(idle_not_drawn|trace_not_enabled|actor_changed|actor_missing|native_missing|native_changed|control_cadence)|window_not_ready|window_metrics_timeout|window_metrics_insufficient|AssertionError|IllegalStateException|SecurityException|DeadObjectException|INSTRUMENTATION_FAILED' \
         "$work/instrument" | sort -u | head -5 | tr '\n' ' ' || true)
     count=$(grep -Eoc '^OK \(1 test\)[[:space:]]*$' "$work/instrument" || true)
-    printf '::notice title=pip-instrument-%s::shell=%s phase=%s junit_ok=%s kind=%s locations=%s\n' \
-        "$renderer" "$status" "$checkpoint" "$count" "${kind:-unavailable}" "${refs:-unavailable}"
+    facts=
+    if [[ ${TAMA_PIP_HABITAT_ONLY:-false} == true ]]; then
+        bytes=$(trace_size || true)
+        [[ $bytes =~ ^[0-9]{1,9}$ ]] || bytes=unavailable
+        collector=running
+        if ! kill -0 "$capture" 2>/dev/null; then
+            code=0
+            wait "$capture" || code=$?
+            capture=
+            collector="exited_$code"
+        fi
+        facts=" collector=$collector trace_bytes=$bytes trace_limit=$max_trace_bytes trace_elapsed_s=$((SECONDS - trace_begin_s))"
+    fi
+    printf '::notice title=pip-instrument-%s::shell=%s phase=%s junit_ok=%s kind=%s locations=%s%s\n' \
+        "$renderer" "$status" "$checkpoint" "$count" "${kind:-unavailable}" "${refs:-unavailable}" "$facts"
     false
 fi
 stage=stop_frametimeline
@@ -188,7 +206,7 @@ if (( trace_status == 0 )); then
     reason=trace_size_out_of_bounds
     if [[ $bytes =~ ^[0-9]{1,9}$ ]] && (( bytes > 1000 && bytes < max_trace_bytes )); then
         reason=read_failed
-        if timeout -k 5 24 adb -s emulator-5554 exec-out cat "$remote_trace" > "$work/trace.pftrace" 2>/dev/null; then
+        if timeout -k 5 "$pull_timeout" adb -s emulator-5554 exec-out cat "$remote_trace" > "$work/trace.pftrace" 2>/dev/null; then
             trace_bytes=$(wc -c < "$work/trace.pftrace")
             reason=byte_count_mismatch
             if [[ $trace_bytes == "$bytes" ]]; then
