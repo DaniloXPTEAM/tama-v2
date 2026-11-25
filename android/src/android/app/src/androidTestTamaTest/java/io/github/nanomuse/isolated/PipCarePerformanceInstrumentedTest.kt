@@ -89,6 +89,7 @@ class PipCarePerformanceInstrumentedTest {
                         probe = Control(mode, view, label, still, animated)
                         probe.start()
                     }
+                    var listening = false
                     try {
                         SystemClock.sleep(900)
                         val gfx = "dumpsys gfxinfo ${app.packageName}"
@@ -96,6 +97,7 @@ class PipCarePerformanceInstrumentedTest {
                         activity.scenario.onActivity { host ->
                             probe.reset()
                             host.window.addOnFrameMetricsAvailableListener(frames, Handler(callback.looper))
+                            listening = true
                         }
                         val cpu = Process.getElapsedCpuTime()
                         val started = SystemClock.elapsedRealtime()
@@ -109,23 +111,30 @@ class PipCarePerformanceInstrumentedTest {
                             probe.stop()
                             ticks = probe.ticks
                             host.window.removeOnFrameMetricsAvailableListener(frames)
+                            listening = false
                             counters = probe.counters()
                         }
                         // Drain this test's listener queue before measuring the next workload.
                         val done = java.util.concurrent.CountDownLatch(1)
                         Handler(callback.looper).post { done.countDown() }
                         assertTrue(done.await(2, java.util.concurrent.TimeUnit.SECONDS))
-                        val summary = shell(gfx).lineSequence().map(String::trim).filter(gfxFields::matches).take(4)
-                            .joinToString("\n")
+                        val fields = shell(gfx).lineSequence().map(String::trim).filter(gfxFields::matches).take(4).toList()
+                        val summary = if (fields.any { it == "Total frames rendered: 0" }) {
+                            "Total frames rendered: 0\ngfxinfo_percentiles=na"
+                        } else fields.joinToString("\n")
                         report.appendText("\n[${mode.name.lowercase()}_${round + 1}]\n" +
                             "wall_ms=$elapsed app_cpu_ms=$used pss_kib=$pss prepare_webp_us=$prepUs\n" +
                             "$counters\n${frames.summary()}\n$summary\n")
                         assertTrue("No work sampled for $mode", ticks >= 4)
-                        if (!mode.name.startsWith("OFFSCREEN")) assertTrue("No window metrics for $mode", frames.count >= 4)
+                        when (mode) {
+                            Mode.OFFSCREEN_WEBP -> assertTrue("Offscreen playback did not change pixels", probe.distinct >= 2)
+                            Mode.OFFSCREEN_BITMAP -> assertEquals("Bitmap control must be static", 1, probe.distinct)
+                            else -> assertTrue("No window metrics for $mode", frames.count >= 4)
+                        }
                         assertNoRecorder()
                     } finally {
                         activity.scenario.onActivity { host ->
-                            host.window.removeOnFrameMetricsAvailableListener(frames)
+                            if (listening) host.window.removeOnFrameMetricsAvailableListener(frames)
                             probe.stop()
                         }
                     }
@@ -186,6 +195,7 @@ class PipCarePerformanceInstrumentedTest {
         private val canvas = scratch?.let(::Canvas)
         private val fingerprints = mutableSetOf<Int>()
         var ticks = 0
+        val distinct get() = fingerprints.size
         private var workNs = 0L
         private var running = false
 

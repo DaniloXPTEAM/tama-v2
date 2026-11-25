@@ -12,18 +12,29 @@ avd=tama-pip-disposable
 work=$(mktemp -d "$RUNNER_TEMP/tama-pip-guest.XXXXXX")
 export ANDROID_AVD_HOME="$work/avd"
 mkdir -p "$ANDROID_AVD_HOME"
+owns_adb=false
 cleanup() {
+    # This workflow owns a previously empty runner and one known emulator. Close its transport
+    # before launching the independent renderer; otherwise ADB can still list an offline guest.
+    if [[ $owns_adb == true && -n ${pid:-} ]]; then
+        timeout 4 adb -s "$serial" emu kill > /dev/null 2>&1 || true
+    fi
     if [[ -n ${pid:-} ]] && kill -0 "$pid" 2>/dev/null; then
         kill "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
     fi
+    if [[ $owns_adb == true ]]; then timeout 4 adb kill-server >/dev/null 2>&1 || true; fi
     rm -rf -- "$work"
 }
 trap cleanup EXIT
 trap 'exit 143' TERM INT
 
 adb start-server > "$work/adb.log" 2>&1
-[[ $(adb devices | awk 'NR > 1 && NF {print $1}') == '' ]]
+if [[ $(adb devices | awk 'NR > 1 && NF {print $1}') != '' ]]; then
+    printf '::error title=Pip guest preflight::ADB is not empty before starting %s.\n' "$renderer"
+    exit 1
+fi
+owns_adb=true
 avdmanager create avd --force --name "$avd" --package 'system-images;android-35;google_apis;x86_64' \
     --device pixel_2 --path "$ANDROID_AVD_HOME/$avd.avd" <<< no > "$work/avd.log" 2>&1 || {
     printf '::error title=Pip guest preflight::Could not create the isolated API 35 AVD.\n'
