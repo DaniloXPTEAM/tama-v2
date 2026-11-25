@@ -161,6 +161,8 @@ class PipCadenceInstrumentedTest {
         var counters = ""
         var startBootNs = 0L
         var endBootNs = 0L
+        var startMonotonicNs = 0L
+        var endMonotonicNs = 0L
         try {
             activity.scenario.onActivity { host ->
                 view = ActorView(host, room, webp, frames, holds)
@@ -182,12 +184,14 @@ class PipCadenceInstrumentedTest {
                 }
                 Trace.beginAsyncSection("PipCadence_$name", cookie)
                 tracing = true
+                startMonotonicNs = System.nanoTime()
                 startBootNs = SystemClock.elapsedRealtimeNanos()
                 started = startBootNs / 1_000_000L
                 cpu = Process.getElapsedCpuTime()
             }
             SystemClock.sleep(maxOf(0L, started + 2 * CYCLE_MS - SystemClock.elapsedRealtime()))
             activity.scenario.onActivity { host ->
+                endMonotonicNs = System.nanoTime()
                 endBootNs = SystemClock.elapsedRealtimeNanos()
                 wall = (endBootNs - startBootNs) / 1_000_000L
                 cpu = Process.getElapsedCpuTime() - cpu
@@ -207,6 +211,8 @@ class PipCadenceInstrumentedTest {
             report.appendText("\n[$name]\nwall_ms=$wall cpu_ms=$cpu pss_kib=$pss drawable_prepare_us=$prepUs\n" +
                 "$counters\n${metrics.report()}\n")
             check(metrics.count >= 30)
+            // A second source, independently sampled after the measured window ends.
+            report.appendText(surfaceLatency(startMonotonicNs, endMonotonicNs) + "\n")
             // Local correlation only. Do not publish an app PID or absolute trace clock.
             windows.appendText("$name\t$startBootNs\t$endBootNs\t${Process.myPid()}\n")
         } finally {
@@ -217,6 +223,34 @@ class PipCadenceInstrumentedTest {
             }
         }
     }
+
+    private fun surfaceLatency(startNs: Long, endNs: Long): String {
+        val appLayer = Regex("(?:^|[{])(" + Regex.escape(app.packageName) +
+            "/[a-zA-Z0-9._]+(?: \\(BLAST\\))?#[0-9]+)(?=\\s|}|$)")
+        val candidates = readShell("dumpsys -t 2 SurfaceFlinger --list").lineSequence()
+            .mapNotNull { appLayer.find(it.trim())?.groupValues?.get(1) }.distinct().take(4).toList()
+        val samples = candidates.map { name ->
+            readShell("dumpsys -t 2 SurfaceFlinger --latency '$name'").lineSequence()
+                .mapNotNull { line ->
+                    val cols = line.split('\t').map { it.trim().toLongOrNull() }
+                    val present = cols.getOrNull(1)
+                    if (cols.size == 3 && present != null && present in startNs until endNs) {
+                        present to cols.getOrNull(2)
+                    } else null
+                }.distinctBy { it.first }.sortedBy { it.first }.toList()
+        }.filter { it.isNotEmpty() }
+        // A layer name alone is not proof. Reject ambiguous nonempty layers and sentinel timestamps.
+        val rows = samples.singleOrNull().orEmpty()
+        return "sf_latency_layers=${candidates.size} sf_latency_nonempty_layers=${samples.size}\n" +
+            stats("sf_actual_gap", rows.zipWithNext { a, b -> b.first - a.first }) + "\n" +
+            stats("sf_ready_to_actual", rows.mapNotNull { (present, ready) ->
+                ready?.takeIf { it in 1..present }?.let { present - it }
+            }) + "\nsf_actual_presents=${rows.size}"
+    }
+
+    private fun readShell(cmd: String): String = ParcelFileDescriptor.AutoCloseInputStream(
+        runner.uiAutomation.executeShellCommand(cmd),
+    ).bufferedReader().use { r -> r.readText() }
 
     // Android loaders can round partial-alpha RGB by one. Alpha and opaque RGB must remain exact.
     private fun pixelDelta(a: Bitmap, b: Bitmap): Int {

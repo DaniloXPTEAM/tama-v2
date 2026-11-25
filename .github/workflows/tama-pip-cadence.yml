@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/tama-pip-cadence.yml'
       - 'scripts/android/*pip-cadence*'
+      - 'scripts/android/start-pip-guest.sh'
       - 'android/src/android/app/src/androidTestTamaTest/java/io/github/nanomuse/isolated/PipCadence*.kt'
 
 permissions:
@@ -83,17 +84,24 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
           log=$(mktemp "$RUNNER_TEMP/pip-cadence-build.XXXXXX")
           trap 'rm -f -- "$log"' EXIT
-          if ./gradlew --max-workers=1 --console=plain --no-daemon \
-            '-Dorg.gradle.jvmargs=-Xmx4608m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8' \
-            -Pkotlin.compiler.execution.strategy=in-process -Pkotlin.incremental=false \
-            -Pnm.abi=x86_64 -PtamaTestInstrumentation=true -PtamaHabitatCarePreview=true \
-            :app:assembleTamaTest :app:assembleTamaTestAndroidTest > "$log" 2>&1; then
-            exit 0
-          else
-            status=$?
+          for attempt in 1 2; do
+            if ./gradlew --max-workers=1 --console=plain --no-daemon \
+              '-Dorg.gradle.jvmargs=-Xmx4608m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8' \
+              -Pkotlin.compiler.execution.strategy=in-process -Pkotlin.incremental=false \
+              -Pnm.abi=x86_64 -PtamaTestInstrumentation=true -PtamaHabitatCarePreview=true \
+              :app:assembleTamaTest :app:assembleTamaTestAndroidTest > "$log" 2>&1; then
+              exit 0
+            else
+              status=$?
+            fi
+            if [[ "$attempt" == 1 ]] && ! grep -Eq '^e: .*app/src/.*[.]kt:' "$log" &&
+              grep -Eqi 'Could not (download|GET|HEAD|resolve[[:space:]])|Connection timed out|UnknownHostException' "$log"; then
+              printf '::notice title=Pip build::Retrying one dependency-resolution failure before guest assembly.\n'
+              continue
+            fi
             python3 ../../../scripts/android/summarize-build-failure.py "$log" "$status" || true
             exit "$status"
-          fi
+          done
       - name: Enable KVM for the disposable guest
         id: kvm
         run: |

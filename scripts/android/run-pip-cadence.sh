@@ -19,11 +19,12 @@ packages=$(guest shell pm list packages)
 ! grep -Eq '^package:ai\.tama\.assistant(\.|[[:space:]]|$)' <<< "$packages" || exit 1
 work=$(mktemp -d "$RUNNER_TEMP/pip-cadence.XXXXXX")
 trace=/data/misc/perfetto-traces/pip-cadence.pftrace
-pid=
+remote_cfg=/data/local/tmp/pip-cadence.cfg
+capture=
 stage=preflight
 cleanup() {
-    if [[ $pid =~ ^[0-9]+$ ]]; then timeout 5 adb -s emulator-5554 shell kill -TERM "$pid" >/dev/null 2>&1 || true; fi
-    timeout 5 adb -s emulator-5554 shell rm -f "$trace" >/dev/null 2>&1 || true
+    if [[ -n $capture ]]; then kill "$capture" 2>/dev/null || true; fi
+    timeout 5 adb -s emulator-5554 shell rm -f "$trace" "$remote_cfg" >/dev/null 2>&1 || true
     rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -49,14 +50,18 @@ done
 guest shell 'settings put system screen_off_timeout 2147483647 && svc power stayon true && input keyevent 224 && wm dismiss-keyguard && settings put global animator_duration_scale 1' >/dev/null
 stage=start_frametimeline
 cat > "$work/trace.cfg" <<EOF
-buffers { size_kb: 65536 fill_policy: RING_BUFFER }
-duration_ms: 165000
-flush_period_ms: 3000
+buffers { size_kb: 8192 fill_policy: RING_BUFFER }
+buffers { size_kb: 24576 fill_policy: RING_BUFFER }
+duration_ms: 122000
+write_into_file: true
+file_write_period_ms: 2500
+max_file_size_bytes: 80000000
 data_sources { config { name: "android.surfaceflinger.frametimeline" } }
 data_sources { config { name: "linux.process_stats" process_stats_config { scan_all_processes_on_start: true } } }
 data_sources {
   config {
     name: "linux.ftrace"
+    target_buffer: 1
     ftrace_config {
       ftrace_events: "sched/sched_switch"
       ftrace_events: "sched/sched_process_exit"
@@ -67,8 +72,23 @@ data_sources {
   }
 }
 EOF
-pid=$(timeout 36 adb -s emulator-5554 shell -T perfetto --txt -c - -o "$trace" --background-wait < "$work/trace.cfg" 2> "$work/perfetto" | tr -d '\r')
-test "$pid" -gt 1
+sf=unlisted
+ftrace=unlisted
+timeout 8 adb -s emulator-5554 shell -n -T perfetto --query > "$work/producers" 2>/dev/null || true
+if grep -Fq android.surfaceflinger.frametimeline "$work/producers"; then sf=listed; fi
+if grep -Fq linux.ftrace "$work/producers"; then ftrace=listed; fi
+printf '::notice title=pip-producers-%s::frametimeline=%s ftrace=%s\n' "$renderer" "$sf" "$ftrace"
+guest push "$work/trace.cfg" "$remote_cfg" > /dev/null
+# Keep the consumer connected and let traced flush the file without signaling the guest process.
+timeout -k 5 140 adb -s emulator-5554 shell -n -T perfetto --txt -c "$remote_cfg" -o "$trace" > "$work/perfetto" 2>&1 &
+capture=$!
+ready=false
+for _ in {1..13}; do
+    kill -0 "$capture" 2>/dev/null || break
+    size=$(timeout 3 adb -s emulator-5554 shell stat -c %s "$trace" 2>/dev/null | tr -d '\r' || true)
+    if [[ $size =~ ^[0-9]+$ && $size -gt 1000 ]]; then ready=true; break; fi
+    sleep 0.5
+done
 stage=android_instrumentation
 opts=()
 if [[ ${TAMA_PIP_PRESENTATION_ONLY:-false} == true ]]; then opts=(-e tama_pip_presentation_only true); fi
@@ -83,16 +103,23 @@ if [[ $status != 0 ]] || ! grep -Eq '^OK \(1 test\)[[:space:]]*$' "$work/instrum
     false
 fi
 stage=stop_frametimeline
-guest shell kill -TERM "$pid"
-timeout 16 adb -s emulator-5554 shell "while kill -0 $pid 2>/dev/null && test -s /proc/$pid/cmdline; do sleep 0.2; done"
-pid=
-guard_trace=$(guest shell stat -c %s "$trace" | tr -d '\r')
-test "$guard_trace" -gt 1000 && test "$guard_trace" -le 100000000
-guest exec-out cat "$trace" > "$work/trace"
-test "$(wc -c < "$work/trace")" = "$guard_trace"
+captured=false
+if wait "$capture" && [[ $ready == true ]]; then
+    guard_trace=$(guest shell stat -c %s "$trace" | tr -d '\r')
+    if [[ $guard_trace =~ ^[0-9]+$ && $guard_trace -gt 1000 && $guard_trace -le 80000000 ]]; then
+        guest exec-out cat "$trace" > "$work/trace"
+        test "$(wc -c < "$work/trace")" = "$guard_trace"
+        captured=true
+    fi
+fi
+capture=
+if [[ $captured == false ]]; then
+    printf '::notice title=pip-trace-%s::No complete streamed trace; check only independent presentation timestamps.\n' "$renderer"
+fi
 guest exec-out run-as "$app" cat cache/pip-cadence.txt > "$work/report"
 guest exec-out run-as "$app" cat cache/pip-cadence-windows.tsv > "$work/windows"
+stage=postflight
+guest shell 'iptables -w -C OUTPUT ! -o lo -j DROP && ip6tables -w -C OUTPUT ! -o lo -j DROP'
+printf '::notice title=pip-cadence-scope::source=%s API=35 abi=x86_64 renderer=%s network=loopback_only_ipv4_ipv6 instrumentation=pass recorder=absent\n' "$GITHUB_SHA" "$renderer"
 stage=frametimeline_readback
 python3 scripts/android/summarize-pip-cadence.py "$PIP_TRACE_PROCESSOR" "$work/trace" "$work/report" "$work/windows" "$renderer"
-guest shell 'iptables -w -C OUTPUT ! -o lo -j DROP && ip6tables -w -C OUTPUT ! -o lo -j DROP'
-printf '::notice title=pip-cadence-scope::source=%s API=35 abi=x86_64 renderer=%s network=loopback_only_ipv4_ipv6 test=pass recorder=absent\n' "$GITHUB_SHA" "$renderer"

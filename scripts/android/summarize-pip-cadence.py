@@ -51,7 +51,9 @@ GROUP BY phase.mode
 """
 COVERAGE = """
 WITH {phases}
-SELECT (SELECT COUNT(*) FROM phases
+SELECT CAST((trace_end() - trace_start()) / 1000000 AS INTEGER) AS trace_duration_ms,
+       (SELECT COUNT(*) FROM sched) AS scheduler_slices,
+       (SELECT COUNT(*) FROM phases
         WHERE ts >= trace_start() AND end_ts <= trace_end()) AS boot_windows_covered,
        (SELECT COUNT(*) FROM slice WHERE name GLOB 'PipCadence_*') AS trace_markers,
        COUNT(*) AS surface_and_display_events,
@@ -164,29 +166,46 @@ def main() -> None:
     text = "%0A%0A".join(b.replace(chr(10), "%0A") for b in independent)
     print(f"::notice title=pip-inputs-{args.renderer}::{text}", flush=True)
     phases = window_query(args.windows)
-    (coverage,) = query(args.tool, args.trace, COVERAGE.format(phases=phases))
-    compact = {k: int(v) if v.isdigit() else None for k, v in coverage.items()}
+    compact = {"trace_bytes": args.trace.stat().st_size if args.trace.is_file() else 0}
+    worker = {}
+    frames = []
+    if compact["trace_bytes"]:
+        try:
+            (coverage,) = query(args.tool, args.trace, COVERAGE.format(phases=phases))
+            compact.update({k: int(v) if v.isdigit() else None for k, v in coverage.items()})
+            worker = {r["mode"]: r for r in query(args.tool, args.trace, CPU.format(phases=phases))}
+            frames = query(args.tool, args.trace, PRESENT.format(phases=phases))
+        except (ValueError, subprocess.TimeoutExpired):
+            compact["query_error"] = True
     print(
         f"::notice title=pip-coverage-{args.renderer}::{json.dumps(compact, separators=(',', ':'))}",
         flush=True,
     )
-    worker = {r["mode"]: r for r in query(args.tool, args.trace, CPU.format(phases=phases))}
-    frames = query(args.tool, args.trace, PRESENT.format(phases=phases))
-    quality = compact.get("boot_windows_covered") == len(MODES)
+    covered = compact.get("boot_windows_covered") == len(MODES)
+    confirmed = set()
     for mode in MODES:
         result = summarize(frames, mode)
         w = worker.get(mode)
         result["animated_image_worker_slices"] = int(w["worker_slices"]) if w else 0
         result["animated_image_worker_cpu_us"] = int(w["worker_cpu_ns"]) // 1000 if w else None
-        quality &= result["display_frames"] >= 30
-        text = by_mode[mode].replace(chr(10), "%0A")
+        raw = by_mode[mode]
+        counts = {key: int(v) for key, v in re.findall(r"(\w+)=(-?[0-9]+)(?=\s|$)", raw)}
+        if covered and result["display_frames"] >= 30:
+            confirmed.add(mode)
+            result["presentation_source"] = "frametimeline"
+        elif counts.get("sf_actual_presents", 0) >= 75:
+            confirmed.add(mode)
+            result["presentation_source"] = "surfaceflinger_layer_timestamps"
+        else:
+            result["presentation_source"] = None
+        text = raw.replace(chr(10), "%0A")
         print(
             f"::notice title=pip-phase-{args.renderer}-{mode}::{text}%0A"
             f"presentation={json.dumps(result, separators=(',', ':'))}",
             flush=True,
         )
-    if not quality:
-        p.error("The trace did not verify at least 30 display frames in every window")
+    if len(confirmed) != len(MODES):
+        p.error("Not every window has verified presentation timestamps")
 
 
 if __name__ == "__main__":
