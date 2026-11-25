@@ -7,7 +7,7 @@ As seções 1 a 4 documentam a revisão da prova existente. A [rodada seguinte](
 | Frente | O que ainda impede a homologação |
 |---|---|
 | **Arte e continuidade** | Sono do filhote; clipes próprios e transições de juvenil e adulto; ninho limpo, casca e sombra em camadas próprias. Os retratos por XP e o atlas composto do ovo não preenchem essas lacunas. |
-| **Desempenho** | O custo adicional de conteúdo dinâmico na janela ainda mistura cadência, decode, upload e renderização. Falta medir os prazos de apresentação na cena real sem gravador e confirmar a fluidez no aparelho-alvo. |
+| **Desempenho** | Decode, atualização explícita de textura, composição e apresentação foram medidos no contraste controlado do Test x86_64. Falta confirmar os prazos e o custo no Habitat real, inclusive upload HWUI, e a fluidez no aparelho-alvo. |
 | **Regras** | Aprovar incubação, crescimento e migração dos seis estágios; confirmar a saída do memorial para um único novo ovo. A política com relógio sintético não é regra do Test instalado. Ver [decisões separadas](TAMA_WORLD_F1_DECISOES.md). |
 | **Teste físico** | Montagem local do candidato, conferência do pacote/assinatura e autorização para avaliar em instalação limpa no POCO. A montagem arm64 tem uma checagem própria no CI, só de empacotamento: não instala nem distribui. O fallback de API 26/27 carece de prova própria. Ver [roteiro do POCO](TAMA_WORLD_F1_POCO.md). |
 
@@ -67,7 +67,18 @@ O [ensaio isolado `8f1893c`](https://github.com/DaniloXPTEAM/tama-v2/actions/run
 | SwANGLE | 31,874–34,077 → 34,680–41,759 ms | 0,194 → 0,681 ms |
 | SwiftShader | 19,363–19,548 → 23,378–24,104 ms | 0,098 → 0,259 ms |
 
-A diferença de janela persiste com 89–90 amostras por fase, mas o teste não atribui todo o delta a decode ou upload. **Apresentação não verificada:** o extrator de `8f1893c` não associou DisplayFrames, e [a coleta por relógio de boot](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45590633704) recebeu zero eventos de FrameTimeline no SwANGLE. O job SwiftShader dessa execução parou na montagem. Na [tentativa com duas fontes](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45593273330), a montagem e o preflight passaram, mas a instrumentação não passou pelo gate nos dois renderizadores. Sem dados finais de tela ou de CPU do worker, não usar tempos de `FrameMetrics` ou fps de exportação como substituto. O controle também não avalia a cena Compose ou o aparelho físico.
+A diferença de janela com 89 a 90 amostras não atribui todo o delta a decode ou upload. A primeira coleta não associou DisplayFrames. Em [45590633704](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45590633704) só o SwANGLE concluiu as janelas, sem cobertura. Em [45593273330](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45593273330) os dois jobs pararam antes de confirmar JUnit. Em [45604787953, `36f6cc6`](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45604787953), os dois passaram no JUnit, mas o coletor saiu com zero bytes e `WindowContentFrameStats` não deu timestamps. Esse histórico não é ausência de quadros desenhados.
+
+**Composição e apresentação verificadas no contraste controlado:** [45607960194, `56d5923`](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45607960194) passou nos dois renderizadores API 35/x86_64, sem gravador, com as mesmas poses e quatro janelas ABBA por renderer. Só esse trecho foi repetido. O Perfetto leu a configuração via stdin, gravou no diretório permitido e fechou naturalmente. Em cada convidado, as quatro janelas ficaram cobertas. Por janela, houve 89 a 90 timestamps distintos de apresentação do `FrameTimeline` e 89 a 90 slices `composite` ligadas ao app pelo token. Os resultados são intervalos entre os p95 das duas janelas, em ms:
+
+| Renderizador | `composite` no SurfaceFlinger, RGBA → WebP | Início do SurfaceFrame até apresentação, RGBA → WebP |
+| --- | ---: | ---: |
+| SwANGLE | 9,838 a 10,891 → 15,227 a 19,019 | 53,346 a 54,481 → 60,752 a 67,809 |
+| SwiftShader | 11,677 a 11,898 → 11,104 a 11,804 | 30,351 a 40,964 → 45,443 a 46,272 |
+
+`composite` é tempo de parede de uma chamada, não tempo exclusivo de GPU ou HWC. O início do SurfaceFrame até o fence inclui etapas sobrepostas; não subtrair percentis. O agendamento do worker `AnimatedImage*` mediu CPU de trabalho nativo, sem separar decode de snapshot. O intervalo p95 de apresentação ficou entre 302,754 e 307,031 ms nas oito janelas, que incluem holds intencionais de 300 ms. Isso não é medida de FPS sustentado. O WebP aumentou o custo de composição no SwANGLE; no SwiftShader, a composição ficou próxima apesar da latência maior. Não trocar decoder ou adotar cache de todas as poses por esse resultado. O próximo contraste útil é no `HabitatScreen` real com a mesma cadência, correlacionando `RenderThread`/upload HWUI e fences, sem refazer os microbenchmarks ou gravar outro vídeo. Só medir no POCO com autorização expressa.
+
+O [`install -r` de `f09e881`](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45470445008) segue válido para dados sintéticos e certificado compatível. Nenhum delta desta coleta toca persistência, migração, pacote, assinatura de atualização ou o mecanismo do ensaio. Sem repetição automática.
 
 A revisão externa `entregas/tama-world-f1/rodada-cadencia-e-arte/` contém a pose neutra candidata de juvenil e adulto, uma proposta de ninho em quatro camadas e três WebP de sono adaptados das poses aprovadas. Os arquivos ficam fora de `app/src`: nenhuma fase passa a usar nova arte, e a eclosão, o descanso e o memorial não mudam. Falta aprovação visual, clipes próprios para as duas idades e ensaios das novas emendas depois da aprovação. As [decisões de tempo e migração](TAMA_WORLD_F1_DECISOES.md) permanecem inativas.
 
