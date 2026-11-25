@@ -14,15 +14,15 @@ from itertools import pairwise
 from pathlib import Path
 
 MODES = ("webp_1", "rgba_1", "rgba_2", "webp_2")
-PRESENT = """
+FRAME_CONTEXT = """
 WITH {phases},
 display AS (
-  SELECT display_frame_token, MAX(ts + dur) AS ns
+  SELECT display_frame_token, upid, ts, ts + dur AS ns
   FROM actual_frame_timeline_slice
   WHERE dur > 0 AND display_frame_token > 0
     AND (surface_frame_token IS NULL OR surface_frame_token <= 0)
-    AND present_type NOT IN ('Dropped Frame', 'Unknown Present', 'Unspecified Present')
-  GROUP BY display_frame_token
+    AND present_type IN ('On-time Present', 'Early Present', 'Late Present')
+    AND upid IN (SELECT upid FROM process WHERE name GLOB '*surfaceflinger')
 ),
 app_frames AS (
   SELECT phase.mode, f.display_frame_token, f.surface_frame_token,
@@ -31,12 +31,48 @@ app_frames AS (
        JOIN phases phase ON p.pid = phase.pid AND f.ts >= phase.ts AND f.ts < phase.end_ts
   WHERE f.surface_frame_token > 0
 )
+"""
+PRESENT = (
+    FRAME_CONTEXT
+    + """
 SELECT a.mode, a.display_frame_token, a.surface_frame_token, a.present_type, a.jank_type,
        CAST(d.ns AS INTEGER) AS display_ns,
        CAST(d.ns - a.ts AS INTEGER) AS app_to_present_ns,
        CASE WHEN a.dur > 0 THEN CAST(d.ns - (a.ts + a.dur) AS INTEGER) END AS ready_to_present_ns
 FROM app_frames a LEFT JOIN display d USING (display_frame_token)
 ORDER BY a.mode, a.ts
+"""
+)
+# Match the compositor's trace slice, not the entire SurfaceFlinger DisplayFrame.
+# The latter extends to the present fence and is not a composition duration.
+COMPOSITION = (
+    FRAME_CONTEXT
+    + """
+, matching AS (
+  SELECT DISTINCT a.mode, d.display_frame_token, d.upid, d.ts, d.ns
+  FROM app_frames a JOIN display d USING (display_frame_token)
+  WHERE a.present_type IN ('On-time Present', 'Early Present', 'Late Present')
+)
+SELECT m.mode, CAST(MIN(s.dur) AS INTEGER) AS composite_wall_ns
+FROM matching m JOIN thread t USING (upid)
+JOIN thread_track tt USING (utid)
+JOIN slice s ON s.track_id = tt.id
+WHERE s.dur > 0 AND s.ts >= m.ts AND s.ts < m.ns
+  AND s.name IN ('composite', 'composite ' || m.display_frame_token)
+GROUP BY m.mode, m.display_frame_token
+HAVING COUNT(*) = 1
+"""
+)
+
+# Diagnostic only if the marker exists but no application DisplayFrame can be matched.
+COMPOSITOR_WINDOW = """
+WITH {phases}
+SELECT phase.mode, s.dur AS composite_wall_ns
+FROM slice s JOIN thread_track tt ON s.track_id = tt.id
+JOIN thread t USING (utid) JOIN process p USING (upid)
+JOIN phases phase ON s.ts >= phase.ts AND s.ts < phase.end_ts
+WHERE p.name GLOB '*surfaceflinger' AND s.dur > 0
+  AND (s.name = 'composite' OR s.name GLOB 'composite [0-9]*')
 """
 CPU = """
 WITH {phases}
@@ -169,20 +205,30 @@ def main() -> None:
     compact = {"trace_bytes": args.trace.stat().st_size if args.trace.is_file() else 0}
     worker = {}
     frames = []
+    matched_composition = []
+    window_composition = []
     if compact["trace_bytes"]:
         try:
             (coverage,) = query(args.tool, args.trace, COVERAGE.format(phases=phases))
             compact.update({k: int(v) if v.isdigit() else None for k, v in coverage.items()})
-            worker = {r["mode"]: r for r in query(args.tool, args.trace, CPU.format(phases=phases))}
             frames = query(args.tool, args.trace, PRESENT.format(phases=phases))
+            worker = {r["mode"]: r for r in query(args.tool, args.trace, CPU.format(phases=phases))}
         except (ValueError, subprocess.TimeoutExpired):
-            compact["query_error"] = True
+            compact["timeline_query_error"] = True
+        try:
+            matched_composition = query(args.tool, args.trace, COMPOSITION.format(phases=phases))
+            window_composition = query(
+                args.tool, args.trace, COMPOSITOR_WINDOW.format(phases=phases)
+            )
+        except (ValueError, subprocess.TimeoutExpired):
+            compact["composition_query_error"] = True
     print(
         f"::notice title=pip-coverage-{args.renderer}::{json.dumps(compact, separators=(',', ':'))}",
         flush=True,
     )
     covered = compact.get("boot_windows_covered") == len(MODES)
     confirmed = set()
+    composition_verified = set()
     for mode in MODES:
         result = summarize(frames, mode)
         w = worker.get(mode)
@@ -190,22 +236,30 @@ def main() -> None:
         result["animated_image_worker_cpu_us"] = int(w["worker_cpu_ns"]) // 1000 if w else None
         raw = by_mode[mode]
         counts = {key: int(v) for key, v in re.findall(r"(\w+)=(-?[0-9]+)(?=\s|$)", raw)}
-        if covered and result["display_frames"] >= 30:
+        if covered and result["display_frames"] >= 75:
             confirmed.add(mode)
             result["presentation_source"] = "frametimeline"
         elif counts.get("sf_actual_presents", 0) >= 75:
             confirmed.add(mode)
-            result["presentation_source"] = "surfaceflinger_layer_timestamps"
+            result["presentation_source"] = "window_content_frame_stats"
         else:
             result["presentation_source"] = None
+        result["sf_composite_matched_wall"] = micros(
+            [int(r["composite_wall_ns"]) for r in matched_composition if r["mode"] == mode]
+        )
+        result["sf_composite_global_window_wall"] = micros(
+            [int(r["composite_wall_ns"]) for r in window_composition if r["mode"] == mode]
+        )
+        if covered and result["sf_composite_matched_wall"]["n"] >= 60:
+            composition_verified.add(mode)
         text = raw.replace(chr(10), "%0A")
         print(
             f"::notice title=pip-phase-{args.renderer}-{mode}::{text}%0A"
             f"presentation={json.dumps(result, separators=(',', ':'))}",
             flush=True,
         )
-    if len(confirmed) != len(MODES):
-        p.error("Not every window has verified presentation timestamps")
+    if len(confirmed) != len(MODES) or len(composition_verified) != len(MODES):
+        p.error("Incomplete presentation or token-matched composition coverage")
 
 
 if __name__ == "__main__":

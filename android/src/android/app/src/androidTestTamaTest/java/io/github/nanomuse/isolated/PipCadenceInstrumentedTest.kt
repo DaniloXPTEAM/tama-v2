@@ -3,6 +3,7 @@ package io.github.nanomuse.isolated
 
 import ai.tama.pet.PetAnimatedAsset
 import ai.tama.pet.decodePetAnimation
+import android.app.UiAutomation
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -58,7 +59,9 @@ class PipCadenceInstrumentedTest {
         val renderer = args.getString("tama_pip_renderer")
         val presentOnly = args.getString("tama_pip_presentation_only") == "true"
         check(renderer == "swangle" || renderer == "swiftshader")
+        val checkpoint = File(app.cacheDir, "pip-cadence-stage.txt").apply { writeText("preflight") }
         assertNoRecorder()
+        checkpoint.writeText("inputs")
         val report = File(app.cacheDir, "pip-cadence.txt")
         val scope = if (presentOnly) "idle45_presentation_only" else "idle45_local_buffers_no_recorder"
         report.writeText("scope=$scope\nrenderer=$renderer\n")
@@ -86,18 +89,23 @@ class PipCadenceInstrumentedTest {
         val room = checkNotNull(BitmapFactory.decodeResource(app.resources, R.drawable.tama_habitat_noite))
         val callback = HandlerThread("pip-cadence-metrics").apply { start() }
         val handler = Handler(callback.looper)
+        val automation = if (presentOnly) runner.uiAutomation else null
         try {
             for ((index, native) in listOf(true, false, false, true).withIndex()) {
                 val name = if (native) "webp_${if (index == 0) 1 else 2}" else "rgba_${index}"
-                measure(name, index, if (native) nativeAsset() else null, bitmaps, holds, room, handler, report, windows)
+                checkpoint.writeText(name)
+                measure(name, index, if (native) nativeAsset() else null, bitmaps, holds, room, handler, report, windows,
+                    automation)
             }
             assertNoRecorder()
         } finally {
             callback.quitSafely()
         }
+        checkpoint.writeText("final_checks")
         if (!presentOnly) report.appendText(probeCadenceTextureTransfer(bitmaps))
         assertNoRecorder()
         report.appendText("\ncontrols=pass\n")
+        checkpoint.writeText("completed")
     }
 
     private fun validateInputsAndMeasureDecode(report: File, original: ByteArray, frames: List<RectSpec>): List<Bitmap> {
@@ -141,7 +149,7 @@ class PipCadenceInstrumentedTest {
 
     private fun measure(
         name: String, cookie: Int, asset: PetAnimatedAsset?, frames: List<Bitmap>, holds: List<Long>,
-        room: Bitmap, handler: Handler, report: File, windows: File,
+        room: Bitmap, handler: Handler, report: File, windows: File, automation: UiAutomation?,
     ) {
         val startPrep = SystemClock.elapsedRealtimeNanos()
         val webp = asset?.let { checkNotNull(decodePetAnimation(it)) }
@@ -172,7 +180,7 @@ class PipCadenceInstrumentedTest {
             }
             SystemClock.sleep(CYCLE_MS + 350L)
             activity.scenario.onActivity { host ->
-                check(view.isHardwareAccelerated && view.width >= SIZE && view.height >= SIZE)
+                check(view.isHardwareAccelerated && view.width >= SIZE && view.height >= SIZE) { "window_not_ready" }
                 host.window.addOnFrameMetricsAvailableListener(metrics, handler)
                 listening = true
                 baseTicks = view.updates
@@ -207,14 +215,16 @@ class PipCadenceInstrumentedTest {
             // The handler owns metrics; do not read until callbacks already queued are consumed.
             val done = CountDownLatch(1)
             handler.post { done.countDown() }
-            check(done.await(3, TimeUnit.SECONDS))
+            check(done.await(3, TimeUnit.SECONDS)) { "window_metrics_timeout" }
             report.appendText("\n[$name]\nwall_ms=$wall cpu_ms=$cpu pss_kib=$pss drawable_prepare_us=$prepUs\n" +
                 "$counters\n${metrics.report()}\n")
-            check(metrics.count >= 30)
-            // A second source, independently sampled after the measured window ends.
-            report.appendText(surfaceLatency(startMonotonicNs, endMonotonicNs) + "\n")
+            check(metrics.count >= 30) { "window_metrics_insufficient" }
             // Local correlation only. Do not publish an app PID or absolute trace clock.
             windows.appendText("$name\t$startBootNs\t$endBootNs\t${Process.myPid()}\n")
+            if (automation != null) {
+                // Query compositor timestamps only after the timed interval and after stopping draws.
+                report.appendText(windowPresentation(automation, startMonotonicNs, endMonotonicNs) + "\n")
+            }
         } finally {
             activity.scenario.onActivity { host ->
                 if (tracing) Trace.endAsyncSection("PipCadence_$name", cookie)
@@ -224,33 +234,30 @@ class PipCadenceInstrumentedTest {
         }
     }
 
-    private fun surfaceLatency(startNs: Long, endNs: Long): String {
-        val appLayer = Regex("(?:^|[{])(" + Regex.escape(app.packageName) +
-            "/[a-zA-Z0-9._]+(?: \\(BLAST\\))?#[0-9]+)(?=\\s|}|$)")
-        val candidates = readShell("dumpsys -t 2 SurfaceFlinger --list").lineSequence()
-            .mapNotNull { appLayer.find(it.trim())?.groupValues?.get(1) }.distinct().take(4).toList()
-        val samples = candidates.map { name ->
-            readShell("dumpsys -t 2 SurfaceFlinger --latency '$name'").lineSequence()
-                .mapNotNull { line ->
-                    val cols = line.split('\t').map { it.trim().toLongOrNull() }
-                    val present = cols.getOrNull(1)
-                    if (cols.size == 3 && present != null && present in startNs until endNs) {
-                        present to cols.getOrNull(2)
-                    } else null
-                }.distinctBy { it.first }.sortedBy { it.first }.toList()
-        }.filter { it.isNotEmpty() }
-        // A layer name alone is not proof. Reject ambiguous nonempty layers and sentinel timestamps.
-        val rows = samples.singleOrNull().orEmpty()
-        return "sf_latency_layers=${candidates.size} sf_latency_nonempty_layers=${samples.size}\n" +
-            stats("sf_actual_gap", rows.zipWithNext { a, b -> b.first - a.first }) + "\n" +
-            stats("sf_ready_to_actual", rows.mapNotNull { (present, ready) ->
-                ready?.takeIf { it in 1..present }?.let { present - it }
-            }) + "\nsf_actual_presents=${rows.size}"
+    private fun windowPresentation(automation: UiAutomation, beginNs: Long, endNs: Long): String {
+        return try {
+            val node = automation.rootInActiveWindow
+            if (node == null || node.packageName?.toString() != app.packageName || node.windowId < 0) {
+                return "sf_stats=app_window_unavailable"
+            }
+            val source = automation.getWindowContentFrameStats(node.windowId)
+                ?: return "sf_stats=not_available"
+            if (source.frameCount !in 1..4096) return "sf_stats=invalid_count"
+            val indices = (0 until source.frameCount).filter { source.getFramePresentedTimeNano(it) in beginNs until endNs }
+                .distinctBy { source.getFramePresentedTimeNano(it) }.sortedBy { source.getFramePresentedTimeNano(it) }
+            val times = indices.map(source::getFramePresentedTimeNano)
+            val waits = indices.mapNotNull {
+                val ready = source.getFrameReadyTimeNano(it)
+                val presented = source.getFramePresentedTimeNano(it)
+                if (ready in 1..presented) presented - ready else null
+            }
+            "sf_stats=available sf_actual_presents=${times.size}\n" +
+                stats("sf_actual_gap", times.zipWithNext { a, b -> b - a }) + "\n" +
+                stats("sf_ready_to_actual", waits)
+        } catch (_: RuntimeException) {
+            "sf_stats=unavailable"
+        }
     }
-
-    private fun readShell(cmd: String): String = ParcelFileDescriptor.AutoCloseInputStream(
-        runner.uiAutomation.executeShellCommand(cmd),
-    ).bufferedReader().use { r -> r.readText() }
 
     // Android loaders can round partial-alpha RGB by one. Alpha and opaque RGB must remain exact.
     private fun pixelDelta(a: Bitmap, b: Bitmap): Int {
