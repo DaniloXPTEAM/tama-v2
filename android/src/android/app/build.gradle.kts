@@ -28,6 +28,18 @@ check(!tamaHabitatCarePreview || (providers.gradleProperty("tamaTestInstrumentat
     providers.gradleProperty("nm.abi").orNull == "x86_64" && System.getenv("TAMA_TEST_KEYSTORE_FILE").isNullOrBlank())) {
     "Habitat artwork review needs an unsigned-for-delivery x86_64 Test guest with instrumentation"
 }
+// nanoMuse: preparation for a separately authorized device session. Assemble only, never an
+// install task, a CI delivery, a privately signed update, or a change to the default Test/Normal.
+val tamaHabitatCareDeviceQa = providers.gradleProperty("tamaHabitatCareDeviceQa").orNull == "true"
+check(!tamaHabitatCareDeviceQa || (!tamaHabitatCarePreview &&
+    providers.gradleProperty("tamaTestInstrumentation").orNull != "true" &&
+    providers.gradleProperty("nm.abi").orNull == "arm64-v8a" &&
+    System.getenv("CI").isNullOrBlank() && System.getenv("GITHUB_ACTIONS").isNullOrBlank() &&
+    System.getenv("TAMA_TEST_KEYSTORE_FILE").isNullOrBlank() &&
+    gradle.startParameter.taskNames == listOf(":app:assembleTamaTest"))) {
+    "Pip device QA is restricted to a local debug-signed arm64-v8a :app:assembleTamaTest"
+}
+val includePipCarePreview = tamaHabitatCarePreview || tamaHabitatCareDeviceQa
 
 android {
     namespace = "com.openminis.app"
@@ -123,7 +135,7 @@ android {
             versionNameSuffix = "-teste.7" // distinguish this signed update without changing the normal app
             signingConfig = signingConfigs.findByName("tamaPrivateTest") ?: signingConfigs.getByName("debug")
             matchingFallbacks += listOf("debug")
-            buildConfigField("boolean", "TAMA_HABITAT_CARE_PREVIEW", tamaHabitatCarePreview.toString())
+            buildConfigField("boolean", "TAMA_HABITAT_CARE_PREVIEW", includePipCarePreview.toString())
         }
         release {
             isMinifyEnabled = true
@@ -172,7 +184,7 @@ android {
     // without this it fails with "Cannot find the schema file in the assets
     // folder" no matter that the files exist on disk.
     sourceSets {
-        if (tamaHabitatCarePreview) getByName("tamaTest").assets.srcDir("src/tamaHabitatCarePreview/assets")
+        if (includePipCarePreview) getByName("tamaTest").assets.srcDir("src/tamaHabitatCarePreview/assets")
         getByName("androidTest") {
             assets.srcDirs("$projectDir/schemas")
         }

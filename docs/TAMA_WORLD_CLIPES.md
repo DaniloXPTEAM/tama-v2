@@ -40,10 +40,13 @@ pose neutra do loop; tigela e banheira têm entrada e saída curtas incorporadas
 mantém o último quadro até preparar o próximo, sem fundo adicional. Sono e marcha não usam esses
 três clipes como substituto.
 
-Apenas o build x86_64 `tamaTest` de instrumentação com `-PtamaHabitatCarePreview=true` inclui
-`src/tamaHabitatCarePreview/assets/pet/pip-care/`. Nem Test padrão nem Normal incluem o pack. A
-prévia escolhe apenas o Pip com arte **Despertar**, sem fase biológica conhecida ou `HATCHLING`,
-sem atribuir fase a um pet legado. API 26/27 e as demais aparências mantêm a apresentação anterior.
+O CI inclui `src/tamaHabitatCarePreview/assets/pet/pip-care/` apenas no build x86_64
+`tamaTest` de instrumentação com `-PtamaHabitatCarePreview=true`. O opt-in local arm64
+para montagem, sem instalação, está no [roteiro do POCO](TAMA_WORLD_F1_POCO.md). Nem Test
+padrão nem Normal incluem o pack. A prévia escolhe apenas o Pip com arte **Despertar**,
+sem fase biológica conhecida ou `HATCHLING`, sem atribuir fase a um pet legado. API 26/27
+e as demais aparências mantêm a apresentação anterior. O [catálogo e as lacunas F1](TAMA_WORLD_F1_HOMOLOGACAO.md)
+separam mídia aprovada, referências e estados faltantes.
 No modo de revisão, um toque no chão solicita uma visita do Pip quando ele está em repouso.
 O rig de duas patas deriva do pôster neutro do próprio pack. A posição dos apoios é calculada
 no plano do quarto e reaproveitada pelo desenhista. Não se desliza um recorte parado nem se usa

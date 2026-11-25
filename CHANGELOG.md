@@ -3,6 +3,7 @@
 All notable changes to nanoMuse. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/). Unreleased changes are on `main`.
 
 ## [Unreleased]
+- Prepared a local arm64 assembly option for evaluating the existing Pip preview on a test phone. Kept the default Test and Normal builds unchanged.
 - Gave the opt-in Android Test Pip preview articulated floor visits and a paced exit from the bath. Kept the approved clips and the default artwork unchanged.
 - Added an opt-in young Pip artwork preview for rest, feeding and bathing in the Android Test Habitat. Kept the default Test and Normal app artwork unchanged.
 - Moved Pip texture preparation off the Android Test Habitat UI thread and kept the existing still portrait visible while it loads.
