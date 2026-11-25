@@ -1,6 +1,8 @@
 # F1 do Pip: catálogo e lacunas de homologação
 
-**F1 não homologada.** A referência de execução é `36b744c`, no [PR #7](https://github.com/DaniloXPTEAM/tama-v2/pull/7). A revisão usa o vídeo e os controles já aprovados do [convidado API 35](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45514779428) e o [build arm64 padrão](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45514779320). Não regrava o ensaio. Não muda player, marcha, banho, artes, regras de cuidado, avatares, perfil ou dados. Sem instalação, distribuição ou merge. F2 a F4 não iniciadas.
+**F1 não homologada.** A referência de execução é `36b744c`, no [PR #7](https://github.com/DaniloXPTEAM/tama-v2/pull/7). A revisão usa o vídeo e os controles já aprovados do [convidado API 35](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45514779428) e preserva a [conferência do arm64 QA de `9b997ef`](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45530273952). Não regrava o ensaio. Não muda player, marcha, banho, arte embarcada, regras de cuidado, avatares, perfil ou dados. Sem instalação física, distribuição ou merge. F2 a F4 não iniciadas.
+
+As seções 1 a 4 documentam a revisão da prova existente. A [rodada seguinte](#5-rodada-de-contraste-e-arte-candidata) registra somente a comparação com cadência igual e a arte de revisão que não entrou no Android.
 
 | Frente | O que ainda impede a homologação |
 |---|---|
@@ -21,7 +23,7 @@ A [matriz de mídia](../scripts/android/pip-f1-catalog.json) fixa o pack e os ha
 
 Os três clipes aprovados continuam lossless RGBA, 320 × 320, âncora `(160, 312)`. São 45/57/57 quadros, 6.300/5.830/5.830 ms, respectivamente, com alfa parcial inclusive nas bordas/efeitos. `gait.json` referencia o SHA do neutro e a mesma raiz. Preservar olhos escuros grandes, bochechas rosadas, barriga clara, chifres, asas e corpo arredondado. A idade pode mudar proporções, não a espécie ou paleta. Não esticar o filhote para preencher juvenil/adulto nem usar arte de avatar. Antes de integrar, aprovar as imagens-mestras por idade, os cinco movimentos acima e os pontos de emenda. Salto, brincadeira e demais estados/saídas da [lista de mídia F1](TAMA_WORLD_REUSE.md) também não se tornam finais por estarem representados em rig ou fixture.
 
-O lote aprovado local, a listagem da pasta de origem no Drive e as artes versionadas não apresentaram arquivo de sono, juvenil/adulto animado ou ninho isolado. Esta constatação vale para o material consultado, não para arquivos externos não fornecidos. Não foram geradas alternativas.
+O lote aprovado local, a listagem da pasta de origem no Drive e as artes versionadas não apresentaram arquivo de sono, juvenil/adulto animado ou ninho isolado. Esta constatação vale para o material consultado, não para arquivos externos não fornecidos. Não havia alternativas na revisão daquele lote. As artes candidatas da nova rodada são peças separadas, ainda sem aprovação de integração.
 
 ## 2. Ninho: cenário independente, ninho ainda não independente
 
@@ -56,6 +58,19 @@ Dividir CPU do processo pela contagem é só uma normalização, não atribuiç�
 
 Próximo contraste útil, **sem repetir a matriz**: mesmos pixels e cronograma de 100–300 ms do idle, com quadros RGBA pré-decodificados, contra o WebP nativo, mantendo cenário, viewport, renderer e o mesmo número de atualizações; medir separadamente troca de textura e preparo/latência do primeiro quadro. O controle pré-decodificado é temporário, não novo decoder do app. Se o excesso persistir no RGBA dinâmico, aprofundar upload/RenderThread e espera por composição; se ficar no WebP, ler as filas/fences do caminho nativo. Capturar `FrameTimeline`/RenderThread e verificar a cadência do Habitat real no POCO autorizado. Nada no export de 24 fps valida FPS do app.
 
+## 5. Rodada de contraste e arte candidata
+
+O [ensaio isolado `8f1893c`](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45586665960/job/139109900743) executou o `idle.webp` nativo e um controle com as mesmas 45 poses RGBA e o mesmo ciclo de 6.300 ms. Sem gravação, duas janelas de 12,6 s por caminho e por renderizador, no mesmo View/cenário. A preparação dos PNG fica fora da janela. As sub-regiões VP8L e os PNG inteiros foram decodificados separadamente em memória. Um pbuffer mediu ligação de textura residente e `glTexSubImage2D` com leitura de confirmação, não o upload do HWUI.
+
+| Renderizador | p95 de janela, RGBA → WebP | p95 GL offscreen, residente → atualização |
+| --- | ---: | ---: |
+| SwANGLE | 31,874–34,077 → 34,680–41,759 ms | 0,194 → 0,681 ms |
+| SwiftShader | 19,363–19,548 → 23,378–24,104 ms | 0,098 → 0,259 ms |
+
+A diferença de janela persiste com 89–90 amostras por fase, mas o teste não atribui todo o delta a decode ou upload. **Apresentação não verificada:** o extrator de `8f1893c` não associou DisplayFrames, e [a coleta por relógio de boot](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45590633704) recebeu zero eventos de FrameTimeline no SwANGLE. O job SwiftShader dessa execução parou na montagem. Na [tentativa com duas fontes](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45593273330), a montagem e o preflight passaram, mas a instrumentação não passou pelo gate nos dois renderizadores. Sem dados finais de tela ou de CPU do worker, não usar tempos de `FrameMetrics` ou fps de exportação como substituto. O controle também não avalia a cena Compose ou o aparelho físico.
+
+A revisão externa `entregas/tama-world-f1/rodada-cadencia-e-arte/` contém a pose neutra candidata de juvenil e adulto, uma proposta de ninho em quatro camadas e três WebP de sono adaptados das poses aprovadas. Os arquivos ficam fora de `app/src`: nenhuma fase passa a usar nova arte, e a eclosão, o descanso e o memorial não mudam. Falta aprovação visual, clipes próprios para as duas idades e ensaios das novas emendas depois da aprovação. As [decisões de tempo e migração](TAMA_WORLD_F1_DECISOES.md) permanecem inativas.
+
 ## Verificação desta revisão
 
-`python3 scripts/android/audit-pip-f1.py` reproduz a auditoria offline dos hashes, alfa, emendas, atlas e idades. Foram preservados o código e a suíte Android testados em `36b744c`, inclusive a marcha e a saída do banho. Não há porta nova para incubação ou crescimento. Resultados derivados e procedimentos de leitura estão em `entregas/tama-world-f1/catalogo-e-homologacao-f1/`, fora do Git; não incluem APK ou dados do usuário.
+`python3 scripts/android/audit-pip-f1.py` reproduz a auditoria offline dos hashes, alfa, emendas, atlas e idades. Foram preservados o runtime, os WebP aprovados, a prova de `36b744c`, a marcha e a saída do banho. Os controles novos são exclusivos da instrumentação descartável x86_64. Resultados derivados e procedimentos ficam em `entregas/tama-world-f1/`, fora do Git; não incluem APK ou dados do usuário.
