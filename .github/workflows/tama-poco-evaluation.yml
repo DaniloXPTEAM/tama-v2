@@ -1,5 +1,5 @@
 name: TAMA V2 Test private POCO evaluation
-run-name: 'TAMA Test .8 POCO, arm64 smoke with focused display readback'
+run-name: 'TAMA Test .8 POCO, arm64 smoke with a unique visible chat editor'
 
 on:
   push:
@@ -24,7 +24,7 @@ jobs:
     env:
       TAMA_TEST_SOURCE_SHA: ${{ github.sha }}
       TAMA_TEST_APK_NAME: Tama-V2-Test-teste.8-poco.apk
-      TAMA_INTAKE_AUTH_PUBLIC_DER: 'MCowBQYDK2VwAyEA86irZFXmZ0QkRtiWj9rVB1e38RLzpltfCM2/geAsNcY='
+      TAMA_INTAKE_AUTH_PUBLIC_DER: 'MCowBQYDK2VwAyEAWjsdBPQB1BCuwr/Fparr1EpF6my0DSrzkvhgKS+kFM0='
       EXPECTED_CERT_SHA256: 'E5:9C:BA:96:EF:A4:EB:21:9E:D5:A1:90:3F:D6:8F:87:AA:BB:6C:D2:75:07:CD:6F:88:D1:04:E2:5E:0F:93:4F'
       NDK_VERSION: 27.2.12479018
     steps:

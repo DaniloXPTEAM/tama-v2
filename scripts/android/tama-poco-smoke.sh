@@ -115,6 +115,9 @@ for line in lines:
                          r'(?:(pass|no_contrast) (\d{1,5})x(\d{1,5}) low=(\d{1,3}) high=(\d{1,3})|'
                          r'(unfocused|missing_anchor|no_capture|small_bounds))', line)
     if not match:
+        if re.fullmatch(r'EDITOR total=\d{1,4} visible=\d{1,4} chat=(?:true|false) attach=(?:true|false) '
+                        r'drawer=(?:true|false) focused=(?:true|false)|LOCAL_CHAT posts=\d{1,4} errors=\d{1,4}', line):
+            print('::notice title=POCO chat check::' + line)
         continue
     print('::notice title=POCO focused frame::' + line)
     name, state, width, height, low, high, _ = match.groups()

@@ -10,7 +10,9 @@ import android.util.Log
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
@@ -86,6 +88,36 @@ class PocoEvaluationSmokeInstrumentedTest {
     }
 
     private fun back() = compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+
+    private fun chatEditor(): SemanticsNodeInteraction {
+        // The closed navigation drawer is composed too, including its search TextField.
+        // Find one visible editor only while chat and its attachment button are on screen.
+        val editors = compose.onAllNodes(hasSetTextAction())
+        val activity = compose.activity
+        var selected: SemanticsNodeInteraction? = null
+        var total = 0
+        var visible = 0
+        var chat = false
+        var attach = false
+        var drawer = false
+        var focused = false
+        try {
+            compose.waitUntil(30_000) {
+                total = editors.fetchSemanticsNodes().size
+                val shown = (0 until total).map { editors[it] }.filter { it.isDisplayed() }
+                visible = shown.size
+                chat = isDisplayed(tab(R.string.nm_tab_chat) and SemanticsMatcher.expectValue(SemanticsProperties.Selected, true))
+                attach = isDisplayed(hasContentDescription("Attach"))
+                drawer = isDisplayed(text(R.string.nm_drawer_main_chat))
+                focused = activity.hasWindowFocus()
+                selected = shown.singleOrNull()?.takeIf { chat && attach && !drawer && focused }
+                selected != null
+            }
+        } finally {
+            Log.i("TamaPocoSmoke", "EDITOR total=$total visible=$visible chat=$chat attach=$attach drawer=$drawer focused=$focused")
+        }
+        return checkNotNull(selected)
+    }
 
     private fun step(name: String, check: () -> Unit) {
         Log.i("TamaPocoSmoke", "$name START")
@@ -189,13 +221,13 @@ class PocoEvaluationSmokeInstrumentedTest {
                 compose.onNode(chat).assertIsSelected()
             }
             step("CHAT") {
-                displayed(hasSetTextAction())
+                val editor = chatEditor()
                 assertEquals(fixture.baseUrl + "/v1", providers.config.value.instances.single().customBaseURL)
                 assertEquals("", providers.usableApiKey(instance))
                 // Permit only the keyless synthetic send in the loopback-fenced Android guest.
                 ModelCostGuard.setAllowedForCurrentProcess(true)
                 try {
-                    compose.onNode(hasSetTextAction()).performTextInput(LocalOpenAiFixture.PROMPT)
+                    editor.assertIsDisplayed().performTextInput(LocalOpenAiFixture.PROMPT)
                     tap(hasContentDescription("Send"))
                     visibleFrame("CHAT", hasText(LocalOpenAiFixture.REPLY))
                     val seen = synchronized(fixture.posts) { fixture.posts.any { post ->
@@ -208,6 +240,9 @@ class PocoEvaluationSmokeInstrumentedTest {
                     assertTrue("The local fixture did not receive the user turn", seen)
                 } finally {
                     ModelCostGuard.setAllowedForCurrentProcess(false)
+                    val posts = synchronized(fixture.posts) { fixture.posts.size }
+                    val errors = synchronized(fixture.errors) { fixture.errors.size }
+                    Log.i("TamaPocoSmoke", "LOCAL_CHAT posts=$posts errors=$errors")
                 }
             }
             // Switching tabs clears keyboard focus before checking profile and drawer buttons.
