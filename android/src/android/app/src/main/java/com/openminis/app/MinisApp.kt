@@ -600,7 +600,8 @@ class MinisApp : Application(), ImageLoaderFactory {
         // ship neither the DebugServer nor this handler, so the
         // `/usr/local/bin/minis-debug` stub is also absent (PRootKernel.
         // installHandlerStubs enumerates currently-registered handlers).
-        if (BuildConfig.DEBUG) {
+        // Also absent in the personal POCO build, despite its debuggable Test package.
+        if (BuildConfig.DEBUG && !BuildConfig.TAMA_POCO_EVALUATION) {
             NativeOffloadServer.register(
                 "minis-debug",
                 com.openminis.app.sandbox.offload.DebugOffloadHandler(this),
@@ -798,8 +799,8 @@ class MinisApp : Application(), ImageLoaderFactory {
             },
         )
 
-        // Debug server: only start in debug builds (NEVER in release)
-        if (BuildConfig.DEBUG) {
+        // Do not open the development RPC listener on the personal POCO build.
+        if (BuildConfig.DEBUG && !BuildConfig.TAMA_POCO_EVALUATION) {
             try {
                 com.openminis.app.debug.DebugServer(this).start()
             } catch (e: Exception) {

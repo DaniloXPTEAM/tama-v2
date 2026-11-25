@@ -44,6 +44,20 @@ check(!tamaHabitatCareDeviceQa || (!tamaHabitatCarePreview &&
     gradle.startParameter.taskNames == listOf(":app:assembleTamaTest"))) {
     "Pip device QA needs the local or isolated build check, debug-signed arm64-v8a :app:assembleTamaTest only"
 }
+// nanoMuse: owner-authorized POCO evaluation, separate from historical QA and default delivery.
+val tamaPocoEvaluation = providers.gradleProperty("tamaPocoEvaluation").orNull == "true"
+check(!tamaPocoEvaluation || (!tamaHabitatCarePreview && !tamaHabitatCareDeviceQa &&
+    providers.gradleProperty("tamaTestInstrumentation").orNull != "true" &&
+    providers.gradleProperty("nm.abi").orNull == "arm64-v8a" &&
+    System.getenv("GITHUB_ACTIONS") == "true" && System.getenv("GITHUB_EVENT_NAME") == "push" &&
+    System.getenv("GITHUB_REPOSITORY") == "DaniloXPTEAM/tama-v2" &&
+    System.getenv("GITHUB_REF") == "refs/heads/arena/a4704b56-tama-v2" &&
+    System.getenv("GITHUB_WORKFLOW_REF") ==
+        "DaniloXPTEAM/tama-v2/.github/workflows/tama-poco-evaluation.yml@refs/heads/arena/a4704b56-tama-v2" &&
+    !System.getenv("TAMA_TEST_KEYSTORE_FILE").isNullOrBlank() &&
+    gradle.startParameter.taskNames == listOf(":app:assembleTamaTest", ":app:assembleTamaTestAndroidTest"))) {
+    "POCO evaluation requires the isolated signed arm64 Test build and its separate smoke APK"
+}
 val includePipCarePreview = tamaHabitatCarePreview || tamaHabitatCareDeviceQa
 
 android {
@@ -99,6 +113,7 @@ android {
         versionName = "1.0.9-tama.1"
 
         buildConfigField("boolean", "TAMA_HABITAT_CARE_PREVIEW", "false")
+        buildConfigField("boolean", "TAMA_POCO_EVALUATION", "false")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // System prompt prefix required by Anthropic for Claude Code OAuth
@@ -137,10 +152,11 @@ android {
         create("tamaTest") {
             initWith(getByName("debug"))
             applicationIdSuffix = ".tamav2test"
-            versionNameSuffix = "-teste.7" // distinguish this signed update without changing the normal app
+            versionNameSuffix = if (tamaPocoEvaluation) "-teste.8-poco" else "-teste.7"
             signingConfig = signingConfigs.findByName("tamaPrivateTest") ?: signingConfigs.getByName("debug")
             matchingFallbacks += listOf("debug")
             buildConfigField("boolean", "TAMA_HABITAT_CARE_PREVIEW", includePipCarePreview.toString())
+            buildConfigField("boolean", "TAMA_POCO_EVALUATION", tamaPocoEvaluation.toString())
         }
         release {
             isMinifyEnabled = true
@@ -177,8 +193,10 @@ android {
         }
     }
 
-    // nanoMuse: opt in to installing the instrumentation APK beside the normal app.
-    if (providers.gradleProperty("tamaTestInstrumentation").orNull == "true") testBuildType = "tamaTest"
+    // The smoke assembles a separate instrumentation APK; it never becomes part of the app.
+    if (tamaPocoEvaluation || providers.gradleProperty("tamaTestInstrumentation").orNull == "true") {
+        testBuildType = "tamaTest"
+    }
 
     testOptions {
         unitTests.isReturnDefaultValues = true
@@ -189,7 +207,9 @@ android {
     // without this it fails with "Cannot find the schema file in the assets
     // folder" no matter that the files exist on disk.
     sourceSets {
-        if (includePipCarePreview) getByName("tamaTest").assets.srcDir("src/tamaHabitatCarePreview/assets")
+        if (includePipCarePreview || tamaPocoEvaluation) {
+            getByName("tamaTest").assets.srcDir("src/tamaHabitatCarePreview/assets")
+        }
         getByName("androidTest") {
             assets.srcDirs("$projectDir/schemas")
         }
@@ -207,6 +227,13 @@ android {
         // a fixed detector (tracked at issuetracker.google.com/388538014).
         checkReleaseBuilds = false
         disable += "NonNullableMutableLiveData"
+    }
+}
+
+// Distinguish the one-off installed build from .7, without changing Android Normal or default Test.
+androidComponents {
+    onVariants(selector().withBuildType("tamaTest")) { variant ->
+        if (tamaPocoEvaluation) variant.outputs.forEach { it.versionCode.set(531) }
     }
 }
 

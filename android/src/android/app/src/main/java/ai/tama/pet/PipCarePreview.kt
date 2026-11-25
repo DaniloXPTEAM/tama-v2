@@ -24,10 +24,10 @@ internal class PipCarePreview(val media: Map<PetClip, PetAnimatedAsset>, val sta
 
 private val requiredCareArt = setOf("idle.webp", "eat.webp", "bath.webp", "neutral.webp", "gait.webp", "gait.json", "bath-exit.webp")
 
-/** Only the opt-in Test build has this pack. The regular Test and Normal do not read its assets. */
+/** Only dedicated Test builds have this pack; default Test and Normal keep their existing rig. */
 @Composable
 internal fun rememberPipCarePreview(context: Context, compatible: Boolean): PipCarePreview? {
-    if (!BuildConfig.TAMA_HABITAT_CARE_PREVIEW || !compatible) return null
+    if (!compatible || !(BuildConfig.TAMA_HABITAT_CARE_PREVIEW || BuildConfig.TAMA_POCO_EVALUATION)) return null
     val assets = context.assets
     val preview by produceState<PipCarePreview?>(null, assets) {
         value = withContext(Dispatchers.IO) {

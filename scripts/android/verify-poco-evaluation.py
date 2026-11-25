@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Fail closed on the one-off personal Test APK before it can enter a guest or Drive."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import runpy
+import xml.etree.ElementTree as ET
+from pathlib import Path, PurePosixPath
+from zipfile import BadZipFile, ZipFile
+
+HERE = Path(__file__).resolve().parent
+PARALLEL = runpy.run_path(str(HERE / "verify-parallel-apk.py"))
+TEST_ID = PARALLEL["TEST_ID"]
+run = PARALLEL["run"]
+VERSION_NAME = "1.0.9-tama.1-teste.8-poco"
+VERSION_CODE = 531
+CERT = "e59cba96efa4eb219ed5a1903fd68f87aabb6cd27507cd6f88d104e25e0f934f"
+PACK_CATALOG_SHA = "c9d1eeed08d8aaddfdf7215a6a5c5974a70b805d41a2c571d1a3348c4bc7eb37"
+PREFIX = "assets/pet/pip-care/"
+ASSETS = {
+    "assets/alpine-minirootfs.tar.gz",
+    "assets/proot-aarch64",
+    "lib/arm64-v8a/libproot.so",
+    "lib/arm64-v8a/libproot-loader.so",
+    "lib/arm64-v8a/libproot-loader32.so",
+    "lib/arm64-v8a/libpty_bridge.so",
+    "lib/arm64-v8a/libgojni.so",
+}
+RESOURCES = (
+    "string/nm_tab_chat", "string/settings_title", "string/nm_profile_online", "string/nm_avatar_title",
+    "string/nm_reference_edit_title", "string/nm_habitat_title", "drawable/tama_habitat_atelier",
+    "raw/nm_motion_idle", "raw/nm_motion_working", "raw/nm_motion_waiting", "raw/nm_motion_happy",
+)
+ANDROID = "{http://schemas.android.com/apk/res/android}"
+# Merged dependencies can request these in addition to the two project manifests.
+LIBRARY_PERMISSIONS = {
+    f"{TEST_ID}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+    "android.permission.ACCESS_WIFI_STATE",
+    "android.permission.BLUETOOTH",
+    "android.permission.BLUETOOTH_ADMIN",
+    "android.permission.BLUETOOTH_CONNECT",
+    "android.permission.VIBRATE",
+}
+
+
+def need(condition: bool, why: str) -> None:
+    if not condition:
+        raise ValueError(why)
+
+
+def digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def approved() -> dict[str, str]:
+    catalog = HERE.joinpath("pip-f1-catalog.json").read_bytes()
+    need(digest(catalog) == PACK_CATALOG_SHA, "The reviewed Pip inventory changed")
+    return json.loads(catalog)["care_pack_sha256"]
+
+
+def verify_payload(path: Path, pack: dict[str, str]) -> None:
+    with ZipFile(path) as apk:
+        names = [item.filename for item in apk.infolist() if not item.is_dir()]
+        need(len(set(names)) == len(names), "Duplicate APK entries")
+        need(apk.testzip() is None, "APK ZIP CRC failed")
+        need(ASSETS <= set(names), "Full native app payload missing")
+        need(
+            {name for name in names if name.startswith(PREFIX)} == {PREFIX + name for name in pack},
+            "Pip pack does not match the eight approved entries",
+        )
+        for name, sha in pack.items():
+            need(digest(apk.read(PREFIX + name)) == sha, "Pip bytes differ from the approved inventory")
+        for name in names:
+            p = PurePosixPath(name)
+            if name.startswith("lib/"):
+                need(len(p.parts) == 3 and p.parts[1] == "arm64-v8a", "Unexpected native ABI in ZIP")
+            need(not name.startswith(("assets/pip-approved/", "assets/pip-cadence/", "assets/pet/clips/",
+                                      "assets/debug-skill/", "assets/pip-clips/"))
+                 and p.name not in {"provider-customization.properties", "keystore.properties", "id_rsa", "id_ed25519"}
+                 and not p.name.startswith(".env")
+                 and p.suffix.lower() not in {".jks", ".keystore", ".pfx", ".p12", ".log", ".perfetto-trace"},
+                 "Unexpected test fixture, development skill or private file in the application APK")
+
+
+def verify_permissions(tree: str) -> dict[str, int | None]:
+    attrs = PARALLEL["direct_attributes"]
+    string = PARALLEL["string_attribute"]
+    number = PARALLEL["numeric_attribute"]
+    blocks = PARALLEL["element_blocks"]
+    # maxSdkVersion is an integer, not always printed as hexadecimal by AAPT.
+    def max_sdk(lines: str) -> int | None:
+        value = re.search(r"(?m)^\s*A: android:maxSdkVersion\([^)]*\)=\(type 0x1[012]\)(0x[0-9a-fA-F]+|[0-9]+)$", lines)
+        if value:
+            return int(value[1], 0)
+        need("android:maxSdkVersion" not in lines, "Could not audit a permission's maxSdkVersion")
+        return None
+
+    manifests = HERE.parents[1] / "android/src/android/app/src"
+    baseline = {}
+    for variant in ("main", "tamaTest"):
+        for node in ET.parse(manifests / variant / "AndroidManifest.xml").getroot():
+            if node.tag not in {"uses-permission", "uses-permission-sdk-23"}:
+                continue
+            name = node.attrib[f"{ANDROID}name"].replace("${applicationId}", TEST_ID)
+            limit = node.get(f"{ANDROID}maxSdkVersion")
+            baseline[name] = int(limit) if limit else None
+
+    observed = {}
+    for tag in ("uses-permission", "uses-permission-sdk-23"):
+        for block in blocks(tree, tag):
+            lines = attrs(block)
+            name = string(lines, "name")
+            need(bool(name and re.fullmatch(r"[a-zA-Z0-9_.]+", name)), "Unreadable permission")
+            observed[name] = max_sdk(lines)
+    extra = observed.keys() - baseline.keys()
+    need(extra <= LIBRARY_PERMISSIONS, "Unexpected merged permissions: " + ", ".join(sorted(extra - LIBRARY_PERMISSIONS)))
+    need(all(observed.get(name, -1) == limit for name, limit in baseline.items()),
+         "Project permissions or their SDK limits differ from the merged manifest")
+    apps = blocks(tree, "application")
+    need(len(apps) == 1 and not number(attrs(apps[0]), "testOnly"), "Unexpected testOnly application")
+    need(not blocks(tree, "instrumentation"), "Instrumentation was merged into the delivery APK")
+    return observed
+
+
+def verify_signature(apksigner: str, path: Path) -> None:
+    verified = run(apksigner, "verify", "--verbose", "--print-certs", str(path))
+    fingerprints = re.findall(r"(?m)^Signer #\d+ certificate SHA-256 digest: ([a-fA-F0-9]{64})$", verified)
+    need([fp.lower() for fp in fingerprints] == [CERT], "APK is not signed by the single historical Test signer")
+    need("Verified using v2 scheme (APK Signature Scheme v2): true" in verified, "APK signature v2 missing")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build-tools", type=Path, required=True)
+    parser.add_argument("--source", required=True)
+    parser.add_argument("apk", type=Path)
+    parser.add_argument("probe", type=Path)
+    args = parser.parse_args()
+    aapt, apksigner = (str(args.build_tools / name) for name in ("aapt", "apksigner"))
+    try:
+        need(bool(re.fullmatch(r"[a-f0-9]{40}", args.source)), "Unexpected source SHA")
+        size = args.apk.stat().st_size
+        need(0 < size < 104_857_600, "APK is outside the size bound")
+        badging = run(aapt, "dump", "badging", str(args.apk))
+        tree = run(aapt, "dump", "xmltree", str(args.apk), "AndroidManifest.xml")
+        PARALLEL["validate_test_identity"](badging, tree)
+        need(all(auth.startswith(TEST_ID + ".") for auth in PARALLEL["authorities"](tree)),
+             "APK has a provider authority outside its own namespace")
+        package_line = next((line for line in badging.splitlines() if line.startswith("package: ")), "")
+        need(f"versionCode='{VERSION_CODE}'" in package_line and f"versionName='{VERSION_NAME}'" in package_line,
+             "Unexpected personal evaluation version")
+        need("sdkVersion:'26'" in badging.splitlines() and "targetSdkVersion:'35'" in badging.splitlines(),
+             "Unexpected Android SDK bounds")
+        permissions = verify_permissions(tree)
+        resources = run(aapt, "dump", "resources", str(args.apk))
+        for resource in RESOURCES:
+            need(bool(re.search(rf":{re.escape(resource)}\b", resources)), f"Missing resource: {resource}")
+        pack = approved()
+        verify_payload(args.apk, pack)
+        verify_signature(apksigner, args.apk)
+        verify_signature(apksigner, args.probe)
+        probe = run(aapt, "dump", "badging", str(args.probe))
+        need(PARALLEL["package"](probe) == TEST_ID + ".test" and f"targetPackage='{TEST_ID}'" in probe,
+             "Separate instrumentation package has the wrong target")
+        with args.apk.open("rb") as stream:
+            sha = hashlib.file_digest(stream, "sha256").hexdigest()
+    except (OSError, ValueError, KeyError, BadZipFile) as exc:
+        raise SystemExit(f"::error title=POCO signed APK audit::{exc}. No upload.") from None
+    receipt = (f"source={args.source}; package={TEST_ID}; versionCode={VERSION_CODE}; versionName={VERSION_NAME}; "
+               f"size={size}; APK SHA-256={sha}; stable-signature=pass")
+    print(f"::notice title=Tama V2 Test verified::{receipt}")
+    print(f"::notice title=POCO APK checks::ABI=arm64-v8a; minSdk=26; targetSdk=35; cert={CERT}; "
+          f"debuggable=true; testOnly=false; approved_pip={len(pack)}/8; CRC=pass; fixtures=absent")
+    print("::notice title=POCO APK permissions::" + "; ".join(
+        name + (f" (maxSdk={limit})" if limit is not None else "") for name, limit in sorted(permissions.items())
+    ))
+    print(f"apk_sha256={sha}\nsize={size}")
+
+
+if __name__ == "__main__":
+    main()
