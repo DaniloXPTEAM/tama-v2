@@ -1464,9 +1464,10 @@
     <string name="nm_reference_edit_describe_change">Diga o que mudar na foto selecionada, ou remova a foto para mandar uma mensagem de chat. Nenhuma imagem foi enviada.</string>
     <string name="nm_reference_edit_use_chat_photo">Usar como referência</string>
     <string name="nm_reference_edit_chat_photo">Foto desta conversa</string>
-    <string name="nm_reference_edit_preview">Foto que será enviada nesta edição</string>
+    <string name="nm_reference_edit_preview">Fotos de referência na ordem de envio</string>
     <string name="nm_reference_edit_title">Editar com referência</string>
-    <string name="nm_reference_edit_attachment">Anexe uma única imagem original legível em PNG, JPEG ou WebP nesta mensagem. Nenhum pedido de edição foi enviado.</string>
+    <string name="nm_reference_edit_attachment">Anexe uma ou duas imagens originais legíveis em PNG, JPEG ou WebP. Nenhum pedido de edição foi enviado.</string>
+    <string name="nm_reference_edit_needs_two">Anexe as duas fotos na ordem indicada no pedido. Nenhum pedido de edição foi enviado.</string>
     <string name="nm_reference_edit_append_hint">A edição da foto será uma nova mensagem. O histórico será mantido.</string>
     <string name="nm_reference_edit_compacting">Aguarde o fim do resumo da conversa e envie a edição. Nenhum pedido de edição foi enviado.</string>
     <string name="nm_reference_edit_route">O modelo de imagem configurado não tem rota confirmada para esta edição com referência. Confira o modelo de imagem em Configurações.</string>
@@ -1671,7 +1672,7 @@
     <string name="nm_agnes_image_server">O servidor da Agnes informou uma falha. O resultado não foi confirmado e o pedido não foi repetido.</string>
     <string name="nm_agnes_image_non_json">A Agnes não retornou uma resposta da API de imagens. O resultado não foi confirmado e o pedido não foi repetido.</string>
     <string name="nm_agnes_image_retry_after">A Agnes indicou uma espera de %1$d segundos.</string>
-    <string name="nm_agnes_reference_send_once">Enviar a foto original à Agnes uma vez. Tamanho do pedido: %1$s.</string>
+    <string name="nm_agnes_reference_send_once">Enviar as referências originais à Agnes em um único pedido. Tamanho do pedido: %1$s.</string>
     <string name="nm_agnes_review_image">Revisar autorização de imagem automática</string>
     <string name="nm_agnes_review_image_help">No modo Automático, ative a autorização de geração de imagens para este modelo e toque em Salvar. Escolher um modelo ou mudar o grupo não dá autorização.</string>
     <string name="nm_vision_group_not_image_generation">O Grupo de visão lê imagens. O Fallback do grupo não configura a geração. Para gerar, use Configurações → Modelos → Criar imagens.</string>

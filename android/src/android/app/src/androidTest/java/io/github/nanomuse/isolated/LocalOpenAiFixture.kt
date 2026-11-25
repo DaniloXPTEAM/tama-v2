@@ -64,6 +64,32 @@ internal class LocalOpenAiFixture : AutoCloseable {
     }
     @Volatile var failModelList = false
     @Volatile var textChunks: List<String> = listOf(REPLY)
+    @Volatile var pages: Map<String, String> = emptyMap()
+    @Volatile var chatScript: ((JSONObject) -> ChatReply?)? = null
+
+    sealed interface ChatReply {
+        data class Text(val chunks: List<String>) : ChatReply
+        data class Browser(val id: String, val arguments: JSONObject) : ChatReply
+    }
+
+    private fun stream(reply: ChatReply): String {
+        fun event(delta: JSONObject, reason: String? = null): String {
+            val choice = JSONObject().put("index", 0).put("delta", delta)
+            if (reason != null) choice.put("finish_reason", reason)
+            val frame = JSONObject().put("id", "fixture-reply").put("object", "chat.completion.chunk")
+                .put("choices", JSONArray().put(choice))
+            return "data: $frame\n\n"
+        }
+        val (deltas, reason) = when (reply) {
+            is ChatReply.Text -> reply.chunks.joinToString("") { event(JSONObject().put("role", "assistant").put("content", it)) } to "stop"
+            is ChatReply.Browser -> {
+                val function = JSONObject().put("name", "browser_use").put("arguments", reply.arguments.toString())
+                val use = JSONObject().put("index", 0).put("id", reply.id).put("type", "function").put("function", function)
+                event(JSONObject().put("role", "assistant").put("tool_calls", JSONArray().put(use))) to "tool_calls"
+            }
+        }
+        return deltas + event(JSONObject(), reason) + "data: [DONE]\n\n"
+    }
     @Volatile private var running = true
     private val acceptThread = thread(name = "tama-fixture-accept", isDaemon = true) {
         while (running) {
@@ -117,10 +143,13 @@ internal class LocalOpenAiFixture : AutoCloseable {
                     require(read > 0) { "Incomplete request body" }
                     offset += read
                 }
-                val path = request.getOrNull(1)?.substringBefore('?')
+                val target = request.getOrNull(1)
+                val path = target?.substringBefore('?')
+                val page = target?.let(pages::get)
                 requests.add("${request.firstOrNull()} $path")
                 var extraHeaders = "" // nanoMuse: controlled Retry-After for the rate-limit fixture.
                 val (status, contentType, payload) = when {
+                    request.firstOrNull() == "GET" && page != null -> Triple("200 OK", "text/html", page)
                     request.firstOrNull() == "GET" && path == "/v1/models" && failModelList -> Triple(
                         "503 Service Unavailable", "application/json", "{\"error\":\"temporary fixture outage\"}",
                     )
@@ -159,18 +188,7 @@ internal class LocalOpenAiFixture : AutoCloseable {
                                 Triple("429 Too Many Requests", "application/json",
                                     """{"error":{"message":"Rate limit reached"}}""")
                             }
-                            else -> {
-                                val deltas = textChunks.joinToString("") { text ->
-                                    val delta = JSONObject().put("id", "fixture-reply").put("object", "chat.completion.chunk")
-                                        .put("choices", JSONArray().put(JSONObject().put("index", 0)
-                                            .put("delta", JSONObject().put("role", "assistant").put("content", text))))
-                                    "data: $delta\n\n"
-                                }
-                                val finish = JSONObject().put("id", "fixture-reply").put("object", "chat.completion.chunk")
-                                    .put("choices", JSONArray().put(JSONObject().put("index", 0)
-                                        .put("delta", JSONObject()).put("finish_reason", "stop")))
-                                Triple("200 OK", "text/event-stream", "${deltas}data: $finish\n\ndata: [DONE]\n\n")
-                            }
+                            else -> Triple("200 OK", "text/event-stream", stream(chatScript?.invoke(post) ?: ChatReply.Text(textChunks)))
                         }
                     }
                     else -> Triple("404 Not Found", "application/json", "{\"error\":\"fixture route not found\"}")

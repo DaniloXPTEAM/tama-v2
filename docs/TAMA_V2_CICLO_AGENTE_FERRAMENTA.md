@@ -10,6 +10,8 @@ Linha de base: `4c08e4f`, [PR #7](https://github.com/DaniloXPTEAM/tama-v2/pull/7
 
 Para a investigação posterior das chamadas escritas como texto, referências e custo no Test, consulte [TAMA_V2_DIAGNOSTICO_INCIDENCIAS.md](TAMA_V2_DIAGNOSTICO_INCIDENCIAS.md). As evidências daquela rodada não identificam o APK instalado.
 
+A [rodada do navegador e das referências](TAMA_V2_NAVEGADOR_E_REFERENCIAS.md) adiciona a jornada do compositor até a continuação real em WebView e separa os resultados de loopback, HTTPS público e aparelho.
+
 ## Mapa e alteração
 
 Caminhos Kotlin relativos a `android/src/android/app/src/main/java`.

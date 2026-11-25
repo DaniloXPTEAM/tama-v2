@@ -5672,7 +5672,7 @@ fun ChatScreen(
                             // past the top-right; no extra spacedBy needed.
                             horizontalArrangement = Arrangement.spacedBy(0.dp),
                         ) {
-                            items(attachments, key = { it.id }) { attachment ->
+                            itemsIndexed(attachments, key = { _, attachment -> attachment.id }) { index, attachment ->
                                 // T-pwa-2: long-press menu only appears for
                                 // .html / .htm attachments. The menu lives in
                                 // a Box that anchors to the chip; the sheet
@@ -5686,6 +5686,11 @@ fun ChatScreen(
                                 Box {
                                 AttachmentChip(
                                     attachment = attachment,
+                                    // nanoMuse: reference positions match the ordered consent and upload.
+                                    referenceIndex = (index + 1).takeIf {
+                                        BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test" &&
+                                            attachments.size > 1 && attachments.all { it.isImage }
+                                    },
                                     onRemove = { viewModel.removeAttachment(attachment.id) },
                                     // TODO(webapp-hidden): long-press opened
                                     // the WebApp "Add to Home Screen" menu —

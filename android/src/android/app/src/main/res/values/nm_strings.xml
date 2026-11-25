@@ -1443,9 +1443,10 @@
     <string name="nm_reference_edit_describe_change">Tell the app what to change in the selected photo, or remove it to send a chat message. No image was sent.</string>
     <string name="nm_reference_edit_use_chat_photo">Use as reference</string>
     <string name="nm_reference_edit_chat_photo">Photo from this chat</string>
-    <string name="nm_reference_edit_preview">Photo to be sent for this edit</string>
+    <string name="nm_reference_edit_preview">Reference photos in send order</string>
     <string name="nm_reference_edit_title">Edit with a reference</string>
-    <string name="nm_reference_edit_attachment">Attach one readable original PNG, JPEG or WebP to this message. No edit request was sent.</string>
+    <string name="nm_reference_edit_attachment">Attach one or two readable originals (PNG, JPEG or WebP). No edit request was sent.</string>
+    <string name="nm_reference_edit_needs_two">Attach both photos in the order mentioned. No edit request was sent.</string>
     <string name="nm_reference_edit_append_hint">Sending this photo edit adds a new message and keeps the earlier ones.</string>
     <string name="nm_reference_edit_compacting">Wait for the conversation summary to finish, then send the edit. No edit request was sent.</string>
     <string name="nm_reference_edit_route">The configured image model has no confirmed route for this reference edit. Check the image model in Settings.</string>
@@ -1650,7 +1651,7 @@
     <string name="nm_agnes_image_server">The Agnes server reported a failure. The result is unconfirmed and the request was not repeated.</string>
     <string name="nm_agnes_image_non_json">Agnes did not return an Images API response. The result is unconfirmed and the request was not repeated.</string>
     <string name="nm_agnes_image_retry_after">Agnes indicates a wait of %1$d seconds.</string>
-    <string name="nm_agnes_reference_send_once">Send the original photo to Agnes once. Requested size: %1$s.</string>
+    <string name="nm_agnes_reference_send_once">Send the original references to Agnes in one request. Requested size: %1$s.</string>
     <string name="nm_agnes_review_image">Review automatic image permission</string>
     <string name="nm_agnes_review_image_help">In Automatic mode, allow automatic image generation for this exact model and tap Save. Choosing a model or changing a group does not grant permission.</string>
     <string name="nm_vision_group_not_image_generation">The Vision Group reads images. Group fallback does not configure image generation; use Settings → Models → Make pictures instead.</string>

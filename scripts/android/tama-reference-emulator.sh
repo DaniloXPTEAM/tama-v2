@@ -89,9 +89,10 @@ install_pair debug ai.tama.assistant
 fail=0
 run_test() {
     local target="$1" clazz="$2" label="$3" run_status=0
-    check_fence
+    shift 3
+    check_fence || exit 1
     wake_guest || { printf '::error title=Emulator display::Could not wake the disposable guest before %s.\n' "$label"; exit 1; }
-    timeout 275 adb -s "$serial" shell am instrument -w -r -e tama_isolated true -e class "$clazz" \
+    timeout 275 adb -s "$serial" shell am instrument -w -r -e tama_isolated true -e class "$clazz" "$@" \
         "$target.test/androidx.test.runner.AndroidJUnitRunner" > "$raw/$label.log" 2>&1 || run_status=$?
     python3 - "$raw/$label.log" "$label" "$run_status" "$out/$label.log" <<'PY' || fail=1
 import re
@@ -120,6 +121,42 @@ PY
     check_fence
 }
 base=io.github.nanomuse.isolated
+target=ai.tama.assistant.tamav2test
+run_test "$target" "$base.MultiReferenceEditInstrumentedTest" multi-reference
+run_test "$target" "$base.BrowserChatInstrumentedTest#urlAndSearchUseTheInternalBrowserAndReadActualLoopbackPages" browser-loopback
+run_test "$target" "$base.BrowserGuardInstrumentedTest" browser-guard
+
+# The normal loopback suite never has a reverse port. The optional public
+# test gets its own bounded, single-origin TLS tunnel after the loopback checks.
+# IPv4/IPv6 guest fences stay installed; no provider credentials or general proxy.
+run_public_browser() (
+    fail=0
+    check_fence || exit 1
+    reverse=$(adb_guest reverse --list) || exit 1
+    [[ -z "$reverse" ]] || exit 1
+    timeout 210 python3 scripts/android/pypi-webview-probe.py "$raw/pypi.port" "$raw/pypi.transferred" &
+    relay=$!
+    proxy=''
+    trap 'if [[ -n "$proxy" ]]; then adb_guest reverse --remove "tcp:$proxy" >/dev/null 2>&1; fi; kill "$relay" 2>/dev/null || true' EXIT
+    for ((attempt=0; attempt<30; attempt++)); do
+        [[ ! -s "$raw/pypi.port" ]] || break
+        kill -0 "$relay" 2>/dev/null || exit 1
+        sleep .2
+    done
+    proxy=$(<"$raw/pypi.port")
+    [[ $proxy =~ ^[0-9]{4,5}$ && $proxy -ge 1024 && $proxy -le 65535 ]] || exit 1
+    adb_guest reverse --no-rebind "tcp:$proxy" "tcp:$proxy" >/dev/null 2>&1 || exit 1
+    run_test "$target" "$base.BrowserChatInstrumentedTest#publicHttpsReadsPyPiThroughOneOriginTunnel" browser-public -e tama_pypi_proxy "$proxy"
+    [[ -f "$raw/pypi.transferred" ]] || exit 1
+    echo 'public_tls_origin=pypi.org (WebView through restricted TLS tunnel)' >> "$out/device.log"
+    exit "$fail"
+)
+if [[ ${TAMA_PYPI_WEBVIEW_PROBE:-false} == true ]]; then
+    run_public_browser || fail=1
+    reverse=$(adb_guest reverse --list) || exit 1
+    [[ -z "$reverse" ]] || exit 1
+fi
+
 run_test ai.tama.assistant.tamav2test "$base.ReferenceEditJourneyInstrumentedTest" reference
 run_test ai.tama.assistant.tamav2test "$base.ReferenceEditScreenInstrumentedTest" screen
 run_test ai.tama.assistant.tamav2test "$base.AgnesQuickTestInstrumentedTest" quick-image
@@ -170,10 +207,13 @@ PY
 }
 # The reopen probe is written only on the scroll-recovery path. The final
 # reopened capture is mandatory; the debugging probe stays in the guest.
-for name in screen-steps.log quick-image-steps.log reference-auto.png reference-approval.png reference-result.png \
+for name in multi-reference-steps.log browser-loopback-steps.log screen-steps.log quick-image-steps.log reference-auto.png reference-approval.png reference-result.png \
     reference-reopened.png reference-setting-result.png generation-result.png quick-image-result.png; do
     copy_evidence ai.tama.assistant.tamav2test "$name"
 done
+if [[ ${TAMA_PYPI_WEBVIEW_PROBE:-false} == true ]]; then
+    copy_evidence "$target" browser-public-steps.log
+fi
 copy_evidence ai.tama.assistant normal-chat.png
 check_fence
 echo 'egress_fence_after_tests=pass' >> "$out/device.log"

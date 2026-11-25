@@ -24,7 +24,7 @@ internal interface MediaPermissionObservation : AutoCloseable {
 internal fun interface MediaImageGate {
     suspend fun allow(endpoint: ImageGen.Endpoint, prompt: String, size: String, sessionId: String?, freshApproval: Boolean): Boolean
 
-    suspend fun allowWithReference(endpoint: ImageGen.Endpoint, prompt: String, size: String, sessionId: String, preview: Bitmap): Boolean =
+    suspend fun allowWithReference(endpoint: ImageGen.Endpoint, prompt: String, size: String, sessionId: String, previews: List<Bitmap>): Boolean =
         allow(endpoint, prompt, size, sessionId, freshApproval = true)
 
     // Fail closed if another implementation forgets to support transport revalidation.
@@ -56,11 +56,11 @@ internal class AndroidMediaImageGate(
     override suspend fun allow(endpoint: ImageGen.Endpoint, prompt: String, size: String, sessionId: String?, freshApproval: Boolean): Boolean =
         request(endpoint, prompt, size, sessionId, freshApproval)
 
-    override suspend fun allowWithReference(endpoint: ImageGen.Endpoint, prompt: String, size: String, sessionId: String, preview: Bitmap): Boolean =
-        request(endpoint, prompt, size, sessionId, freshApproval = true, referencePreview = preview)
+    override suspend fun allowWithReference(endpoint: ImageGen.Endpoint, prompt: String, size: String, sessionId: String, previews: List<Bitmap>): Boolean =
+        request(endpoint, prompt, size, sessionId, freshApproval = true, referencePreviews = previews)
 
     private suspend fun request(endpoint: ImageGen.Endpoint, prompt: String, size: String, sessionId: String?,
-                                freshApproval: Boolean, referencePreview: Bitmap? = null): Boolean {
+                                freshApproval: Boolean, referencePreviews: List<Bitmap> = emptyList()): Boolean {
         val sid = sessionId ?: OffloadPermissionManager.OFFLOAD_GLOBAL_SESSION_ID
         // This is assessed, not executed. Quoting makes the assessment match the
         // shell CLI without treating the user's description as command syntax.
@@ -85,7 +85,7 @@ internal class AndroidMediaImageGate(
         val approved = withTimeoutOrNull(permissionTimeoutMs) {
             OffloadPermissionManager.checkPermission(
                 IMAGE_PERMISSION, title, sid, requireFreshApproval = freshApproval, grantScope = scope,
-                referencePreview = referencePreview,
+                referencePreviews = referencePreviews,
             )
         } ?: false
         // A credential or route can change while a dialog is visible. An answer

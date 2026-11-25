@@ -1445,7 +1445,7 @@
     <string name="nm_agnes_image_server">El servidor de Agnes informó de un error. El resultado no se ha confirmado y no se repitió la solicitud.</string>
     <string name="nm_agnes_image_non_json">Agnes no devolvió una respuesta de la API de imágenes. El resultado no se ha confirmado y no se repitió la solicitud.</string>
     <string name="nm_agnes_image_retry_after">Agnes indica una espera de %1$d segundos.</string>
-    <string name="nm_agnes_reference_send_once">Enviar la foto original a Agnes una vez. Tamaño solicitado: %1$s.</string>
+    <string name="nm_agnes_reference_send_once">Enviar las referencias originales a Agnes en una sola solicitud. Tamaño solicitado: %1$s.</string>
     <string name="nm_reference_edit_how">Puedes editar una foto de este chat. Indica qué cambiar, por ejemplo: «Pon a la misma modelo en otro lugar». Si la aplicación no identifica una sola foto, abre la que quieras y pulsa Usar como referencia. Revisa la foto y permite una edición solo si aceptas un posible cargo. No se envió ninguna imagen para responder a esta pregunta.</string>
     <string name="nm_image_price_explanation">El permiso para la selección automática permite que la aplicación elija el modelo, pero no confirma el precio. El chat de texto gratuito no implica que leer o editar imágenes sea gratis. Consulta el precio con el proveedor antes de permitir una solicitud de imagen. El aviso no es un cargo. No se envió ninguna solicitud para dar esta explicación.</string>
     <string name="nm_image_read_previous">Para describir lo que aparece en la foto, adjúntala en un mensaje nuevo que pida una descripción. Las imágenes anteriores no se envían automáticamente para analizarlas.</string>
@@ -1453,9 +1453,10 @@
     <string name="nm_reference_edit_describe_change">Indica qué cambiar en la foto seleccionada o quítala para enviar un mensaje de chat. No se envió ninguna imagen.</string>
     <string name="nm_reference_edit_use_chat_photo">Usar como referencia</string>
     <string name="nm_reference_edit_chat_photo">Foto de este chat</string>
-    <string name="nm_reference_edit_preview">Foto que se enviará para esta edición</string>
+    <string name="nm_reference_edit_preview">Fotos de referencia en orden de envío</string>
     <string name="nm_reference_edit_title">Editar con referencia</string>
-    <string name="nm_reference_edit_attachment">Adjunta una sola imagen original legible en PNG, JPEG o WebP a este mensaje. No se envió ninguna solicitud de edición.</string>
+    <string name="nm_reference_edit_attachment">Adjunta una o dos imágenes originales legibles (PNG, JPEG o WebP). No se ha enviado ninguna solicitud de edición.</string>
+    <string name="nm_reference_edit_needs_two">Adjunta las dos fotos en el orden indicado. No se ha enviado ninguna solicitud de edición.</string>
     <string name="nm_reference_edit_route">El modelo de imagen configurado no tiene una ruta confirmada para esta edición con referencia. Revisa el modelo de imagen en Ajustes.</string>
     <string name="nm_reference_edit_cost">El permiso general para solicitudes con coste sin verificar bloqueó esta edición manual. El permiso para rutas automáticas no se aplica. No se envió ninguna edición.</string>
     <string name="nm_reference_edit_diagnostic">Cuando está disponible, la sección de imagen muestra la ruta, los perfiles, los permisos de coste y el resultado del mismo intento.</string>

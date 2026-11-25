@@ -1441,7 +1441,7 @@
     <string name="nm_agnes_image_server">Server Agnes melaporkan kesalahan. Hasil belum terkonfirmasi dan permintaan tidak diulangi.</string>
     <string name="nm_agnes_image_non_json">Agnes tidak mengembalikan respons API gambar. Hasil belum terkonfirmasi dan permintaan tidak diulangi.</string>
     <string name="nm_agnes_image_retry_after">Agnes menyarankan untuk menunggu %1$d detik.</string>
-    <string name="nm_agnes_reference_send_once">Kirim foto asli ke Agnes satu kali. Ukuran yang diminta: %1$s.</string>
+    <string name="nm_agnes_reference_send_once">Kirim gambar referensi asli ke Agnes dalam satu permintaan. Ukuran yang diminta: %1$s.</string>
     <string name="nm_reference_edit_how">Anda dapat mengedit foto yang sudah ada di chat ini. Sebutkan apa yang ingin diubah, misalnya: “Tempatkan model yang sama di latar lain.” Jika aplikasi tidak dapat menentukan satu foto, buka foto yang Anda inginkan lalu ketuk Gunakan sebagai referensi. Periksa fotonya dan izinkan satu kali pengeditan jika Anda menerima kemungkinan biaya. Tidak ada gambar yang dikirim untuk menjawab pertanyaan ini.</string>
     <string name="nm_image_price_explanation">Izin pemilihan otomatis memungkinkan aplikasi memilih model, tetapi tidak memastikan harganya. Chat teks gratis tidak berarti membaca atau mengedit gambar juga gratis. Hubungi penyedia untuk memeriksa harga sebelum mengizinkan permintaan gambar. Peringatan ini bukan tagihan. Tidak ada permintaan yang dikirim untuk penjelasan ini.</string>
     <string name="nm_image_read_previous">Untuk mendeskripsikan isi foto, lampirkan foto pada pesan baru yang meminta deskripsi. Foto lama tidak otomatis dikirim untuk dianalisis.</string>
@@ -1449,9 +1449,10 @@
     <string name="nm_reference_edit_describe_change">Sebutkan perubahan yang diinginkan pada foto pilihan, atau hapus foto untuk mengirim pesan chat. Tidak ada gambar yang dikirim.</string>
     <string name="nm_reference_edit_use_chat_photo">Gunakan sebagai referensi</string>
     <string name="nm_reference_edit_chat_photo">Foto dari chat ini</string>
-    <string name="nm_reference_edit_preview">Foto yang akan dikirim untuk pengeditan ini</string>
+    <string name="nm_reference_edit_preview">Foto referensi sesuai urutan pengiriman</string>
     <string name="nm_reference_edit_title">Edit dengan referensi</string>
-    <string name="nm_reference_edit_attachment">Lampirkan satu gambar asli PNG, JPEG, atau WebP yang dapat dibaca pada pesan ini. Permintaan edit tidak dikirim.</string>
+    <string name="nm_reference_edit_attachment">Lampirkan satu atau dua gambar asli yang dapat dibaca (PNG, JPEG, atau WebP). Tidak ada permintaan pengeditan yang dikirim.</string>
+    <string name="nm_reference_edit_needs_two">Lampirkan kedua foto sesuai urutan yang disebutkan. Tidak ada permintaan pengeditan yang dikirim.</string>
     <string name="nm_reference_edit_route">Model gambar yang dipilih tidak memiliki rute terkonfirmasi untuk pengeditan ini. Periksa model gambar di Pengaturan.</string>
     <string name="nm_reference_edit_cost">Izin umum untuk biaya yang belum diverifikasi memblokir edit manual ini. Izin biaya rute otomatis tidak berlaku. Permintaan edit tidak dikirim.</string>
     <string name="nm_reference_edit_diagnostic">Jika tersedia, bagian gambar mencatat rute, profil, izin biaya, dan hasil pada percobaan yang sama.</string>

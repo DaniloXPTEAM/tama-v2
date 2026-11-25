@@ -702,11 +702,14 @@ class MediaOffloadImageTest {
             approvalCount++
             allowEdit
         }
-        suspend fun run(count: Int = 1, input: ReferenceEditAttachment.Saved? = attachment, freeOnly: Boolean = false,
+        fun storeReference(name: String, content: ByteArray = editedBytes) = checkNotNull(ReferenceEditAttachment.store(
+            MediaStore(context()), sid, name, "image/png", content.inputStream(),
+        ))
+        suspend fun run(input: List<ReferenceEditAttachment.Saved> = listOf(attachment), freeOnly: Boolean = false,
                         gate: MediaImageGate = this.gate): ReferenceImageEditor.Result {
-            val intent = checkNotNull(ReferenceEditIntent.select(caption, count > 0, true, true))
+            val intent = checkNotNull(ReferenceEditIntent.select(caption, hasImage = true, person = true, parallelTest = true))
             return ReferenceImageEditor(context(), service, gate, decodable = { decode })
-                .run(sid, intent.prompt, count, input, freeOnly, DiagnosticReport.SelectedProfile.AUTO) { evidence = it }
+                .run(sid, intent, input, freeOnly, DiagnosticReport.SelectedProfile.AUTO) { evidence = it }
         }
     }
 
@@ -715,16 +718,16 @@ class MediaOffloadImageTest {
         return ReferenceFixture(model, caption)
     }
 
-    @Test fun `T01 an edit needs one new readable and unmodified session attachment`() = runBlocking {
+    @Test fun `T01 an edit needs one or two readable owned originals`() = runBlocking {
         val fixture = referenceFixture()
         val blocked = ReferenceImageEditor.Result.Blocked(R.string.nm_reference_edit_attachment)
-        assertEquals(blocked, fixture.run(0, null))
-        assertEquals(blocked, fixture.run(2))
-        assertEquals(blocked, fixture.run(input = fixture.attachment.copy(ref = fixture.attachment.ref.copy(relativePath = "../reference.png"))))
+        assertEquals(blocked, fixture.run(emptyList()))
+        assertEquals(blocked, fixture.run(List(3) { fixture.attachment }))
+        assertEquals(blocked, fixture.run(listOf(fixture.attachment.copy(ref = fixture.attachment.ref.copy(relativePath = "../reference.png")))))
         val otherSession = fixture.original.parentFile!!.parentFile!!.resolve("other/reference.png")
         otherSession.parentFile!!.mkdirs()
         otherSession.writeBytes(fixture.bytes)
-        assertEquals(blocked, fixture.run(input = fixture.attachment.copy(original = otherSession)))
+        assertEquals(blocked, fixture.run(listOf(fixture.attachment.copy(original = otherSession))))
         fixture.original.delete()
         assertEquals(blocked, fixture.run())
         fixture.original.writeBytes(fixture.bytes)
@@ -880,6 +883,47 @@ class MediaOffloadImageTest {
         checkReferenceWire(referenceFixture(), chatFreeOnly = false)
     }
 
+    @Test fun `two originals reach each Agnes editor once and in draft order`() = runBlocking {
+        val caption = "Põe a modelo da primeira foto no cenário da segunda foto"
+        for (model in listOf(AgnesImages.DEFAULT, AgnesImages.FLASH_20)) {
+            val fixture = referenceFixture(model, caption)
+            val scene = fixture.storeReference("scene.png")
+            checkReferenceWire(fixture, chatFreeOnly = true, originals = listOf(fixture.attachment, scene))
+            assertEquals(0, fixture.base.generateCalls)
+        }
+    }
+
+    @Test fun `invalid or changed second original never submits the first alone`() = runBlocking {
+        val fixture = referenceFixture(caption = "Use a modelo da primeira imagem no cenário da segunda imagem")
+        val scene = fixture.storeReference("scene.png")
+        val originals = listOf(fixture.attachment, scene)
+        assertEquals(R.string.nm_reference_edit_attachment, (fixture.run() as ReferenceImageEditor.Result.Blocked).message)
+        val invalid = "not an image".toByteArray()
+        scene.original.writeBytes(invalid)
+        assertEquals(R.string.nm_agnes_image_reference_format, (fixture.run(originals) as ReferenceImageEditor.Result.Blocked).message)
+        assertEquals(0, fixture.approvalCount)
+        scene.original.writeBytes(fixture.editedBytes)
+        val swap = testGate { _, _, _, _, _ -> scene.original.writeBytes(fixture.bytes); true }
+        assertEquals(R.string.nm_reference_edit_attachment, (fixture.run(originals, gate = swap) as ReferenceImageEditor.Result.Blocked).message)
+        assertEquals(0, fixture.editorPostCount)
+        assertEquals(DispatchEvidence.NOT_SENT, fixture.evidence?.dispatch)
+        assertEquals(0, fixture.base.generateCalls)
+    }
+
+    @Test fun `Studio per-file limit is also used when confirming the original bytes`() = runBlocking {
+        val fixture = referenceFixture()
+        // Bounds are exercised here with a decoder stub; the normal PNG tests
+        // separately check UI decoding. The width/height and lead bytes are intact.
+        val boundary = fixture.storeReference("large.png", fixture.bytes.copyOf(AgnesImages.STUDIO_REFERENCE_BYTES))
+        assertTrue(fixture.run(listOf(fixture.attachment, boundary)) is ReferenceImageEditor.Result.Saved)
+        assertEquals(1, fixture.editorPostCount)
+        assertEquals(AgnesImages.STUDIO_REFERENCE_BYTES, fixture.seen[1].size)
+        val tooLarge = fixture.storeReference("too-large.png", fixture.bytes.copyOf(AgnesImages.STUDIO_REFERENCE_BYTES + 1))
+        assertEquals(R.string.nm_agnes_image_reference_size,
+            (fixture.run(listOf(fixture.attachment, tooLarge)) as ReferenceImageEditor.Result.Blocked).message)
+        assertEquals(1, fixture.editorPostCount)
+    }
+
     @Test fun `reported setting edit needs Studio approval not confirmed free chat pricing`() = runBlocking {
         val fixture = referenceFixture(caption = reportedSettingEdit)
         fixture.base.mode = true
@@ -897,7 +941,10 @@ class MediaOffloadImageTest {
         assertEquals(0, fixture.base.generateCalls)
     }
 
-    private suspend fun checkReferenceWire(fixture: ReferenceFixture, chatFreeOnly: Boolean) {
+    private suspend fun checkReferenceWire(
+        fixture: ReferenceFixture, chatFreeOnly: Boolean, originals: List<ReferenceEditAttachment.Saved> = listOf(fixture.attachment),
+    ) {
+        val exact = originals.map { it.original.readBytes() }
         MockWebServer().use { server ->
             server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
             val http = OkHttpClient.Builder().proxy(java.net.Proxy.NO_PROXY).addInterceptor { chain ->
@@ -910,11 +957,11 @@ class MediaOffloadImageTest {
                 .put("b64_json", Base64.getEncoder().encodeToString(fixture.editedBytes)))).toString()))
             fixture.allowEdit = false
             assertEquals(R.string.nm_image_permission_needed,
-                (fixture.run(freeOnly = chatFreeOnly) as ReferenceImageEditor.Result.Blocked).message)
+                (fixture.run(originals, freeOnly = chatFreeOnly) as ReferenceImageEditor.Result.Blocked).message)
             assertEquals(1, fixture.approvalCount)
             assertEquals(0, server.requestCount)
             fixture.allowEdit = true
-            val result = fixture.run(freeOnly = chatFreeOnly) as ReferenceImageEditor.Result.Saved
+            val result = fixture.run(originals, freeOnly = chatFreeOnly) as ReferenceImageEditor.Result.Saved
             assertEquals(2, fixture.approvalCount)
             val request = checkNotNull(server.takeRequest(2, java.util.concurrent.TimeUnit.SECONDS))
             assertEquals("POST", request.method)
@@ -933,9 +980,14 @@ class MediaOffloadImageTest {
                 assertFalse(json.has("image"))
                 extra.getJSONArray("image")
             }
-            assertEquals(1, references.length())
-            assertArrayEquals(fixture.bytes, Base64.getDecoder().decode(references.getString(0).substringAfter(',')))
-            assertArrayEquals(fixture.bytes, fixture.seen.single())
+            assertEquals(exact.size, references.length())
+            exact.forEachIndexed { index, bytes ->
+                val encoded = references.getString(index)
+                assertTrue(encoded.startsWith("data:image/png;base64,"))
+                assertArrayEquals(bytes, Base64.getDecoder().decode(encoded.substringAfter(',')))
+                assertArrayEquals(bytes, fixture.seen[index])
+                assertArrayEquals(bytes, originals[index].original.readBytes())
+            }
             assertEquals(1, server.requestCount)
             val shown = fixture.root.resolve(result.markdown.substringAfter("minis://attachments/").substringBefore(')'))
             assertTrue(result.markdown.startsWith("![](minis://attachments/"))

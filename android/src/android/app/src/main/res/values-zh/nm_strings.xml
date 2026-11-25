@@ -1418,7 +1418,7 @@
     <string name="nm_agnes_image_server">Agnes 服务器报告故障。结果尚未确认，应用未重发请求。</string>
     <string name="nm_agnes_image_non_json">Agnes 未返回图像 API 响应。结果尚未确认，应用未重发请求。</string>
     <string name="nm_agnes_image_retry_after">Agnes 提示等待 %1$d 秒。</string>
-    <string name="nm_agnes_reference_send_once">将原始照片发送给 Agnes 一次。请求尺寸：%1$s。</string>
+    <string name="nm_agnes_reference_send_once">在一次请求中将原始参考图片发送给 Agnes。请求尺寸：%1$s。</string>
     <string name="nm_reference_edit_how">可以编辑此对话中的照片。请说明想改什么，例如：“把同一位模特放到另一个场景中”。如果应用无法确定是哪张照片，请打开想用的那一张，点按“用作参考图”。请核对照片，接受可能产生的费用后再单次授权。回答这个问题没有发送照片。</string>
     <string name="nm_image_price_explanation">自动选择权限只允许应用选择模型，并不确认价格。免费文字聊天不代表图片识别或编辑也免费。允许发送图片请求前，请向服务提供方确认价格。提示不是扣费，回答这个问题没有发出请求。</string>
     <string name="nm_image_read_previous">如需描述照片内容，请在新的阅读请求中附上照片。应用不会自动发送之前的图片进行分析。</string>
@@ -1426,9 +1426,10 @@
     <string name="nm_reference_edit_describe_change">请说明要怎样修改选中的照片，或移除照片后发送聊天消息。没有发送图片。</string>
     <string name="nm_reference_edit_use_chat_photo">用作参考图</string>
     <string name="nm_reference_edit_chat_photo">此对话中的照片</string>
-    <string name="nm_reference_edit_preview">本次编辑将发送的照片</string>
+    <string name="nm_reference_edit_preview">将按以下顺序发送参考照片</string>
     <string name="nm_reference_edit_title">按参考图编辑</string>
-    <string name="nm_reference_edit_attachment">请在这条消息中附上一张可读取的 PNG、JPEG 或 WebP 原图。未发送编辑请求。</string>
+    <string name="nm_reference_edit_attachment">请附上一张或两张可读取的原始图片（PNG、JPEG 或 WebP）。未发送编辑请求。</string>
+    <string name="nm_reference_edit_needs_two">请按描述中的顺序附上两张照片。未发送编辑请求。</string>
     <string name="nm_reference_edit_route">当前图像模型没有已确认的参考图编辑路线。请在设置中检查图像模型。</string>
     <string name="nm_reference_edit_cost">此手动编辑被费用未验证请求的通用权限拦截。自动路线的费用权限不适用。未发送编辑请求。</string>
     <string name="nm_reference_edit_diagnostic">如有图像诊断，本节显示同一次尝试记录的路线、对话配置、费用权限和结果。</string>

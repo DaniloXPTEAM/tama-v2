@@ -11,6 +11,7 @@ import ai.tama.diagnostics.DiagnosticReport.ImageRoute
 import ai.tama.diagnostics.DiagnosticReport.ImageStage
 import ai.tama.net.NativeOffloadSession
 import ai.tama.pricing.ModelCostGuard
+import ai.tama.router.Shortcut
 import com.openminis.app.BuildConfig
 import com.openminis.app.R
 import com.openminis.app.tools.ToolExecutionResult
@@ -21,6 +22,8 @@ import io.github.nanomuse.avatar.ImageGen
 import io.github.nanomuse.media.MediaOffloadHandler
 import java.io.DataInputStream
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -45,13 +48,14 @@ internal class ReferenceImageEditor(
 
     /** [chatFreeOnly] describes the conversation, not the independently approved edit. */
     suspend fun run(
-        sessionId: String, prompt: String, attachedImageCount: Int, source: ReferenceEditAttachment.Saved?, chatFreeOnly: Boolean,
+        sessionId: String, edit: Shortcut.ReferenceEdit, sources: List<ReferenceEditAttachment.Saved>, chatFreeOnly: Boolean,
         profile: DiagnosticReport.SelectedProfile = DiagnosticReport.SelectedProfile.UNAVAILABLE,
         showReferencePreview: Boolean = false,
         onSelection: (LocalEligibility) -> Unit = {},
         onEvidence: (ImageAttempt) -> Unit = {},
     ): Result = withContext(Dispatchers.IO) {
         if (BuildConfig.APPLICATION_ID != "ai.tama.assistant.tamav2test") return@withContext failed()
+        val prompt = edit.prompt
         val managedFreeAtStart = CliImageScope.freeDuringTurn(sessionId)
         val revision = images.automaticPolicyRevision()
         val automatic = images.automatic()
@@ -88,34 +92,41 @@ internal class ReferenceImageEditor(
         val account = images.accountRevision()
         val owner = currentCoroutineContext()
         val attachments = File(context.filesDir.canonicalFile, "minis-sessions/$sessionId/attachments")
-        val original = source?.original?.absoluteFile ?: return@withContext missingFile()
-        if (attachedImageCount != 1) return@withContext missingFile()
+        if (edit.minimumReferences !in 1..ReferenceEditAttachment.MAX_COUNT ||
+            sources.size !in edit.minimumReferences..ReferenceEditAttachment.MAX_COUNT) return@withContext missingFile()
         val media = File(context.filesDir.canonicalFile, "media")
-        val expected = media.resolve(source.ref.relativePath)
-        fun originalIsOwned() = original.canonicalFile == expected && expected.toPath().normalize() == expected.toPath() &&
-            expected.toPath().startsWith(media.toPath()) && expected.parentFile?.name == sessionId &&
-            original.isFile && original.canRead()
-        val reference = try {
-            if (!originalIsOwned()) return@withContext missingFile()
-            val length = original.length()
-            if (length > AgnesImages.STUDIO_REFERENCE_BYTES) return@withContext missingFile(R.string.nm_agnes_image_reference_size)
-            if (length < 12) return@withContext missingFile(R.string.nm_agnes_image_reference_format)
-            // Bounded exact read. A concurrent extension/truncation is not another reference.
-            val bytes = ByteArray(length.toInt())
-            DataInputStream(original.inputStream()).use { input ->
-                input.readFully(bytes)
-                if (input.read() != -1) return@withContext missingFile()
-            }
-            if (AgnesImages.mimeType(bytes) == null || !decodable(original)) {
-                return@withContext missingFile(R.string.nm_agnes_image_reference_format)
-            }
-            bytes
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            return@withContext missingFile()
+        fun originalIsOwned(source: ReferenceEditAttachment.Saved): Boolean {
+            val original = source.original.absoluteFile
+            val expected = media.resolve(source.ref.relativePath)
+            return original.canonicalFile == expected && expected.toPath().normalize() == expected.toPath() &&
+                expected.toPath().startsWith(media.toPath()) && expected.parentFile?.name == sessionId &&
+                original.isFile && original.canRead()
         }
-        val digest = MessageDigest.getInstance("SHA-256").digest(reference)
+        val originals = sources.toList()
+        val referenceBytes = originals.map { source ->
+            owner.ensureActive()
+            try {
+                if (!originalIsOwned(source)) return@withContext missingFile()
+                val length = source.original.length()
+                if (length > AgnesImages.STUDIO_REFERENCE_BYTES) return@withContext missingFile(R.string.nm_agnes_image_reference_size)
+                if (length < 12) return@withContext missingFile(R.string.nm_agnes_image_reference_format)
+                // Bounded exact read. A concurrent extension/truncation is not another reference.
+                val bytes = ByteArray(length.toInt())
+                DataInputStream(Files.newInputStream(source.original.toPath(), LinkOption.NOFOLLOW_LINKS)).use { input ->
+                    input.readFully(bytes)
+                    if (input.read() != -1) return@withContext missingFile()
+                }
+                if (AgnesImages.mimeType(bytes) == null || !decodable(source.original)) {
+                    return@withContext missingFile(R.string.nm_agnes_image_reference_format)
+                }
+                bytes
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@withContext missingFile()
+            }
+        }
+        val digests = referenceBytes.map { MessageDigest.getInstance("SHA-256").digest(it) }
         owner.ensureActive()
         stage(ImageStage.EDITOR_SELECTION)
         val scope = try {
@@ -161,7 +172,7 @@ internal class ReferenceImageEditor(
         }
 
         val studio21 = AgnesImages.studio21(endpoint.instance, endpoint.model)
-        if (!studio21 && reference.size > AgnesImages.MAX_REFERENCE_BYTES)
+        if (!studio21 && referenceBytes.any { it.size > AgnesImages.MAX_REFERENCE_BYTES })
             return@withContext missingFile(R.string.nm_agnes_image_reference_size)
         images.referenceProblem(endpoint)?.let { return@withContext noRoute(it.message) }
         selectedRoute = io.github.nanomuse.net.ProviderReach.redactedText(
@@ -202,12 +213,18 @@ internal class ReferenceImageEditor(
                 consent: AgnesImageConsent, beforeRequest: (() -> Unit)?,
             ): MediaPicture {
                 current()
-                if (references.singleOrNull() !== reference) {
+                if (references.size != referenceBytes.size || references.indices.any { references[it] !== referenceBytes[it] }) {
                     referenceChanged = true
                     throw ImageDispatch.AuthorizationChanged()
                 }
                 return images.scopedAgnes(endpoint, references, prompt, size, consent) {
-                    val unchanged = runCatching { originalIsOwned() && fingerprint(original)?.contentEquals(digest) == true }.getOrDefault(false)
+                    val unchanged = originals.indices.all { i ->
+                        owner.ensureActive()
+                        runCatching {
+                            originalIsOwned(originals[i]) &&
+                                fingerprint(originals[i].original, referenceBytes[i].size)?.contentEquals(digests[i]) == true
+                        }.getOrDefault(false)
+                    }
                     if (!unchanged) {
                         referenceChanged = true
                         throw ImageDispatch.AuthorizationChanged()
@@ -222,16 +239,17 @@ internal class ReferenceImageEditor(
                 }
             }
         }
-        // For a conversation image, the permission UI shows pixels sampled from the
-        // very bytes passed to the transport, not a second, possibly changed file read.
-        val preview = if (showReferencePreview) preview(reference)
-            ?: return@withContext missingFile(R.string.nm_agnes_image_reference_format) else null
+        // Display every original, in wire order, sampled from the exact bytes
+        // being authorized. Never produce a partial preview or read a different file.
+        val previews = if (showReferencePreview) referenceBytes.map { bytes ->
+            preview(bytes) ?: return@withContext missingFile(R.string.nm_agnes_image_reference_format)
+        } else emptyList()
         val witnessedGate = object : MediaImageGate by permission {
             override suspend fun allow(endpoint: ImageGen.Endpoint, prompt: String, size: String,
                                        sessionId: String?, freshApproval: Boolean): Boolean {
                 check(freshApproval)
                 record(evidence.copy(stage = ImageStage.OPERATION_APPROVAL, approval = ImageApproval.CHECKING))
-                val allowed = if (preview != null) permission.allowWithReference(endpoint, prompt, size, checkNotNull(sessionId), preview)
+                val allowed = if (previews.isNotEmpty()) permission.allowWithReference(endpoint, prompt, size, checkNotNull(sessionId), previews)
                     else permission.allow(endpoint, prompt, size, sessionId, freshApproval)
                 record(evidence.copy(
                     stage = if (allowed) ImageStage.BEFORE_SEND else ImageStage.OPERATION_APPROVAL,
@@ -243,7 +261,7 @@ internal class ReferenceImageEditor(
         val result = try {
             stage(ImageStage.BEFORE_SEND)
             current()
-            MediaOffloadHandler(context, pinned, witnessedGate).editChatReference(prompt, reference, sessionId, sessionRestricted)
+            MediaOffloadHandler(context, pinned, witnessedGate).editChatReference(prompt, referenceBytes, sessionId, sessionRestricted)
         } catch (e: CancellationException) {
             throw e
         } catch (_: ImageDispatch.AuthorizationChanged) {
@@ -309,19 +327,19 @@ internal class ReferenceImageEditor(
             return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
         }
 
-        private fun fingerprint(file: File): ByteArray? {
+        private fun fingerprint(file: File, expectedLength: Int): ByteArray? {
             val hash = MessageDigest.getInstance("SHA-256")
-            file.inputStream().use { input ->
+            Files.newInputStream(file.toPath(), LinkOption.NOFOLLOW_LINKS).use { input ->
                 var count = 0
                 val buffer = ByteArray(8192)
                 while (true) {
                     val n = input.read(buffer)
                     if (n < 0) break
                     count += n
-                    if (count > AgnesImages.MAX_REFERENCE_BYTES) return null
+                    if (count > expectedLength) return null
                     hash.update(buffer, 0, n)
                 }
-                if (count == 0) return null
+                if (count != expectedLength) return null
             }
             return hash.digest()
         }

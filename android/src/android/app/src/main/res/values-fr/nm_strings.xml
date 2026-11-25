@@ -1446,7 +1446,7 @@
     <string name="nm_agnes_image_server">Le serveur d’Agnes a signalé une erreur. Le résultat n’est pas confirmé et la requête n’a pas été répétée.</string>
     <string name="nm_agnes_image_non_json">Agnes n’a pas renvoyé de réponse de l’API d’images. Le résultat n’est pas confirmé et la requête n’a pas été répétée.</string>
     <string name="nm_agnes_image_retry_after">Agnes indique un délai d’attente de %1$d secondes.</string>
-    <string name="nm_agnes_reference_send_once">Envoyer la photo originale une fois à Agnes. Dimensions demandées : %1$s.</string>
+    <string name="nm_agnes_reference_send_once">Envoyer les références originales à Agnes en une seule demande. Taille demandée : %1$s.</string>
     <string name="nm_reference_edit_how">Vous pouvez modifier une photo de cette conversation. Indiquez quoi changer, par exemple : « Placez le même mannequin dans un autre décor. » Si l’application ne peut pas identifier une seule photo, ouvrez celle qui vous intéresse puis touchez Utiliser comme référence. Vérifiez la photo et autorisez une seule modification si vous acceptez le risque de frais. Aucune image n’a été envoyée pour répondre à cette question.</string>
     <string name="nm_image_price_explanation">L’autorisation de la sélection automatique permet à l’application de choisir le modèle. Elle ne confirme pas le prix. Une conversation textuelle gratuite ne rend pas gratuites la lecture ou la modification des images. Vérifiez le prix auprès du fournisseur avant d’autoriser la demande. Cet avertissement n’est pas un débit. Aucune demande n’a été envoyée pour cette explication.</string>
     <string name="nm_image_read_previous">Pour faire décrire la photo, joignez-la à un nouveau message demandant une description. Les images précédentes ne sont pas envoyées automatiquement pour analyse.</string>
@@ -1454,9 +1454,10 @@
     <string name="nm_reference_edit_describe_change">Indiquez quoi changer dans la photo sélectionnée ou retirez-la pour envoyer un message. Aucune image n’a été envoyée.</string>
     <string name="nm_reference_edit_use_chat_photo">Utiliser comme référence</string>
     <string name="nm_reference_edit_chat_photo">Photo de cette conversation</string>
-    <string name="nm_reference_edit_preview">Photo qui sera envoyée pour cette modification</string>
+    <string name="nm_reference_edit_preview">Photos de référence dans l’ordre d’envoi</string>
     <string name="nm_reference_edit_title">Modifier avec une référence</string>
-    <string name="nm_reference_edit_attachment">Joignez une seule image originale lisible en PNG, JPEG ou WebP à ce message. Aucune demande de modification n’a été envoyée.</string>
+    <string name="nm_reference_edit_attachment">Joignez une ou deux images originales lisibles (PNG, JPEG ou WebP). Aucune demande de retouche n’a été envoyée.</string>
+    <string name="nm_reference_edit_needs_two">Joignez les deux photos dans l’ordre indiqué. Aucune demande de retouche n’a été envoyée.</string>
     <string name="nm_reference_edit_route">Le modèle d’image configuré n’a pas de route confirmée pour cette modification. Vérifiez le modèle dans les paramètres.</string>
     <string name="nm_reference_edit_cost">L’autorisation générale liée aux coûts non vérifiés a bloqué cette modification manuelle. L’autorisation des routes automatiques ne s’applique pas. Aucune demande n’a été envoyée.</string>
     <string name="nm_reference_edit_diagnostic">Si disponible, la section image indique la route, les profils, les autorisations de coût et le résultat de la même tentative.</string>

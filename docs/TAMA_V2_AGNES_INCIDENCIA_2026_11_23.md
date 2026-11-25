@@ -1,5 +1,7 @@
 # Agnes Image 2.1 Flash: homologação física reprovada
 
+Para a revisão posterior que suporta duas fotos, veja [navegador e referências](TAMA_V2_NAVEGADOR_E_REFERENCIAS.md). Esta página registra o comportamento e os testes da rodada anterior.
+
 **Incidência crítica aberta.** Relato do proprietário de 23/11/2026, POCO Android, TAMA V2 Test `1.0.9-tama.1-teste.5`, referência [`196d171`](https://github.com/DaniloXPTEAM/tama-v2/commit/196d171). A evidência física prevalece sobre os CIs anteriores: o cenário abaixo não foi aprovado e não há prova de envio à Agnes.
 
 ## Cenário exato relatado

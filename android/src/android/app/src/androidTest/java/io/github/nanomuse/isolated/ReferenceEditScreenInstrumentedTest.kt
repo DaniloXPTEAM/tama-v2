@@ -117,6 +117,7 @@ class ReferenceEditScreenInstrumentedTest {
         val pickerFiles = File(context.cacheDir, "shared").apply { check(isDirectory || mkdirs()) }
         val photo = File.createTempFile("synthetic-portrait-", ".png", pickerFiles).apply { writeBytes(original) }
         val photoUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photo)
+        val queueScene = File.createTempFile("synthetic-second-", ".png", pickerFiles).apply { writeBytes(edited) }
         val settingCaption = "use a mesma modelo com a mesma roupa em outro ambiente"
         val wardrobeCaption = "mantenha a mesma modelo use só a roupa  para saia branca e top"
         val poseCaption = "mantenha a mesma modelo e faca ela em pé de saia branca e top"
@@ -138,7 +139,7 @@ class ReferenceEditScreenInstrumentedTest {
         }
         val caption = "recria a imagem com a modelo em pé e usando biquíni"
         val stopCaption = "Troque a roupa por um casaco verde."
-        val queueCaption = "Troque a roupa por um colete azul."
+        val queueCaption = "Coloque a modelo da primeira foto no cenário da segunda foto."
         val heldBeforeSend = AtomicBoolean(false)
         val editor = ProviderInstance(UUID.randomUUID().toString(), "Agnes fixture", ProviderType.openAI,
             ProviderCredential.apiKey, customBaseURL = ProviderEndpoints.AGNES_BASE)
@@ -343,14 +344,19 @@ class ReferenceEditScreenInstrumentedTest {
                         allowOnce()
                         compose.waitUntil(15_000) { heldBeforeSend.get() && permission.pendingRequest.value == null }
                         sharePhoto(vm)
+                        compose.runOnIdle { vm.addAttachment(InputAttachment(fileName = "scene.png", uri = Uri.fromFile(queueScene),
+                            mimeType = "image/png", kind = InputAttachment.Kind.IMAGE)) }
                         submit(vm, "$queueCaption\n")
                         val queued = vm.promptQueue.value.single()
                         assertEquals(queueCaption, queued.text)
                         assertEquals(queueCaption, queued.referenceEdit?.prompt)
+                        assertEquals(2, queued.referenceEdit?.minimumReferences)
+                        assertEquals(Uri.fromFile(queueScene), queued.attachments[1].uri)
                         assertFalse(vm.hasInjectedShareContent.value)
                         compose.onNodeWithContentDescription("Stop").assertIsDisplayed().performClick()
                         val next = waitPermission()
                         assertTrue(next.oneTimeOnly)
+                        assertEquals(2, next.referencePreviews.size)
                         assertNotEquals(stopped.requestId, next.requestId)
                         assertEquals(queueCaption, vm.messages.value.last { it.isLocalReferenceEdit }.content)
                         assertTrue(vm.promptQueue.value.isEmpty())
@@ -369,7 +375,13 @@ class ReferenceEditScreenInstrumentedTest {
                         val rows = reopened.messages.value
                         val originals = rows.filter { it.isLocalReferenceEdit }
                         assertEquals(listOf(caption, stopCaption, queueCaption), originals.map { it.content })
-                        originals.forEach { assertArrayEquals(original, File(checkNotNull(it.imageUris.single().path)).readBytes()) }
+                        originals.forEach { row ->
+                            val expected = if (row.content == queueCaption) listOf(original, edited) else listOf(original)
+                            assertEquals(expected.size, row.imageUris.size)
+                            expected.forEachIndexed { i, bytes ->
+                                assertArrayEquals(bytes, File(checkNotNull(row.imageUris[i].path)).readBytes())
+                            }
+                        }
                         assertArrayEquals(original, photo.readBytes())
                         val saved = rows.single { it.role == "assistant" && it.content.startsWith("![](") }
                         val url = saved.content.substringAfter("![](").substringBefore(')')
@@ -697,9 +709,9 @@ class ReferenceEditScreenInstrumentedTest {
                         assertTrue(request.oneTimeOnly)
                         assertTrue(request.toolTitle.contains("agnes-image-2.1-flash"))
                         val expected = checkNotNull(BitmapFactory.decodeByteArray(expectedBytes, 0, expectedBytes.size))
-                        try { assertTrue(checkNotNull(request.referencePreview).sameAs(expected)) }
+                        try { assertTrue(request.referencePreviews.single().sameAs(expected)) }
                         finally { expected.recycle() }
-                        compose.onNodeWithContentDescription(context.getString(R.string.nm_reference_edit_preview)).assertIsDisplayed()
+                        compose.onNodeWithContentDescription(context.getString(R.string.nm_reference_edit_preview) + " #1").assertIsDisplayed()
                         return request.requestId
                     }
                     val queuedScene = "Pode editar a última imagem para pôr a modelo em um café?"
@@ -755,6 +767,7 @@ class ReferenceEditScreenInstrumentedTest {
                 File(context.filesDir, "minis-sessions/$sid").deleteRecursively()
             }
             photo.delete()
+            queueScene.delete()
             providers.removeInstance(editor.id)
             permission.setLevel("image_generation", previousLevel)
             AutoModelStore.setEnabled(context, previousMode)

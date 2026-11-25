@@ -6655,8 +6655,8 @@ class ChatViewModel(
         val pendingAttachments = if (referenceEdit == null) {
             if (nmRejectUnsentReference(text, draft)) return
             draft
-        } else nmReferenceDraftAttachments(text, draft)
-        if (referenceEdit != null && !nmReferenceEditReady(text, pendingAttachments, queued = true)) return
+        } else nmReferenceDraftAttachments(text, draft, referenceEdit)
+        if (referenceEdit != null && !nmReferenceEditReady(text, pendingAttachments, referenceEdit, queued = true)) return
         val prompt = QueuedPrompt(
             id = "queued_${System.currentTimeMillis()}_${(Math.random() * 1_000_000).toInt()}",
             text = trimmed,
@@ -7151,8 +7151,8 @@ class ChatViewModel(
         if (!fromQueue) {
             val pendingAttachments = _attachments.value
             nmReferenceEdit(text, pendingAttachments, petGeneration)?.let { edit ->
-                val proposed = nmReferenceDraftAttachments(text, pendingAttachments)
-                if (nmReferenceEditReady(text, proposed)) {
+                val proposed = nmReferenceDraftAttachments(text, pendingAttachments, edit)
+                if (nmReferenceEditReady(text, proposed, edit)) {
                     nmStartImageShortcut(text, requireNotNull(petGeneration), edit, proposed)
                 }
                 return
@@ -7207,8 +7207,8 @@ class ChatViewModel(
         return true
     }
 
-    private fun nmReferenceDraftAttachments(text: String, draft: List<InputAttachment>): List<InputAttachment> {
-        if (draft.isNotEmpty() || _editingMessageId.value != null || _pastedTexts.value.isNotEmpty() ||
+    private fun nmReferenceDraftAttachments(text: String, draft: List<InputAttachment>, edit: Shortcut.ReferenceEdit): List<InputAttachment> {
+        if (edit.minimumReferences > 1 || draft.isNotEmpty() || _editingMessageId.value != null || _pastedTexts.value.isNotEmpty() ||
             _hasInjectedShareContent.value || realSessionId.isEmpty() || !ReferenceEditIntent.canReuseLatest(text, nmLastUserReferenceEdit())) return draft
         val sid = activeSessionId
         val rows = _messages.value.asReversed().asSequence().filter { !it.isQueued && !it.isStreaming }.map { row ->
@@ -7233,8 +7233,9 @@ class ChatViewModel(
 
     /** The gallery's explicit choice can name a legacy local image without trusting its Markdown. */
     internal fun nmChooseChatReference(session: String, messageId: String, model: Any): Boolean {
+        val draft = _attachments.value
         if (com.openminis.app.BuildConfig.APPLICATION_ID != "ai.tama.assistant.tamav2test" || session != activeSessionId ||
-            _attachments.value.isNotEmpty() || _editingMessageId.value != null || _pastedTexts.value.isNotEmpty() ||
+            draft.size >= ReferenceEditAttachment.MAX_COUNT || draft.any { !it.isImage } || _editingMessageId.value != null || _pastedTexts.value.isNotEmpty() ||
             _hasInjectedShareContent.value || _isCompacting.value) return false
         val row = _messages.value.lastOrNull { it.id == messageId && !it.isQueued && !it.isStreaming } ?: return false
         val candidate = when (model) {
@@ -7249,17 +7250,23 @@ class ChatViewModel(
         }
         if (!belongsToRow) return false
         val file = ConversationImages.ownedFile(context.filesDir, session, candidate) ?: return false
-        _attachments.value = listOf(nmChatReference(session, ConversationImages.Source(messageId, file)))
+        val proposed = nmChatReference(session, ConversationImages.Source(messageId, file))
+        if (draft.any { it.uri == proposed.uri }) return false
+        _attachments.value = draft + proposed
         return true
     }
 
     // nanoMuse: once recognized as an edit, an invalid draft must not fall through to chat.
-    private fun nmReferenceEditReady(text: String, attachments: List<InputAttachment>, queued: Boolean = false): Boolean {
+    private fun nmReferenceEditReady(
+        text: String, attachments: List<InputAttachment>, edit: Shortcut.ReferenceEdit, queued: Boolean = false,
+    ): Boolean {
         val problem = when {
             queued && _editingMessageId.value != null -> R.string.nm_prompt_size_busy
             _isCompacting.value -> R.string.nm_reference_edit_compacting
+            edit.minimumReferences > attachments.size && edit.minimumReferences > 1 -> R.string.nm_reference_edit_needs_two
             attachments.isEmpty() && _editingMessageId.value == null -> R.string.nm_reference_edit_choose_chat_photo
-            attachments.singleOrNull()?.isImage != true -> R.string.nm_reference_edit_attachment
+            attachments.size !in edit.minimumReferences..ReferenceEditAttachment.MAX_COUNT || attachments.any { !it.isImage } ->
+                R.string.nm_reference_edit_attachment
             else -> return true
         }
         nmReferenceEditDraftNotice(problem)
@@ -7288,7 +7295,7 @@ class ChatViewModel(
         }
 
     private suspend fun nmRunReferenceEdit(
-        sid: String, image: Shortcut.ReferenceEdit, imageCount: Int, source: ReferenceEditAttachment.Saved?, fromConversation: Boolean,
+        sid: String, image: Shortcut.ReferenceEdit, references: List<ReferenceEditAttachment.Saved>,
         commit: suspend (ImageShortcutRunner.Reply) -> Unit,
     ) {
         val owner = kotlin.coroutines.coroutineContext[Job]
@@ -7300,8 +7307,8 @@ class ChatViewModel(
         nmClearImageDiagnostic() // nanoMuse: never report the previous decision as this edit.
         try {
             val editor = (if (com.openminis.app.BuildConfig.DEBUG) nmReferenceEditorFixture else null) ?: ReferenceImageEditor(context)
-            val result = editor.run(sid, image.prompt, imageCount, source, nmFreeImageOnly(), profile,
-                showReferencePreview = fromConversation, onSelection = { eligibility = it }) { evidence = it }
+            val result = editor.run(sid, image, references, nmFreeImageOnly(), profile,
+                showReferencePreview = true, onSelection = { eligibility = it }) { evidence = it }
             kotlin.coroutines.coroutineContext.ensureActive()
             withContext(Dispatchers.Main) {
                 if (activeSessionId != sid) throw CancellationException("Chat changed before reference edit reply")
@@ -7402,7 +7409,7 @@ class ChatViewModel(
             nmClearImageDiagnostic()
             if (!fromQueue) {
                 // nanoMuse: Send while editing a caption appends a separate photo edit.
-                // Keep existing rows intact and copy only the visible attachment in this draft.
+                // Keep existing rows intact and copy only these visible attachments.
                 _editingMessageId.value = null
                 clearAttachments()
                 clearShareInjectedFlag()
@@ -7439,6 +7446,8 @@ class ChatViewModel(
             val ownJob = requireNotNull(coroutineContext[Job])
             var userRowSaved = false
             var finished = false
+            val references = mutableListOf<ReferenceEditAttachment.Saved>()
+            var retainingOriginals = false
             try {
                 if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") coroutineContext.ensureActive()
                 // Do not race a pending reload or draft promotion.
@@ -7447,40 +7456,54 @@ class ChatViewModel(
                 val promotionOwner = ownJob.takeIf { com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test" }
                 val sid = ensureSession(promotionOwner)
                 if (promotionOwner != null) coroutineContext.ensureActive()
-                val fromChat = attachments.singleOrNull()?.referenceFrom
-                if (fromChat != null && (sid != fromChat.sessionId || sid != activeSessionId || _messages.value.none {
-                        !it.isQueued && !it.isStreaming && (it.id == fromChat.messageId || fromChat.messageId in it.sourceDbIds)
-                    })) {
-                    nmReferenceEditDraftNotice(R.string.nm_reference_edit_choose_chat_photo)
-                    return@launch
-                }
-                val reference = if (image is Shortcut.ReferenceEdit) withContext(Dispatchers.IO) {
-                    val attachment = attachments.singleOrNull()?.takeIf { it.isImage } ?: return@withContext null
-                    try {
-                        if (fromChat != null) nmLocalImageFile(attachment.uri)?.let {
-                            ReferenceEditAttachment.storeFromConversation(mediaStore, context.filesDir, sid, it)
-                        } else context.contentResolver.openInputStream(attachment.uri)?.use {
-                            ReferenceEditAttachment.store(mediaStore, sid, attachment.fileName, attachment.mimeType, it)
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        null
+                if (image is Shortcut.ReferenceEdit) {
+                    if (attachments.size !in image.minimumReferences..ReferenceEditAttachment.MAX_COUNT || attachments.any { !it.isImage }) {
+                        nmReferenceEditDraftNotice(R.string.nm_reference_edit_attachment)
+                        return@launch
                     }
-                } else null
-                // nanoMuse: a stale thumbnail is not a readable original. In edit mode keep
-                // the whole draft, rather than saving a new caption without its source photo.
-                if ((editingId != null || fromChat != null) && reference == null) {
-                    coroutineContext.ensureActive()
-                    nmReferenceEditDraftNotice(if (fromChat == null) R.string.nm_reference_edit_attachment else R.string.nm_reference_edit_choose_chat_photo)
-                    return@launch
+                    for (attachment in attachments) {
+                        val source = attachment.referenceFrom ?: continue
+                        if (sid != source.sessionId || sid != activeSessionId || _messages.value.none {
+                                !it.isQueued && !it.isStreaming && (it.id == source.messageId || source.messageId in it.sourceDbIds)
+                            }) {
+                            nmReferenceEditDraftNotice(R.string.nm_reference_edit_choose_chat_photo)
+                            return@launch
+                        }
+                    }
+                    // Stage all originals in composer order. Never persist or send a
+                    // subset when a URI expired, a previous photo vanished, or Stop fired.
+                    withContext(Dispatchers.IO) {
+                        for (attachment in attachments) {
+                            coroutineContext.ensureActive()
+                            val saved = try {
+                                if (attachment.referenceFrom != null) nmLocalImageFile(attachment.uri)?.let {
+                                    ReferenceEditAttachment.storeFromConversation(mediaStore, context.filesDir, sid, it)
+                                } else context.contentResolver.openInputStream(attachment.uri)?.use {
+                                    ReferenceEditAttachment.store(mediaStore, sid, attachment.fileName, attachment.mimeType, it)
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null
+                            }
+                            if (saved == null) break
+                            references += saved
+                        }
+                    }
+                    if (references.size != attachments.size) {
+                        nmReferenceEditDraftNotice(R.string.nm_reference_edit_attachment)
+                        return@launch
+                    }
                 }
                 val rowId = if (image !is Shortcut.ReferenceEdit) nmAppendUserLine(sid, text.trim(), petGeneration) else {
                     coroutineContext.ensureActive()
                     val part = JSONObject().put("type", "text").put("value", text.trim())
                         .put(ReferenceEditAttachment.LOCAL_EDIT_FIELD, true)
-                    val mediaPart = reference?.let { "," + buildMediaRefPartJson(it.ref) }.orEmpty()
-                    val row = chatRepository.appendMessage(sid, "user", "[$part$mediaPart]")
+                    val mediaParts = references.joinToString("") { "," + buildMediaRefPartJson(it.ref) }
+                    // The DAO may commit before cancellation is observed. Do not
+                    // remove originals once a row could refer to them.
+                    retainingOriginals = true
+                    val row = chatRepository.appendMessage(sid, "user", "[$part$mediaParts]")
                     userRowSaved = true // the row may already exist if Stop races the DAO return.
                     coroutineContext.ensureActive()
                     io.github.nanomuse.pet.PetEvents.chat(context, row.id, petGeneration)
@@ -7489,8 +7512,8 @@ class ChatViewModel(
                         contentParts = listOf(AgentContentPart.Text(text.trim())), dbMessageId = row.id))
                     _messages.value = _messages.value + ChatMessage(
                         id = row.id, role = "user", content = text.trim(),
-                        imageUris = listOfNotNull(reference?.let { Uri.fromFile(it.original) }),
-                        attachmentNames = listOfNotNull(reference?.ref?.originalFileName), isLocalReferenceEdit = true,
+                        imageUris = references.map { Uri.fromFile(it.original) },
+                        attachmentNames = references.mapNotNull { it.ref.originalFileName }, isLocalReferenceEdit = true,
                     )
                     row.id
                 }
@@ -7528,7 +7551,7 @@ class ChatViewModel(
                         finished = true
                     }
                     when (image) {
-                        is Shortcut.ReferenceEdit -> nmRunReferenceEdit(sid, image, attachments.size, reference, fromChat != null, commit)
+                        is Shortcut.ReferenceEdit -> nmRunReferenceEdit(sid, image, references, commit)
                         is Shortcut.Image -> nmRunImageShortcut(sid, image, commit)
                         else -> error("Not a local image request")
                     }
@@ -7548,6 +7571,9 @@ class ChatViewModel(
                 AppLogger.warning(TAG, "Image shortcut failed before it could be completed")
                 if (streamJob === ownJob) _error.value = context.getString(R.string.nm_image_request_failed)
             } finally {
+                if (!retainingOriginals && references.isNotEmpty()) withContext(NonCancellable + Dispatchers.IO) {
+                    references.forEach { runCatching { it.original.delete() } }
+                }
                 if (!finished) _messages.value = _messages.value.filterNot { it.id == placeholderId }
                 if (!userRowSaved && nmMayFinishSetup(ownJob)) restoreUnsentDraft()
                 if (nmImageShortcutJob === ownJob) {

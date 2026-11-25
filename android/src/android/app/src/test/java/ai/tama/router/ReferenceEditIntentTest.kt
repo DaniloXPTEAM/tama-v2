@@ -31,4 +31,37 @@ class ReferenceEditIntentTest {
             assertNull(text, ReferenceEditIntent.select(text, true, true, true))
         }
     }
+
+    @Test fun cloneAndNewPoseReferToThePhotographedSubject() {
+        for (text in listOf("Crie um clone da modelo", "Faça uma cópia idêntica da modelo ao lado dela",
+            "Faça ela numa praia, mantendo a mesma pessoa", "Crie uma imagem da modelo sentada no sofá",
+            "Quero ela deitada no sofá", "Mantenha a mesma modelo e coloque-a sentada no sofá")) {
+            assertEquals(text, Shortcut.ReferenceEdit(text), ReferenceEditIntent.select(text, true, true, true))
+        }
+        val copy = "Crie um clone da modelo"
+        assertEquals(Shortcut.ReferenceEdit(copy), ReferenceEditIntent.select(copy, false, true, true))
+        assertFalse(ReferenceEditIntent.canReuseLatest(copy, afterLocalEdit = true))
+        assertNull(ReferenceEditIntent.select("Crie uma imagem de uma mulher sentada no sofá", false, true, true))
+    }
+
+    @Test fun twoNamedReferencesAreRequiredEvenWithNoCurrentAttachment() {
+        for (text in listOf("Põe a modelo da primeira foto no cenário da segunda foto",
+            "Use a modelo da primeira imagem no cenário da segunda imagem", "Pôr a modelo no cenário da segunda imagem",
+            "Place the woman from the first photo in the setting from the second photo",
+            "Faça uma composição usando as duas fotos")) {
+            for (hasPhoto in listOf(false, true)) {
+                assertEquals(text, Shortcut.ReferenceEdit(text, minimumReferences = 2),
+                    ReferenceEditIntent.select(text, hasPhoto, true, true, afterLocalEdit = true))
+            }
+            assertFalse(text, ReferenceEditIntent.canReuseLatest(text, afterLocalEdit = true))
+        }
+    }
+
+    @Test fun multipleImagesDoNotTurnDescriptionAndCompoundsIntoAnEdit() {
+        for (text in listOf("Compare a primeira foto com a segunda foto", "Descreva o cenário da segunda imagem",
+            "Crie uma imagem da modelo no sofá e faça uma imagem de um gato", "Não crie uma cópia da modelo",
+            "Crie um clone da modelo e envie a foto", "Use a modelo da primeira foto no cenário da segunda e pesquise passagens")) {
+            assertNull(text, ReferenceEditIntent.select(text, true, true, true))
+        }
+    }
 }

@@ -91,17 +91,18 @@ class MediaOffloadHandler internal constructor(
     )
 
     /** Only the local Test composer uses this entry. It cannot be selected by argv or tool JSON. */
-    internal suspend fun editChatReference(prompt: String, reference: ByteArray, sessionId: String, freeOnly: Boolean): NativeOffloadResult {
+    internal suspend fun editChatReference(prompt: String, references: List<ByteArray>, sessionId: String, freeOnly: Boolean): NativeOffloadResult {
         check(com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test")
         check(ai.tama.net.NativeOffloadSession.valid(true, sessionId))
+        require(references.size in 1..ai.tama.media.ReferenceEditAttachment.MAX_COUNT)
         return image(prompt, emptyList(), null, null, sessionId, ImageOrigin.CHAT_REFERENCE,
-            peer = null, freeOnly = freeOnly, chatReference = reference)
+            peer = null, freeOnly = freeOnly, chatReferences = references.toList())
     }
 
     private suspend fun image(
         promptValue: String?, referencePaths: List<String>, requestedSize: String?, requestedName: String?,
         sessionId: String?, origin: ImageOrigin, peer: ai.tama.sandbox.OffloadPeerLease?, freeOnly: Boolean = false,
-        chatReference: ByteArray? = null, chatFreeOnly: Boolean = false,
+        chatReferences: List<ByteArray>? = null, chatFreeOnly: Boolean = false,
     ): NativeOffloadResult {
         // nanoMuse: a CLI worker can outlive its shell; a native tool can start
         // after its own coroutine was cancelled. Check both lifetimes, even when
@@ -112,7 +113,7 @@ class MediaOffloadHandler internal constructor(
         } else null
         try {
             attempt?.requireActive()
-            return imageAttempt(promptValue, referencePaths, requestedSize, requestedName, sessionId, origin, attempt, freeOnly, chatReference, chatFreeOnly)
+            return imageAttempt(promptValue, referencePaths, requestedSize, requestedName, sessionId, origin, attempt, freeOnly, chatReferences, chatFreeOnly)
         } catch (_: ImageAttemptTracker.Stopped) {
             return if (attempt?.mayHaveSubmitted() == true) failed(
                 "image", context.getString(com.openminis.app.R.string.nm_image_request_failed), noRetry = true,
@@ -125,7 +126,7 @@ class MediaOffloadHandler internal constructor(
     private suspend fun imageAttempt(
         promptValue: String?, referencePaths: List<String>, requestedSize: String?, requestedName: String?,
         sessionId: String?, origin: ImageOrigin, attempt: ImageAttemptTracker.Attempt?, freeOnly: Boolean,
-        chatReference: ByteArray?, chatFreeOnly: Boolean,
+        chatReferences: List<ByteArray>?, chatFreeOnly: Boolean,
     ): NativeOffloadResult {
         val prompt = promptValue?.trim().orEmpty()
         if (prompt.isEmpty() || prompt.length > 4_000) {
@@ -237,7 +238,7 @@ class MediaOffloadHandler internal constructor(
                     "automatic_image_cost_unverified", com.openminis.app.R.string.nm_auto_reason_unverified_cost)
                 ImageDispatch.run(
                     automatic = automatic,
-                    hasReference = chatReference != null || referencePaths.isNotEmpty(),
+                    hasReference = chatReferences != null || referencePaths.isNotEmpty(),
                     automaticNow = images::automatic,
                     select = {
                         when {
@@ -300,7 +301,7 @@ class MediaOffloadHandler internal constructor(
                         val agnes = parallel && AgnesImages.route(endpoint.instance)
                         val sendSize = sizeFor(endpoint)
                         val references = when {
-                            chatReference != null -> listOf(chatReference)
+                            chatReferences != null -> chatReferences
                             agnes -> referencePaths.map { path -> loadAgnesReference(path, sessionId) }
                             else -> emptyList()
                         }

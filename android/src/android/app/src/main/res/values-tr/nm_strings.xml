@@ -1445,7 +1445,7 @@
     <string name="nm_agnes_image_server">Agnes sunucusu bir hata bildirdi. Sonuç doğrulanmadı ve istek yinelenmedi.</string>
     <string name="nm_agnes_image_non_json">Agnes, görsel API yanıtı döndürmedi. Sonuç doğrulanmadı ve istek yinelenmedi.</string>
     <string name="nm_agnes_image_retry_after">Agnes, %1$d saniye bekleme süresi bildirdi.</string>
-    <string name="nm_agnes_reference_send_once">Orijinal fotoğrafı Agnes’e bir kez gönder. İstenen boyut: %1$s.</string>
+    <string name="nm_agnes_reference_send_once">Orijinal referans görsellerini tek bir istekle Agnes’e gönder. İstenen boyut: %1$s.</string>
     <string name="nm_reference_edit_how">Bu sohbetteki bir fotoğrafı düzenleyebilirsiniz. Örneğin “Aynı modeli başka bir ortama yerleştir” diyerek neyin değişeceğini belirtin. Uygulama tek bir fotoğraf belirleyemezse istediğiniz fotoğrafı açıp Referans olarak kullan seçeneğine dokunun. Fotoğrafı kontrol edin ve olası ücretleri kabul ediyorsanız bir kez izin verin. Bu soruyu yanıtlamak için görüntü gönderilmedi.</string>
     <string name="nm_image_price_explanation">Otomatik seçim izni, uygulamanın modeli seçmesini sağlar ancak fiyatı doğrulamaz. Ücretsiz metin sohbeti, görüntü okuma veya düzenlemenin ücretsiz olduğu anlamına gelmez. Görüntü isteğine izin vermeden önce sağlayıcıdan fiyatı öğrenin. Bu uyarı bir ödeme değildir. Bu açıklama için istek gönderilmedi.</string>
     <string name="nm_image_read_previous">Fotoğrafın içeriğini tarif ettirmek için açıklama isteyen yeni bir mesaja fotoğrafı ekleyin. Önceki görüntüler analiz için otomatik olarak gönderilmez.</string>
@@ -1453,9 +1453,10 @@
     <string name="nm_reference_edit_describe_change">Seçili fotoğrafta neyin değişeceğini belirtin veya sohbet mesajı göndermek için fotoğrafı kaldırın. Görüntü gönderilmedi.</string>
     <string name="nm_reference_edit_use_chat_photo">Referans olarak kullan</string>
     <string name="nm_reference_edit_chat_photo">Bu sohbetten fotoğraf</string>
-    <string name="nm_reference_edit_preview">Bu düzenleme için gönderilecek fotoğraf</string>
+    <string name="nm_reference_edit_preview">Gönderim sırasına göre referans fotoğrafları</string>
     <string name="nm_reference_edit_title">Referansla düzenle</string>
-    <string name="nm_reference_edit_attachment">Bu mesaja okunabilen tek bir özgün PNG, JPEG veya WebP ekleyin. Düzenleme isteği gönderilmedi.</string>
+    <string name="nm_reference_edit_attachment">Okunabilir bir veya iki orijinal görsel (PNG, JPEG ya da WebP) ekleyin. Düzenleme isteği gönderilmedi.</string>
+    <string name="nm_reference_edit_needs_two">Her iki fotoğrafı da belirtilen sırada ekleyin. Düzenleme isteği gönderilmedi.</string>
     <string name="nm_reference_edit_route">Ayarlanan görsel modelinde bu düzenleme için doğrulanmış bir yol yok. Ayarlarda görsel modelini kontrol edin.</string>
     <string name="nm_reference_edit_cost">Doğrulanmamış maliyetler için genel izin bu manuel düzenlemeyi engelledi. Otomatik yol izni burada geçerli değildir. Düzenleme isteği gönderilmedi.</string>
     <string name="nm_reference_edit_diagnostic">Varsa görsel bölümü aynı denemenin yolunu, profillerini, maliyet izinlerini ve sonucunu gösterir.</string>

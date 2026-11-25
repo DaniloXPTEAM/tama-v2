@@ -1445,7 +1445,7 @@
     <string name="nm_agnes_image_server">Der Agnes-Server hat einen Fehler gemeldet. Das Ergebnis ist nicht bestätigt. Die Anfrage wurde nicht wiederholt.</string>
     <string name="nm_agnes_image_non_json">Agnes hat keine Antwort der Bild-API zurückgegeben. Das Ergebnis ist nicht bestätigt. Die Anfrage wurde nicht wiederholt.</string>
     <string name="nm_agnes_image_retry_after">Agnes gibt eine Wartezeit von %1$d Sekunden an.</string>
-    <string name="nm_agnes_reference_send_once">Das Originalfoto einmal an Agnes senden. Angeforderte Größe: %1$s.</string>
+    <string name="nm_agnes_reference_send_once">Sende die Originalbilder in einer Anfrage an Agnes. Angeforderte Größe: %1$s.</string>
     <string name="nm_reference_edit_how">Du kannst ein Foto aus diesem Chat bearbeiten. Sag, was sich ändern soll, etwa: „Setze dasselbe Model in eine andere Umgebung.“ Wenn die App kein einzelnes Foto bestimmen kann, öffne das gewünschte Foto und tippe auf Als Referenz verwenden. Prüfe das Foto und erlaube die Bearbeitung einmal, wenn du mögliche Kosten akzeptierst. Für diese Antwort wurde kein Bild gesendet.</string>
     <string name="nm_image_price_explanation">Die Freigabe für die automatische Auswahl erlaubt der App, das Modell auszuwählen. Sie bestätigt keinen Preis. Kostenloser Textchat bedeutet nicht, dass auch das Lesen oder Bearbeiten von Bildern kostenlos ist. Frage den Anbieter nach dem Preis, bevor du eine Bildanfrage freigibst. Der Hinweis ist keine Abbuchung. Für diese Erklärung wurde keine Anfrage gesendet.</string>
     <string name="nm_image_read_previous">Hänge das Foto an eine neue Nachricht an, wenn du eine Beschreibung möchtest. Frühere Bilder werden nicht automatisch zur Analyse gesendet.</string>
@@ -1453,9 +1453,10 @@
     <string name="nm_reference_edit_describe_change">Sag, was sich am ausgewählten Foto ändern soll, oder entferne es für eine Chatnachricht. Es wurde kein Bild gesendet.</string>
     <string name="nm_reference_edit_use_chat_photo">Als Referenz verwenden</string>
     <string name="nm_reference_edit_chat_photo">Foto aus diesem Chat</string>
-    <string name="nm_reference_edit_preview">Foto, das für diese Bearbeitung gesendet wird</string>
+    <string name="nm_reference_edit_preview">Referenzfotos in Sendereihenfolge</string>
     <string name="nm_reference_edit_title">Mit Referenz bearbeiten</string>
-    <string name="nm_reference_edit_attachment">Hänge ein lesbares Originalbild als PNG, JPEG oder WebP an diese Nachricht an. Es wurde keine Bearbeitung gesendet.</string>
+    <string name="nm_reference_edit_attachment">Hänge ein oder zwei lesbare Originalbilder an (PNG, JPEG oder WebP). Es wurde keine Bearbeitungsanfrage gesendet.</string>
+    <string name="nm_reference_edit_needs_two">Hänge beide Fotos in der genannten Reihenfolge an. Es wurde keine Bearbeitungsanfrage gesendet.</string>
     <string name="nm_reference_edit_route">Für das eingestellte Bildmodell ist keine Route für diese Referenzbearbeitung bestätigt. Prüfe das Bildmodell in den Einstellungen.</string>
     <string name="nm_reference_edit_cost">Die allgemeine Freigabe für ungeprüfte Kosten hat diese manuelle Bearbeitung blockiert. Die Freigabe für automatische Routen gilt hier nicht. Es wurde keine Bearbeitung gesendet.</string>
     <string name="nm_reference_edit_diagnostic">Der Bildabschnitt zeigt, falls verfügbar, Route, Profile, Kostenfreigaben und Ergebnis desselben Versuchs.</string>

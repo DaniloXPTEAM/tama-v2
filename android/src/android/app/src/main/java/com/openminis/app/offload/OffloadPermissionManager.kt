@@ -36,8 +36,8 @@ object OffloadPermissionManager {
         val sessionId: String,
         /** A legacy shell image call has no trustworthy person-turn provenance. */
         val oneTimeOnly: Boolean = false,
-        /** In-memory thumbnail owned by this chat and this one request. */
-        val referencePreview: Bitmap? = null,
+        /** Ordered in-memory thumbnails owned by this chat and this one request. */
+        val referencePreviews: List<Bitmap> = emptyList(),
     )
 
     enum class PermissionCategory(val displayName: String) {
@@ -429,9 +429,9 @@ object OffloadPermissionManager {
         sessionId: String,
         requireFreshApproval: Boolean = false,
         grantScope: String? = null,
-        referencePreview: Bitmap? = null,
+        referencePreviews: List<Bitmap> = emptyList(),
     ): Boolean {
-        require(referencePreview == null || requireFreshApproval)
+        require(referencePreviews.isEmpty() || requireFreshApproval)
         val grant = SessionGrant(toolName, grantScope)
         val (epoch, sessionVersion) = synchronized(permissionStateLock) {
             val current = activeSessionEpochs.getOrPut(sessionId) { SessionEpoch() }
@@ -472,7 +472,7 @@ object OffloadPermissionManager {
                                 description = "Allow ${info?.displayName ?: toolName} access?",
                                 sessionId = sessionId,
                                 oneTimeOnly = requireFreshApproval,
-                                referencePreview = referencePreview,
+                                referencePreviews = referencePreviews.toList(),
                             )
                             true
                         }

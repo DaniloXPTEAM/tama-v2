@@ -6,7 +6,7 @@ import java.util.Locale
 /** A narrowly scoped local command; uncertain or compound requests go to normal chat. */
 sealed interface Shortcut {
     data class Image(val prompt: String) : Shortcut
-    data class ReferenceEdit(val prompt: String) : Shortcut
+    data class ReferenceEdit(val prompt: String, val minimumReferences: Int = 1) : Shortcut
 }
 
 object ShortcutParser {

@@ -3,6 +3,7 @@ package com.openminis.app.ui.chat
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -53,7 +54,7 @@ fun OffloadPermissionDialog(quickTestSessionId: String? = null, chatSessionId: S
         if (req.sessionId != quickTestSessionId) return
     } else if (req.sessionId.startsWith(ai.tama.media.AgnesQuickImageTest.SESSION_PREFIX)) return
 
-    if (req.referencePreview != null && req.sessionId != chatSessionId) return
+    if (req.referencePreviews.isNotEmpty() && req.sessionId != chatSessionId) return
 
     AlertDialog(
         onDismissRequest = {
@@ -66,7 +67,7 @@ fun OffloadPermissionDialog(quickTestSessionId: String? = null, chatSessionId: S
             )
         },
         text = {
-            Column(modifier = if (req.referencePreview == null) Modifier else Modifier.verticalScroll(rememberScrollState())) {
+            Column(modifier = if (req.referencePreviews.isEmpty()) Modifier else Modifier.verticalScroll(rememberScrollState())) {
                 Text(
                     stringResource(R.string.offload_perm_dialog_intro),
                     style = MaterialTheme.typography.bodyMedium,
@@ -89,15 +90,25 @@ fun OffloadPermissionDialog(quickTestSessionId: String? = null, chatSessionId: S
                     if (req.toolName == "image_generation") stringResource(R.string.nm_image_call_consent) else req.description,
                     style = MaterialTheme.typography.bodyMedium,
                 )
-                req.referencePreview?.let { preview ->
+                // nanoMuse: one approval covers exactly these references, in this order.
+                if (req.referencePreviews.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
-                    Text(stringResource(R.string.nm_reference_edit_chat_photo), style = MaterialTheme.typography.bodyMedium)
-                    Image(
-                        bitmap = preview.asImageBitmap(),
-                        contentDescription = stringResource(R.string.nm_reference_edit_preview),
-                        modifier = Modifier.fillMaxWidth().height(108.dp),
-                        contentScale = ContentScale.Fit,
-                    )
+                    val label = stringResource(R.string.nm_reference_edit_preview)
+                    Text(label, style = MaterialTheme.typography.bodyMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        req.referencePreviews.forEachIndexed { index, preview ->
+                            Column(Modifier.weight(1f)) {
+                                val ordinal = "#${index + 1}"
+                                Text(ordinal, style = MaterialTheme.typography.labelMedium)
+                                Image(
+                                    bitmap = preview.asImageBitmap(),
+                                    contentDescription = "$label $ordinal",
+                                    modifier = Modifier.fillMaxWidth().height(108.dp),
+                                    contentScale = ContentScale.Fit,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         },

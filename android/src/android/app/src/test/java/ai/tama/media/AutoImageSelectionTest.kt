@@ -318,7 +318,7 @@ class AutoImageSelectionTest {
                 val editor = ReferenceImageEditor(f.context, services, gate, decodable = { true })
                 var evidence: DiagnosticReport.ImageAttempt? = null
                 var decision: LocalEligibility? = null
-                suspend fun send(chatFreeOnly: Boolean = false) = editor.run(sid, request.prompt, 1, saved, chatFreeOnly = chatFreeOnly,
+                suspend fun send(chatFreeOnly: Boolean = false) = editor.run(sid, request, listOf(saved), chatFreeOnly = chatFreeOnly,
                     profile = DiagnosticReport.SelectedProfile.AUTO, onSelection = { decision = it }) { evidence = it }
                 fun selection() = checkNotNull(evidence?.eligibility)
                 fun row() = checkNotNull(decision).let { current ->
