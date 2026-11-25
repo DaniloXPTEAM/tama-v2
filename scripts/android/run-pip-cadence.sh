@@ -169,12 +169,16 @@ timeout 150 adb -s emulator-5554 shell am instrument -w -r -e tama_isolated true
 if [[ $status != 0 ]] || ! grep -Eq '^OK \(1 test\)[[:space:]]*$' "$work/instrument" ||
     grep -Eq '^INSTRUMENTATION_FAILED|^INSTRUMENTATION_RESULT: shortMsg=|^INSTRUMENTATION_STATUS_CODE: -[1-4]\b' "$work/instrument"; then
     checkpoint=$(timeout 5 adb -s emulator-5554 exec-out run-as "$app" cat cache/pip-cadence-stage.txt || true)
-    if ! [[ $checkpoint =~ ^(preflight|inputs|webp_[12]|rgba_[12]|final_checks|completed)$ ]]; then
+    point='mount|first_draw|actor_lookup|stop_webp|install_rgba|warmup|window_start|window_end|stop_actor|sample_memory|window_done'
+    if ! [[ $checkpoint =~ ^(preflight|inputs|webp_[12]|rgba_[12]|final_checks|completed)$ ||
+        ( ${TAMA_PIP_HABITAT_ONLY:-false} == true &&
+            ( $checkpoint =~ ^(host_launch|cleanup)$ ||
+                $checkpoint =~ ^(webp_[12]|rgba_[12]):($point)(:(queued|running|rejected|failed|timed_out))?$ ) ) ]]; then
         checkpoint=unavailable
     fi
     # Sanitize both location and failure kind, never forward stdout/logcat.
-    refs=$(grep -Eo 'PipCadence((Habitat)?InstrumentedTest|TextureProbe)\.kt:[0-9]{1,5}' "$work/instrument" | sort -u | head -5 | tr '\n' ' ' || true)
-    kind=$(grep -Eo 'habitat_(idle_not_drawn|trace_not_enabled|actor_changed|actor_missing|native_missing|native_changed|control_cadence)|window_not_ready|window_metrics_timeout|window_metrics_insufficient|AssertionError|IllegalStateException|SecurityException|DeadObjectException|INSTRUMENTATION_FAILED' \
+    refs=$(grep -Eo 'PipCadence((Habitat)?InstrumentedTest|HabitatUiStep|TextureProbe)\.kt:[0-9]{1,5}' "$work/instrument" | sort -u | head -5 | tr '\n' ' ' || true)
+    kind=$(grep -Eo 'habitat_(idle_not_drawn|trace_not_enabled|actor_changed|actor_missing|native_missing|native_changed|control_cadence|ui_dispatch_failed|host_not_resumed)|window_not_ready|window_metrics_timeout|window_metrics_insufficient|AssertionError|IllegalStateException|SecurityException|DeadObjectException|INSTRUMENTATION_FAILED' \
         "$work/instrument" | sort -u | head -5 | tr '\n' ' ' || true)
     count=$(grep -Eoc '^OK \(1 test\)[[:space:]]*$' "$work/instrument" || true)
     facts=

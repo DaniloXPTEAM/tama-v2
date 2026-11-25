@@ -20,6 +20,8 @@ import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.BitmapDrawable
 import android.os.Build
 import android.os.Debug
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
@@ -32,9 +34,11 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.key
 import androidx.compose.ui.platform.LocalContext
-import androidx.test.ext.junit.rules.ActivityScenarioRule
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import com.openminis.app.BuildConfig
 import com.openminis.app.R
 import com.openminis.app.ui.theme.MinisTheme
@@ -50,28 +54,44 @@ import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 import org.json.JSONObject
-import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
 /** Warm, matched pose comparison in the actual Habitat. No persistence, care actions or capture. */
 @RunWith(AndroidJUnit4::class)
 class PipCadenceHabitatInstrumentedTest {
-    @get:Rule val activity = ActivityScenarioRule(ComponentActivity::class.java)
     private val runner = InstrumentationRegistry.getInstrumentation()
     private val app = runner.targetContext
+    private val main = Handler(Looper.getMainLooper())
+    private val uiStep = PipCadenceHabitatUiStep(main::post, main::removeCallbacks)
 
     @Test fun measureIdleInsideHabitat() {
         requireIsolatedEmulator()
         check(app.packageName == "ai.tama.assistant.tamav2test")
         check(Build.VERSION.SDK_INT == 35 && BuildConfig.TAMA_HABITAT_CARE_PREVIEW)
         check(ValueAnimator.areAnimatorsEnabled())
-        val renderer = InstrumentationRegistry.getArguments().getString("tama_pip_renderer")
+        val renderer = checkNotNull(InstrumentationRegistry.getArguments().getString("tama_pip_renderer"))
         check(renderer == "swangle" || renderer == "swiftshader")
         val checkpoint = File(app.cacheDir, "pip-cadence-stage.txt").apply { writeText("preflight") }
         assertNoRecorder()
+        val name = "tama_pip_habitat_cadence_${UUID.randomUUID()}"
+        try {
+            checkpoint.writeText("host_launch")
+            ActivityScenario.launch(ComponentActivity::class.java).use {
+                measureAbba(checkpoint, renderer, WorldPrefs(app, name))
+                checkpoint.writeText("cleanup")
+            }
+        } finally {
+            // Test-specific preferences only. On failure keep the last measurement checkpoint.
+            app.deleteSharedPreferences("${name}_room")
+        }
+        checkpoint.writeText("completed")
+    }
+
+    private fun measureAbba(checkpoint: File, renderer: String, fixture: WorldPrefs) {
         val report = File(app.cacheDir, "pip-cadence.txt")
         val windows = File(app.cacheDir, "pip-cadence-windows.tsv").apply { writeText("") }
         checkpoint.writeText("inputs")
@@ -96,33 +116,25 @@ class PipCadenceHabitatInstrumentedTest {
         }
         report.writeText("scope=habitat_screen_idle45_no_recorder\nrenderer=$renderer\n" +
             "source_sha256=$sha poses=45 cycle_ms=$CYCLE_MS canvas_px=320\n")
-        val name = "tama_pip_habitat_cadence_${UUID.randomUUID()}"
-        val fixture = WorldPrefs(app, name)
         val state = PetState(PetLadder.progressFor(0), PetNeeds(), 0,
             life = PetLife(bornAt = WORLD_START, lastFedAt = WORLD_START),
             world = PetWorldLifecycle.create(1, PetGrowthStage.HATCHLING, WORLD_START, UUID(0, 59)))
         val room = HabitatAppearance(room = HabitatRoom.NIGHT, look = HabitatLook.PIP)
-        try {
-            HabitatPreferences.write(fixture, room)
-            var geometry: Rect? = null
-            for ((index, mode) in listOf("webp_1", "rgba_1", "rgba_2", "webp_2").withIndex()) {
-                checkpoint.writeText(mode)
-                val measured = measure(fixture, state, poses, holds, mode, index, geometry)
-                geometry = measured.actorBounds
-                report.appendText("\n[$mode]\nwall_ms=${(measured.end - measured.start) / 1_000_000L} " +
-                    "cpu_ms=${measured.cpu} pss_kib=${measured.pss} scheduled_updates=${measured.updates}\n" +
-                    "actor_px=${geometry.width()}x${geometry.height()} refresh_hz=${measured.hz}\n")
-                windows.appendText("$mode\t${measured.start}\t${measured.end}\t${Process.myPid()}\n")
-            }
-            checkpoint.writeText("final_checks")
-            check(HabitatPreferences.read(fixture) == room)
-            assertNoRecorder()
-            report.appendText("\ncontrols=pass\n")
-            checkpoint.writeText("completed")
-        } finally {
-            activity.scenario.close()
-            app.deleteSharedPreferences("${name}_room")
+        HabitatPreferences.write(fixture, room)
+        var geometry: Rect? = null
+        for ((index, mode) in listOf("webp_1", "rgba_1", "rgba_2", "webp_2").withIndex()) {
+            val progress = WindowProgress(checkpoint, mode)
+            val measured = measure(fixture, state, poses, holds, mode, index, geometry, progress)
+            geometry = measured.actorBounds
+            report.appendText("\n[$mode]\nwall_ms=${(measured.end - measured.start) / 1_000_000L} " +
+                "cpu_ms=${measured.cpu} pss_kib=${measured.pss} scheduled_updates=${measured.updates}\n" +
+                "actor_px=${geometry.width()}x${geometry.height()} refresh_hz=${measured.hz}\n")
+            windows.appendText("$mode\t${measured.start}\t${measured.end}\t${Process.myPid()}\n")
         }
+        checkpoint.writeText("final_checks")
+        check(HabitatPreferences.read(fixture) == room)
+        assertNoRecorder()
+        report.appendText("\ncontrols=pass\n")
     }
 
     private data class WindowReceipt(
@@ -130,14 +142,44 @@ class PipCadenceHabitatInstrumentedTest {
         val updates: Int, val actorBounds: Rect, val hz: Int,
     )
 
+    private inner class WindowProgress(private val file: File, private val mode: String) {
+        fun mark(point: String) = file.writeText("$mode:$point")
+
+        fun onMain(
+            point: String,
+            markBefore: Boolean = true,
+            action: (ComponentActivity, AtomicReference<String>) -> Unit,
+        ) {
+            if (markBefore) mark(point)
+            val step = AtomicReference(point)
+            try {
+                // ActivityScenario launches/closes the test host. onActivity() from the test
+                // thread also waits for queue idle, which is not a condition of this benchmark.
+                uiStep.await(UI_STEP_MS) {
+                    val host = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                        .filterIsInstance<ComponentActivity>().singleOrNull {
+                            it.javaClass == ComponentActivity::class.java && !it.isFinishing && !it.isDestroyed
+                        }
+                    action(checkNotNull(host) { "habitat_host_not_resumed" }, step)
+                }
+            } catch (error: PipCadenceHabitatUiStep.DispatchFailure) {
+                mark("${step.get()}:${error.state}")
+                throw error
+            } catch (error: Throwable) {
+                mark("${step.get()}:failed")
+                throw error
+            }
+        }
+    }
+
     private fun measure(
         fixture: WorldPrefs, state: PetState, poses: List<Bitmap>, holds: List<Long>,
-        mode: String, index: Int, expectedBounds: Rect?,
+        mode: String, index: Int, expectedBounds: Rect?, progress: WindowProgress,
     ): WindowReceipt {
         val firstDraw = CountDownLatch(1)
         val scene = PipScene(59L)
         var starts = 0
-        activity.scenario.onActivity { host ->
+        progress.onMain("mount") { host, _ ->
             host.setContent {
                 key(index) {
                     CompositionLocalProvider(
@@ -159,30 +201,37 @@ class PipCadenceHabitatInstrumentedTest {
             }
         }
         // Readiness is not evidence of upload or presentation. Those come only from the trace.
-        check(firstDraw.await(9, TimeUnit.SECONDS)) { "habitat_idle_not_drawn" }
+        progress.mark("first_draw")
+        check(firstDraw.await(UI_STEP_MS, TimeUnit.MILLISECONDS)) {
+            progress.mark("first_draw:timed_out")
+            "habitat_idle_not_drawn"
+        }
         val marker = "PipHabitat_$mode"
         lateinit var actor: PetAnimatedView
         lateinit var native: AnimatedImageDrawable
         var control: RgbaClock? = null
         var traceOpen = false
         try {
-            activity.scenario.onActivity { host ->
+            progress.onMain("actor_lookup") { host, step ->
                 actor = actorIn(host.window.decorView)
                 native = checkNotNull(actor.drawable as? AnimatedImageDrawable) { "habitat_native_missing" }
                 check(native.isRunning && native.intrinsicWidth == 320 && native.intrinsicHeight == 320)
                 if (mode.startsWith("rgba")) {
                     // Test-only control in the same ImageView and scene, after default IDLE is ready.
                     // No image library override, layer replacement, texture hints or production changes.
+                    step.set("stop_webp")
                     actor.hold()
+                    step.set("install_rgba")
                     control = RgbaClock(actor, poses, holds).apply { run() }
                 }
             }
+            progress.mark("warmup")
             SystemClock.sleep(CYCLE_MS + 350L)
             var start = 0L
             var cpu = 0L
             var base = 0
             var receipt: WindowReceipt? = null
-            activity.scenario.onActivity {
+            progress.onMain("window_start") { _, _ ->
                 check(Trace.isEnabled()) { "habitat_trace_not_enabled" }
                 base = control?.updates ?: 0
                 Trace.beginAsyncSection(marker, index)
@@ -191,7 +240,8 @@ class PipCadenceHabitatInstrumentedTest {
                 cpu = Process.getElapsedCpuTime()
             }
             SystemClock.sleep(maxOf(0L, start / 1_000_000 + 2 * CYCLE_MS - SystemClock.elapsedRealtime()))
-            activity.scenario.onActivity { host ->
+            // No checkpoint file I/O inside the timed section of a successful window.
+            progress.onMain("window_end", markBefore = false) { host, step ->
                 val end = SystemClock.elapsedRealtimeNanos()
                 val elapsedCpu = Process.getElapsedCpuTime() - cpu
                 Trace.endAsyncSection(marker, index)
@@ -210,17 +260,24 @@ class PipCadenceHabitatInstrumentedTest {
                     check(native.isRunning && actor.drawable === native) { "habitat_native_changed" }
                 }
                 rgba?.stop()
+                step.set("stop_actor")
                 actor.hold()
                 val hz = checkNotNull(actor.display).mode.refreshRate.roundToInt()
+                step.set("sample_memory")
                 receipt = WindowReceipt(start, end, elapsedCpu, Debug.MemoryInfo().also(Debug::getMemoryInfo).totalPss,
                     updates, bounds, hz)
             }
+            progress.mark("window_done")
             return checkNotNull(receipt)
-        } finally {
-            activity.scenario.onActivity {
-                if (traceOpen) Trace.endAsyncSection(marker, index)
-                control?.stop()
+        } catch (failure: Throwable) {
+            // Keep the failing checkpoint even when teardown cannot get onto the UI queue.
+            runCatching {
+                uiStep.await(2_000L) {
+                    if (traceOpen) Trace.endAsyncSection(marker, index)
+                    control?.stop()
+                }
             }
+            throw failure
         }
     }
 
@@ -256,6 +313,7 @@ class PipCadenceHabitatInstrumentedTest {
 
     private companion object {
         const val CYCLE_MS = 6300L
+        const val UI_STEP_MS = 9_000L
         const val SOURCE_SHA = "7c4e5d8e186bd6e9863349d88cb5a4b1772364168a44f77b82e9562867a10de1"
     }
 }
