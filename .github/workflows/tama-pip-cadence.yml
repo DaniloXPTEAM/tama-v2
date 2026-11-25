@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   compare:
-    if: github.repository == 'DaniloXPTEAM/tama-v2' && contains(github.event.head_commit.message, '[tama-pip-cadence]')
+    if: github.repository == 'DaniloXPTEAM/tama-v2' && contains(github.event.head_commit.message, '[tama-pip-cadence]') && !contains(github.event.head_commit.message, '[tama-pip-habitat-readback]')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -147,3 +147,40 @@ jobs:
           a=android/src/android/app
           rm -f -- "$a"/build/outputs/apk/tamaTest/*.apk "$a"/build/outputs/apk/androidTest/tamaTest/*.apk
           rm -rf -- "$a/src/androidTestTamaTest/assets/pip-cadence"
+
+  habitat-readback:
+    if: github.repository == 'DaniloXPTEAM/tama-v2' && contains(github.event.head_commit.message, '[tama-pip-habitat-readback]')
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Recover only the numeric Habitat receipts from the completed job logs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          input=$(git show -s --format=%B "$GITHUB_SHA" | sed -nE 's/^Habitat-Readback: ([0-9]+) ([0-9a-f]{40})$/\1 \2/p')
+          [[ "$input" =~ ^([0-9]+)\ ([0-9a-f]{40})$ ]]
+          run=${BASH_REMATCH[1]}
+          sha=${BASH_REMATCH[2]}
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/actions/runs/$run" | jq -e --arg sha "$sha" '
+            .head_sha == $sha and .head_branch == "arena/a4704b56-tama-v2" and
+            .path == ".github/workflows/tama-pip-cadence.yml" and .event == "push" and .status == "completed"' >/dev/null
+          work=$(mktemp -d "$RUNNER_TEMP/pip-habitat-readback.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          gh api "$repo/actions/runs/$run/jobs?per_page=20" > "$work/jobs.json"
+          for renderer in swangle swiftshader; do
+            id=$(jq -er --arg name "compare ($renderer)" '.jobs[] | select(.name == $name and .status == "completed") | .id' "$work/jobs.json")
+            if ! timeout 45 gh api "$repo/actions/jobs/$id/logs" > "$work/job.log" 2> "$work/read-error"; then
+              printf '::error title=Pip Habitat readback::Could not access the completed %s job log.\n' "$renderer"
+              exit 1
+            fi
+            python3 scripts/android/readback-pip-cadence.py "$work/job.log" "$renderer"
+          done

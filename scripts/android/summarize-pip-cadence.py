@@ -317,17 +317,17 @@ def habitat_readback(args: argparse.Namespace, by_mode: dict[str, str], phases: 
         and coverage.get("trace_markers") == len(MODES)
         and (coverage.get("app_rt_upload_probe_slices") or 0) > 0
     )
+    blocks = []
     for mode in MODES:
         result = summarize_habitat(rows, mode)
         complete = (
             complete and result["display_frames"] >= 75 and result["complete_token_chains"] >= 60
         )
-        text = by_mode[mode].replace(chr(10), "%0A")
-        print(
-            f"::notice title=pip-phase-{args.renderer}-{mode}::{text}%0A"
-            f"habitat={json.dumps(result, separators=(',', ':'))}",
-            flush=True,
-        )
+        blocks.append(by_mode[mode] + "\nhabitat=" + json.dumps(result, separators=(",", ":")))
+    # Actions limits the number of notices per step, including boot and transport diagnostics.
+    # Keep the four windows together even on a runner that needed a boot retry.
+    text = "\n".join(blocks).replace(chr(10), "%0A")
+    print(f"::notice title=pip-habitat-windows-{args.renderer}::{text}", flush=True)
     return complete
 
 
