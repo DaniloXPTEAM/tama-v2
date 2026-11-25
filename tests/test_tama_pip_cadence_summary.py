@@ -88,8 +88,50 @@ class ReadbackTests(unittest.TestCase):
         )
         self.assertEqual(self.query("COMPOSITION"), [])
 
+    def test_composition_is_independent_of_a_valid_present_fence(self) -> None:
+        self.db.execute(
+            "UPDATE actual_frame_timeline_slice SET present_type='Unknown Present' WHERE upid=2"
+        )
+        self.assertIsNone(self.query("PRESENT")[0][5])
+        self.assertEqual(self.query("COMPOSITION"), [("webp_1", 3_000_000)])
+        self.db.execute(
+            "UPDATE slice SET name='composite' WHERE track_id=200 AND name='composite 200'"
+        )
+        self.assertEqual(self.query("COMPOSITION"), [])
+
+    def test_duplicate_display_token_is_ambiguous(self) -> None:
+        self.db.execute(
+            "INSERT INTO actual_frame_timeline_slice SELECT * FROM actual_frame_timeline_slice WHERE upid=2 AND display_frame_token=200"
+        )
+        self.assertIsNone(self.query("PRESENT")[0][5])
+        self.assertEqual(self.query("COMPOSITION"), [])
+
+    def test_repeated_and_invalid_timestamps_are_not_presented_twice(self) -> None:
+        valid = dict(
+            mode="webp_1",
+            surface_frame_token="1",
+            display_frame_token="200",
+            present_type="On-time Present",
+            jank_type="None",
+            display_ns="3000000",
+            app_to_present_ns="2000000",
+            ready_to_present_ns="1000000",
+        )
+        same_display = dict(valid, surface_frame_token="9")
+        invalid = dict(valid, display_frame_token="201", display_ns="", app_to_present_ns="")
+        rows = [valid, valid, same_display, invalid]
+        summary = PROBE["summarize"](rows, "webp_1")
+        self.assertEqual((summary["surface_events"], summary["display_frames"]), (3, 1))
+        rows.append(dict(same_display, display_ns="7000000"))
+        self.assertEqual(PROBE["summarize"](rows, "webp_1")["display_frames"], 1)
+
     def test_incoherent_process_is_rejected(self) -> None:
         self.bounds.write_text(self.bounds.read_text().replace("432", "678", 1))
+        with self.assertRaises(ValueError):
+            PROBE["window_query"](self.bounds)
+
+    def test_missing_mode_is_rejected(self) -> None:
+        self.bounds.write_text("\n".join(self.bounds.read_text().splitlines()[:3]))
         with self.assertRaises(ValueError):
             PROBE["window_query"](self.bounds)
 

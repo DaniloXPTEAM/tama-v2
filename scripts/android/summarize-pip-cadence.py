@@ -17,15 +17,16 @@ MODES = ("webp_1", "rgba_1", "rgba_2", "webp_2")
 FRAME_CONTEXT = """
 WITH {phases},
 display AS (
-  SELECT display_frame_token, upid, ts, ts + dur AS ns
+  SELECT display_frame_token, MIN(upid) AS upid, MIN(ts) AS ts, MIN(ts + dur) AS ns,
+         MIN(present_type) AS present_type
   FROM actual_frame_timeline_slice
-  WHERE dur > 0 AND display_frame_token > 0
+  WHERE ts > 0 AND dur > 0 AND display_frame_token > 0
     AND (surface_frame_token IS NULL OR surface_frame_token <= 0)
-    AND present_type IN ('On-time Present', 'Early Present', 'Late Present')
     AND upid IN (SELECT upid FROM process WHERE name GLOB '*surfaceflinger')
+  GROUP BY display_frame_token HAVING COUNT(*) = 1
 ),
 app_frames AS (
-  SELECT phase.mode, f.display_frame_token, f.surface_frame_token,
+  SELECT phase.mode, phase.end_ts, f.display_frame_token, f.surface_frame_token,
          f.ts, f.dur, f.present_type, f.jank_type
   FROM actual_frame_timeline_slice f JOIN process p USING (upid)
        JOIN phases phase ON p.pid = phase.pid AND f.ts >= phase.ts AND f.ts < phase.end_ts
@@ -39,26 +40,32 @@ SELECT a.mode, a.display_frame_token, a.surface_frame_token, a.present_type, a.j
        CAST(d.ns AS INTEGER) AS display_ns,
        CAST(d.ns - a.ts AS INTEGER) AS app_to_present_ns,
        CASE WHEN a.dur > 0 THEN CAST(d.ns - (a.ts + a.dur) AS INTEGER) END AS ready_to_present_ns
-FROM app_frames a LEFT JOIN display d USING (display_frame_token)
+FROM app_frames a LEFT JOIN display d
+  ON a.display_frame_token = d.display_frame_token AND d.ns >= a.ts
+  AND d.present_type IN ('On-time Present', 'Early Present', 'Late Present')
 ORDER BY a.mode, a.ts
 """
 )
-# Match the compositor's trace slice, not the entire SurfaceFlinger DisplayFrame.
-# The latter extends to the present fence and is not a composition duration.
+# Use the duration of the compositor's call, not the duration of the DisplayFrame.
+# A token-bearing slice can prove composition without proving a valid present fence.
 COMPOSITION = (
     FRAME_CONTEXT
     + """
 , matching AS (
-  SELECT DISTINCT a.mode, d.display_frame_token, d.upid, d.ts, d.ns
+  SELECT a.mode, d.display_frame_token, d.upid, d.ts, d.ns, d.present_type,
+         a.end_ts, MIN(a.ts) AS app_ts
   FROM app_frames a JOIN display d USING (display_frame_token)
-  WHERE a.present_type IN ('On-time Present', 'Early Present', 'Late Present')
+  WHERE a.present_type <> 'Dropped Frame'
+  GROUP BY a.mode, d.display_frame_token, d.upid, d.ts, d.ns, d.present_type, a.end_ts
 )
 SELECT m.mode, CAST(MIN(s.dur) AS INTEGER) AS composite_wall_ns
 FROM matching m JOIN thread t USING (upid)
 JOIN thread_track tt USING (utid)
 JOIN slice s ON s.track_id = tt.id
-WHERE s.dur > 0 AND s.ts >= m.ts AND s.ts < m.ns
-  AND s.name IN ('composite', 'composite ' || m.display_frame_token)
+WHERE s.dur > 0 AND s.ts >= MAX(m.ts, m.app_ts) AND s.ts < m.end_ts
+  AND (s.name = 'composite ' || m.display_frame_token
+       OR (s.name = 'composite' AND s.ts < m.ns
+           AND m.present_type IN ('On-time Present', 'Early Present', 'Late Present')))
 GROUP BY m.mode, m.display_frame_token
 HAVING COUNT(*) = 1
 """
@@ -139,14 +146,14 @@ def micros(values: list[int]) -> dict[str, int | None]:
 
 
 def summarize(rows: list[dict[str, str]], mode: str) -> dict:
-    unique = {}
+    unique: dict[tuple[str, str], dict[str, str] | None] = {}
     for r in rows:
         if r["mode"] != mode:
             continue
-        # A resubmitted layer can show more than one record per surface token.
+        # Deduplicate identical receipts. Conflicting ones cannot prove a presentation.
         token = (r["surface_frame_token"], r["display_frame_token"])
-        unique[token] = r
-    samples = list(unique.values())
+        unique[token] = r if token not in unique or unique[token] == r else None
+    samples = [sample for sample in unique.values() if sample is not None]
     known = {"On-time Present", "Early Present", "Late Present"}
     displayed = [
         r
