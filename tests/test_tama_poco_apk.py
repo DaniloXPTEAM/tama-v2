@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Host checks for the personal APK gate. ZIP samples here are not Android APKs."""
+
+import gzip
+import runpy
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from zipfile import ZipFile
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+AUDIT = runpy.run_path(str(ROOT / "scripts/android/verify-poco-evaluation.py"))
+SRC = ROOT / "android/src/android/app/src"
+
+
+def test_exact_pip_bytes_only(tmp_path):
+    pack = AUDIT["approved"]()
+    assets = {name: b"synthetic native file" for name in AUDIT["ASSETS"]}
+    rootfs = b"synthetic Alpine contents"
+    source = tmp_path / "alpine-minirootfs.tar.gz"
+    source.write_bytes(gzip.compress(rootfs, mtime=0))
+    assets["assets/alpine-minirootfs.tar"] = rootfs
+    for name in pack:
+        assets[AUDIT["PREFIX"] + name] = (
+            SRC / "tamaHabitatCarePreview/assets/pet/pip-care" / name
+        ).read_bytes()
+
+    def verify(entries):
+        path = tmp_path / "fixture.zip"
+        with ZipFile(path, "w") as archive:
+            for name, value in entries.items():
+                archive.writestr(name, value)
+        return AUDIT["verify_payload"](path, pack, source)
+
+    assert verify(assets) == "assets/alpine-minirootfs.tar"
+    assert verify(
+        {
+            **{n: v for n, v in assets.items() if n not in AUDIT["ROOTFS_NAMES"]},
+            "assets/alpine-minirootfs.tar.gz": source.read_bytes(),
+        }
+    ).endswith(".gz")
+    with pytest.raises(ValueError, match="Alpine rootfs differs"):
+        verify({**assets, "assets/alpine-minirootfs.tar": b"wrong contents"})
+    with pytest.raises(ValueError, match="Required native files missing:.*libgojni"):
+        verify({name: value for name, value in assets.items() if not name.endswith("/libgojni.so")})
+    with pytest.raises(ValueError, match="Pip pack does not match"):
+        verify({**assets, AUDIT["PREFIX"] + "sleep.webp": b"unapproved"})
+    with pytest.raises(ValueError, match="Pip bytes differ"):
+        verify({**assets, AUDIT["PREFIX"] + "idle.webp": b"modified"})
+    with pytest.raises(ValueError, match="Unexpected test fixture"):
+        verify({**assets, "assets/pip-approved/egg.webp": b"test only"})
+    with pytest.raises(ValueError, match="Unexpected native ABI"):
+        verify({**assets, "lib/x86_64/libtest.so": b"wrong ABI"})
+
+
+def test_permissions_allow_project_baseline_and_reject_unreviewed():
+    android = AUDIT["ANDROID"]
+    permissions = {
+        item.attrib[f"{android}name"].replace("${applicationId}", AUDIT["TEST_ID"]): item.get(
+            f"{android}maxSdkVersion"
+        )
+        for item in ET.parse(SRC / "main/AndroidManifest.xml").getroot()
+        if item.tag == "uses-permission"
+    }
+
+    def permission(name, limit=None):
+        offset = (
+            f"      A: android:maxSdkVersion(0x02)=(type 0x10){int(limit):#x}\n" if limit else ""
+        )
+        return f'    E: uses-permission\n      A: android:name(0x01)="{name}"\n{offset}'
+
+    prefix = "  E: manifest\n" + "".join(permission(*kv) for kv in permissions.items())
+    allowed = permission("android.permission.VIBRATE")
+    suffix = "    E: application\n"
+    result = AUDIT["verify_permissions"](prefix + allowed + suffix)
+    assert result["android.permission.READ_EXTERNAL_STORAGE"] == 32
+    assert result["android.permission.VIBRATE"] is None
+    with pytest.raises(ValueError, match="Unexpected merged permissions"):
+        AUDIT["verify_permissions"](prefix + permission("android.permission.READ_SMS") + suffix)
+    with pytest.raises(ValueError, match="SDK limits"):
+        AUDIT["verify_permissions"](prefix.replace("(type 0x10)0x20", "(type 0x10)0x21") + suffix)
+    with pytest.raises(ValueError, match="Instrumentation was merged"):
+        AUDIT["verify_permissions"](prefix + suffix + "    E: instrumentation\n")

@@ -2,7 +2,29 @@
 
 **Este roteiro não autoriza instalação, envio, assinatura para entrega, redefinição de dados ou uso de conta.** O [CI padrão arm64](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45525772616) confirmou que o Test padrão e o Normal não contêm os WebP de cuidados. O APK x86_64 do guest também não serve para o POCO. Um build descartável que passe a conferência abaixo não é validação física.
 
-## Preparar o candidato, sem conectar o telefone
+## Montagem privada para avaliação pessoal, separada do QA
+
+A avaliação expressamente autorizada pelo proprietário usa `tamaPocoEvaluation` no workflow
+único da branch de trabalho. O APK é o app completo `ai.tama.assistant.tamav2test` para
+`arm64-v8a`, com código de versão `531` e sufixo `-teste.8-poco` somente nessa saída. O
+Android Normal e o Test padrão não mudam. Uma futura atualização sobre esta saída precisa
+usar o mesmo assinador e um código de versão compatível; o Test padrão `530` não é sucessor.
+
+Esse APK leva somente o pack de oito arquivos conferidos byte a byte pelo
+[`pip-f1-catalog.json`](../scripts/android/pip-f1-catalog.json). O pack atende ao Pip em
+Despertar com a rota de WebP animado no Android 28 ou posterior. O rig e os visuais legados
+continuam disponíveis nas outras condições. O pack não ativa o ciclo biológico, o sono novo,
+as novas idades ou o ninho. O APK continua depurável, mas não inicia o servidor RPC de
+desenvolvimento nem registra a ferramenta `minis-debug`. A instrumentação é um APK separado,
+sem distribuição. O workflow de verificação/entrega padrão conserva seu bloqueio do pack.
+
+O smoke dessa saída compara os bytes do `base.apk` instalado com os do APK assinado no runner.
+É uma instalação nova em guest API 35 com ponte ARM, não um ensaio de atualização nem do
+POCO físico. Exige rede de saída bloqueada, chat com fixture local e navegação no app real.
+A avaliação continua experimental, sem homologar F1. Este documento não autoriza instalar
+no aparelho nem desativar proteções para contornar uma incompatibilidade.
+
+## Preparar o candidato de QA, sem conectar o telefone
 
 A propriedade `tamaHabitatCareDeviceQa` é só para montagem de `tamaTest` para `arm64-v8a`. Reusa os mesmos arquivos e o mesmo filtro do Pip do opt-in x86 (Despertar, sem idade definida ou filhote, API ≥ 28). Não cria runtime switch, muda a identidade do pacote nem ativa a política sintética. Só entra no `sourceSet` do Test. A verificação de distribuição existente continua rejeitando qualquer APK padrão/entrega que contenha o pack.
 
