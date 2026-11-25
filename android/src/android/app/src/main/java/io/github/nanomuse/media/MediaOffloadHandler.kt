@@ -94,7 +94,7 @@ class MediaOffloadHandler internal constructor(
     internal suspend fun editChatReference(prompt: String, references: List<ByteArray>, sessionId: String, freeOnly: Boolean): NativeOffloadResult {
         check(com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test")
         check(ai.tama.net.NativeOffloadSession.valid(true, sessionId))
-        require(references.size in 1..ai.tama.media.ReferenceEditAttachment.MAX_COUNT)
+        require(references.size in 1..ReferenceEditAttachment.MAX_COUNT)
         return image(prompt, emptyList(), null, null, sessionId, ImageOrigin.CHAT_REFERENCE,
             peer = null, freeOnly = freeOnly, chatReferences = references.toList())
     }

@@ -24,8 +24,8 @@ internal interface MediaPermissionObservation : AutoCloseable {
 internal fun interface MediaImageGate {
     suspend fun allow(endpoint: ImageGen.Endpoint, prompt: String, size: String, sessionId: String?, freshApproval: Boolean): Boolean
 
-    suspend fun allowWithReference(endpoint: ImageGen.Endpoint, prompt: String, size: String, sessionId: String, previews: List<Bitmap>): Boolean =
-        allow(endpoint, prompt, size, sessionId, freshApproval = true)
+    // A reference-capable gate must show every preview, not fall back to a generic grant.
+    suspend fun allowWithReference(endpoint: ImageGen.Endpoint, prompt: String, size: String, sessionId: String, previews: List<Bitmap>): Boolean = false
 
     // Fail closed if another implementation forgets to support transport revalidation.
     fun observe(endpoint: ImageGen.Endpoint, sessionId: String?): MediaPermissionObservation =
@@ -57,7 +57,8 @@ internal class AndroidMediaImageGate(
         request(endpoint, prompt, size, sessionId, freshApproval)
 
     override suspend fun allowWithReference(endpoint: ImageGen.Endpoint, prompt: String, size: String, sessionId: String, previews: List<Bitmap>): Boolean =
-        request(endpoint, prompt, size, sessionId, freshApproval = true, referencePreviews = previews)
+        previews.size in 1..ReferenceEditAttachment.MAX_COUNT &&
+            request(endpoint, prompt, size, sessionId, freshApproval = true, referencePreviews = previews)
 
     private suspend fun request(endpoint: ImageGen.Endpoint, prompt: String, size: String, sessionId: String?,
                                 freshApproval: Boolean, referencePreviews: List<Bitmap> = emptyList()): Boolean {

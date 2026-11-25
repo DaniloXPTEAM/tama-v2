@@ -41,12 +41,18 @@ class ReferenceEditIntentTest {
         val copy = "Crie um clone da modelo"
         assertEquals(Shortcut.ReferenceEdit(copy), ReferenceEditIntent.select(copy, false, true, true))
         assertFalse(ReferenceEditIntent.canReuseLatest(copy, afterLocalEdit = true))
-        assertNull(ReferenceEditIntent.select("Crie uma imagem de uma mulher sentada no sofá", false, true, true))
+        val pose = "Crie uma imagem da modelo sentada no sofá"
+        assertEquals(Shortcut.ReferenceEdit(pose), ReferenceEditIntent.select(pose, false, true, true))
+        assertFalse(ReferenceEditIntent.canReuseLatest(pose, afterLocalEdit = true))
+        for (hasPhoto in listOf(false, true)) {
+            assertNull(ReferenceEditIntent.select("Crie uma imagem de uma mulher sentada no sofá", hasPhoto, true, true))
+        }
     }
 
     @Test fun twoNamedReferencesAreRequiredEvenWithNoCurrentAttachment() {
         for (text in listOf("Põe a modelo da primeira foto no cenário da segunda foto",
             "Use a modelo da primeira imagem no cenário da segunda imagem", "Pôr a modelo no cenário da segunda imagem",
+            "Coloque a modelo da foto 1 no cenário da foto 2",
             "Place the woman from the first photo in the setting from the second photo",
             "Faça uma composição usando as duas fotos")) {
             for (hasPhoto in listOf(false, true)) {

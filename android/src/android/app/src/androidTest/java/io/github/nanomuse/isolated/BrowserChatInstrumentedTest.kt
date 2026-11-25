@@ -87,11 +87,13 @@ class BrowserChatInstrumentedTest {
         }
         try {
             assertTrue("WebView proxy configuration timed out", ready.await(10, TimeUnit.SECONDS))
-            val url = "https://pypi.org/project/sampleproject/4.0.0/"
+            // Use the public, read-only package index. Do not attempt to
+            // bypass a sign-in or an anti-bot page on the project website.
+            val url = "https://pypi.org/simple/sampleproject/"
             LocalOpenAiFixture().use { server ->
-                exercise(server, evidence, listOf(Visit("PUBLIC_HTTPS_READ", "Leia $url e cite o resumo do pacote",
-                    url, "A sample Python project", selector = ".project-header__summary")))
-                assertTrue(server.requests.none { it.startsWith("GET /project/") })
+                exercise(server, evidence, listOf(Visit("PUBLIC_HTTPS_READ", "Leia $url e cite o nome do arquivo wheel da versão 4.0.0",
+                    url, "sampleproject-4.0.0-py3-none-any.whl", selector = "body")))
+                assertTrue(server.requests.none { it.startsWith("GET /simple/") })
             }
         } finally {
             val cleared = CountDownLatch(1)

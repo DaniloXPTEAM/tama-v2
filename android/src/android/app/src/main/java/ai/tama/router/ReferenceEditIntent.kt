@@ -62,17 +62,17 @@ internal object ReferenceEditIntent {
     // These starters bind to a pictured subject, not to an arbitrary new image.
     private const val RENDER = "(?:cri[ae]|criar|ger[ae]|gerar|faz|faca|fazer|create|generate|make)"
     private val copySubject = Regex("^$REQUEST(?:$RENDER\\s+(?:uma?|an?)\\s+(?:clone|copia(?: identica)?|(?:identical )?copy)\\s+" +
-        "(?:d[aoe]|of)\\s+|clone\\s+|copie\\s+)$ARTICLES$SUBJECT" +
+        "(?:d[aoe]|d[ae]s[st][ao]|of)\\s+|clone\\s+|copie\\s+)$ARTICLES$SUBJECT" +
         "(?:\\s+(?:da $PHOTO|of the $PHOTO|usando $ARTICLES$PHOTO|using $ARTICLES$PHOTO)(?: de referencia)?)?" +
         "(?:\\s+(?:ao lado del[ae]|lado a lado|next to (?:her|him|them)))?[ .!]*$")
     private val renderSubject = Regex("^$REQUEST$RENDER\\s+$ARTICLES(?:nov[ao] |new )?$PHOTO\\s+" +
-        "(?:d[aoe]|of)\\s+$ARTICLES$SUBJECT\\s+$POSE_OR_SCENE\\b")
-    private const val FIRST = "(?:primeir[ao]|first|1[ªº]?)"
-    private const val SECOND = "(?:segund[ao]|second|2[ªº]?)"
+        "(?:d[ao]\\s+|of\\s+(?:the|this|that|same)\\s+)$ARTICLES$SUBJECT\\s+$POSE_OR_SCENE\\b")
+    private const val FIRST_IMAGE = "(?:(?:primeir[ao]|first|1[ªº]?)(?:\\s+$PHOTO)?|$PHOTO\\s+(?:1|one))"
+    private const val SECOND_IMAGE = "(?:(?:segund[ao]|second|2[ªº]?)(?:\\s+$PHOTO)?|$PHOTO\\s+(?:2|two))"
     private val indexedPlacement = Regex("^$REQUEST(?:use|usa|usar|coloque|coloca|colocar|poe|por|ponha|bote|" +
-        "put|place|move)\\s+$ARTICLES$SUBJECT(?:\\s+(?:d[ao]|of|from)\\s+$ARTICLES$FIRST(?:\\s+$PHOTO)?)?" +
-        "\\s+(?:no|na|em|in|into|on)\\s+$ARTICLES$SETTING\\s+(?:d[ao]|of|from)\\s+$ARTICLES$SECOND\\b")
-    private val secondPhoto = Regex("\\b(?:$SECOND\\s+$PHOTO|(?:foto|imagem|image|photo)\\s+(?:2|dois|two)|" +
+        "put|place|move)\\s+$ARTICLES$SUBJECT(?:\\s+(?:d[ao]|of|from)\\s+$ARTICLES$FIRST_IMAGE)?" +
+        "\\s+(?:no|na|em|in|into|on)\\s+$ARTICLES$SETTING\\s+(?:d[ao]|of|from)\\s+$ARTICLES$SECOND_IMAGE\\b")
+    private val secondPhoto = Regex("\\b(?:(?:segund[ao]|second|2[ªº]?)\\s+$PHOTO|$PHOTO\\s+(?:2|dois|two)|" +
         "(?:as duas|ambas as|both(?: the)?|two)\\s+$PHOTO)\\b")
     // Never resolve these references to the most recent image just because it exists.
     private val differentSource = Regex("\\b(?:anex[ao]|anexad[ao]|attached|uploaded|original|primeir[ao]|segund[ao]|penultim[ao]|" +
@@ -134,7 +134,7 @@ internal object ReferenceEditIntent {
             !photo.containsMatchIn(normalized)) return null
         if (conditionalOrNegated.containsMatchIn(normalized) || otherAction.containsMatchIn(normalized) ||
             questionOrLink.containsMatchIn(normalized) || bareEdit.matches(normalized.replace(Regex("\\s+"), " ")) || ('?' in caption && !Regex("^(?:voce pode|pode|poderia|could you|can you)\\b").containsMatchIn(normalized))) return null
-        val renderReference = (hasImage || reuse || sameIdentity.containsMatchIn(normalized)) && renderSubject.containsMatchIn(normalized)
+        val renderReference = renderSubject.containsMatchIn(normalized)
         val imageClauses = make.findAll(normalized).count()
         val newImage = imageClauses != 0
         // Independent generation remains a different operation. Combining the

@@ -211,7 +211,12 @@ class MultiReferenceEditInstrumentedTest {
                         }
                         val reply = vm.messages.value.last { it.role == "assistant" && it.content.startsWith("![](") }
                         val url = reply.content.substringAfter("](").substringBefore(')')
-                        assertArrayEquals(returned, checkNotNull(resolveMdMediaFile(context, url, id)).readBytes())
+                        // Android decodes and re-encodes the output PNG. Compare output
+                        // pixels, but still require byte equality for both uploaded originals.
+                        val saved = checkNotNull(resolveMdMediaFile(context, url, id))
+                        val actual = checkNotNull(BitmapFactory.decodeFile(saved.path))
+                        val expected = checkNotNull(BitmapFactory.decodeByteArray(returned, 0, returned.size))
+                        try { assertTrue(actual.sameAs(expected)) } finally { actual.recycle(); expected.recycle() }
                         // Final case checks the synthetic result really renders in the chat.
                         if (count == 2) compose.waitUntil(10_000) {
                             val screenshot = instrumentation.uiAutomation.takeScreenshot() ?: return@waitUntil false
