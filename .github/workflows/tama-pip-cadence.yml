@@ -112,7 +112,20 @@ jobs:
         timeout-minutes: 9
         env:
           TAMA_PIP_RENDERER: ${{ matrix.renderer }}
-        run: bash scripts/android/start-pip-guest.sh
+        run: |
+          set -euo pipefail
+          if [[ "$TAMA_PIP_HABITAT_ONLY" != true ]]; then
+            exec bash scripts/android/start-pip-guest.sh
+          fi
+          # The freshly assembled APKs are in outputs. Nothing after assembly consumes these
+          # intermediates. On this runner avoid competing with the disposable AVD for disk.
+          a=android/src/android/app/build
+          rm -rf -- "$a/intermediates" "$a/tmp"
+          status=0
+          bash scripts/android/start-pip-guest.sh || status=$?
+          if [[ $status != 75 ]]; then exit "$status"; fi
+          printf '::notice title=Pip Habitat preflight::Retrying one boot failure before any installation or measurements.\n'
+          bash scripts/android/start-pip-guest.sh
       - name: Discard APKs and temporary inputs, never publish them
         if: ${{ always() }}
         run: |

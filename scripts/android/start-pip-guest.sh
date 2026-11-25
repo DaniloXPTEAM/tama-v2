@@ -52,7 +52,15 @@ avdmanager create avd --force --name "$avd" --package 'system-images;android-35;
 }
 config="$ANDROID_AVD_HOME/$avd.avd/config.ini"
 sed -i '/^hw.ramSize[ =]/d; /^vm.heapSize[ =]/d; /^disk.dataPartition.size[ =]/d' "$config"
-printf '\nhw.ramSize=4096\nvm.heapSize=512\ndisk.dataPartition.size=6G\n' >> "$config"
+disk_size=6G
+if [[ ${TAMA_PIP_HABITAT_ONLY:-false} == true ]]; then
+    # This guest installs just the two test APKs, no capture or upgrade fixture. Keep the
+    # framebuffer, memory and renderer unchanged, but leave space for the raw trace.
+    disk_size=4G
+    printf '::notice title=Pip Habitat boot storage::available_bytes=%s data_partition=%s\n' \
+        "$(df -PB1 "$RUNNER_TEMP" | awk 'NR == 2 {print $4}')" "$disk_size"
+fi
+printf '\nhw.ramSize=4096\nvm.heapSize=512\ndisk.dataPartition.size=%s\n' "$disk_size" >> "$config"
 "$ANDROID_HOME/emulator/emulator" -avd "$avd" -port 5554 -no-window -gpu "$renderer" \
     -accel on -feature -Vulkan -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none \
     > "$work/emulator.log" 2>&1 &
@@ -80,7 +88,10 @@ for name, pattern in {
     'shutdown': r'(?:VM|Guest) (?:requested shutdown|shutdown request)|qemu.*?terminating on signal|emulator:.*?shutting down',
     'graphics': r'(?:fatal|err(?:or)?|failed).*?(?:EGL|Vulkan|SwiftShader|ANGLE|OpenGL)|(?:EGL|Vulkan|ANGLE).*?(?:fatal|failed)',
     'kvm': r'KVM.*?(?:fail|error|not supported|cannot)',
-    'storage': r'No space left on device|image.*?is already in use|out of disk space|could not write.*?qcow',
+    'storage': r'No space left on device|not enough (?:disk )?space|image.*?is already in use|out of disk space|could not write.*?qcow',
+    'config': r'Broken AVD|Missing system image|Cannot find AVD|unknown option|invalid GPU mode',
+    'library': r'error while loading shared libraries|cannot open shared object|could not load the Qt platform plugin',
+    'port': r'address already in use|port .* already in use',
     'fatal': r'\b(?:fatal error|assertion .*failed|segmentation fault|abort(?:ed)?|panic)\b',
 }.items():
     if re.search(pattern, text, re.I):
@@ -100,6 +111,11 @@ for ((attempt=0; attempt<75; attempt++)); do
 done
 if [[ "$ready" != true ]]; then
     report
+    if [[ ${TAMA_PIP_HABITAT_ONLY:-false} == true ]]; then
+        # The caller may create one more fresh guest; the app was not installed here.
+        printf '::warning title=Pip guest preflight::The disposable guest did not finish booting.\n'
+        exit 75
+    fi
     printf '::error title=Pip guest preflight::The disposable guest did not finish booting.\n'
     exit 1
 fi

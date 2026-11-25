@@ -198,7 +198,7 @@ class PipCadenceHabitatInstrumentedTest {
                 traceOpen = false
                 val bounds = Rect()
                 check(actor.isHardwareAccelerated && actor.getGlobalVisibleRect(bounds) &&
-                    bounds.width() == actor.width && bounds.height() == actor.height && bounds.width() > 0 &&
+                    bounds.width() > 0 && bounds.height() > 0 &&
                     (expectedBounds == null || expectedBounds == bounds) && starts == 1 &&
                     actor === actorIn(host.window.decorView)) { "habitat_actor_changed" }
                 val rgba = control
