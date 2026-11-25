@@ -20,7 +20,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        renderer: [swangle, swiftshader]
+        renderer: >-
+          ${{ fromJSON(contains(github.event.head_commit.message, '[tama-pip-habitat]') &&
+          contains(github.event.head_commit.message, '[tama-pip-swangle-only]') &&
+          '["swangle"]' || '["swangle","swiftshader"]') }}
     env:
       NDK_VERSION: 27.2.12479018
       TAMA_PIP_CADENCE_ONLY: 'true'
@@ -85,8 +88,13 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
           log=$(mktemp "$RUNNER_TEMP/pip-cadence-build.XXXXXX")
           trap 'rm -f -- "$log"' EXIT
+          # Keep the same repositories and inputs. A slow dependency response is not a guest failure.
+          net=()
+          if [[ "$TAMA_PIP_HABITAT_ONLY" == true ]]; then
+            net=(-Dorg.gradle.internal.http.connectionTimeout=45000 -Dorg.gradle.internal.http.socketTimeout=90000)
+          fi
           for attempt in 1 2; do
-            if ./gradlew --max-workers=1 --console=plain --no-daemon \
+            if ./gradlew --max-workers=1 --console=plain --no-daemon "${net[@]}" \
               '-Dorg.gradle.jvmargs=-Xmx4608m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8' \
               -Pkotlin.compiler.execution.strategy=in-process -Pkotlin.incremental=false \
               -Pnm.abi=x86_64 -PtamaTestInstrumentation=true -PtamaHabitatCarePreview=true \
@@ -95,7 +103,16 @@ jobs:
             else
               status=$?
             fi
-            if [[ "$attempt" == 1 ]] && ! grep -Eq '^e: .*app/src/.*[.]kt:' "$log" &&
+            if [[ "$TAMA_PIP_HABITAT_ONLY" == true ]]; then
+              retry=false
+              facts=$(python3 ../../../scripts/android/diagnose-pip-cadence-build.py "$log" "$status") && retry=true
+              printf '::notice title=Pip build transport::attempt=%s exit=%s %s\n' "$attempt" "$status" "$facts"
+              if [[ "$attempt" == 1 && "$retry" == true ]]; then
+                # One retry after a backoff, only for a recognized transient transport failure.
+                sleep 20
+                continue
+              fi
+            elif [[ "$attempt" == 1 ]] && ! grep -Eq '^e: .*app/src/.*[.]kt:' "$log" &&
               grep -Eqi 'Could not (download|GET|HEAD|resolve[[:space:]])|Connection timed out|UnknownHostException' "$log"; then
               printf '::notice title=Pip build::Retrying one dependency-resolution failure before guest assembly.\n'
               continue
