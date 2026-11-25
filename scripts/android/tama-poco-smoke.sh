@@ -77,7 +77,8 @@ done
 rm -f -- "$raw/base.apk"
 adb_guest shell dumpsys package "$pkg" > "$raw/package.log"
 grep -Eq '^[[:space:]]*primaryCpuAbi=arm64-v8a[[:space:]]*$' "$raw/package.log"
-printf '::notice title=POCO installed APK::sha256=%s bytes=%s primaryCpuAbi=arm64-v8a matches_seal=true\n' "$sha" "$size"
+printf -v installed 'sha256=%s bytes=%s primaryCpuAbi=arm64-v8a matches_seal=true' "$sha" "$size"
+printf '::notice title=POCO installed APK::%s\n' "$installed"
 
 stage=launch
 adb_guest logcat -b crash -b events -b main -c
@@ -104,8 +105,22 @@ root, status, package = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 steps = ('WELCOME', 'DEBUG_RPC_OFF', 'LOCAL_SETUP', 'CHAT', 'HOME_TABS', 'PROFILE_AND_AVATAR',
          'SETTINGS', 'HABITAT_PIP', 'HABITAT_EXPAND', 'HABITAT_FEED')
 expected = [f'{step} {phase}' for step in steps for phase in ('START', 'PASS')]
-records = [line for line in (root/'steps').read_text(errors='replace').splitlines() if line in expected]
+lines = (root/'steps').read_text(errors='replace').splitlines()
+records = [line for line in lines if line in expected]
 print('::notice title=POCO smoke steps::' + '; '.join(records))
+anchors = ('WELCOME', 'CHAT', 'PROFILE', 'AVATAR', 'SETTINGS', 'HABITAT_PIP', 'HABITAT_FEED')
+frames = []
+for line in lines:
+    match = re.fullmatch(r'FRAME (' + '|'.join(anchors) + r') '
+                         r'(?:(pass|no_contrast) (\d{1,5})x(\d{1,5}) low=(\d{1,3}) high=(\d{1,3})|'
+                         r'(unfocused|missing_anchor|no_capture|small_bounds))', line)
+    if not match:
+        continue
+    print('::notice title=POCO focused frame::' + line)
+    name, state, width, height, low, high, _ = match.groups()
+    ok = (state == 'pass' and min(int(width), int(height)) >= 8
+          and 0 <= int(low) < int(high) <= 255 and int(high) - int(low) >= 32)
+    frames.append((name, ok))
 raw = (root/'instrument').read_text(errors='replace')
 health = (root/'health').read_text(errors='replace')
 count = sum(bool(re.search(r'am_(?:anr|crash)\b|FATAL EXCEPTION|Process:', line))
@@ -113,7 +128,7 @@ count = sum(bool(re.search(r'am_(?:anr|crash)\b|FATAL EXCEPTION|Process:', line)
 passed = (status == '0' and len(re.findall(r'^OK \(1 test\)\s*$', raw, re.M)) == 1
           and not re.search(r'^INSTRUMENTATION_FAILED|^INSTRUMENTATION_RESULT: shortMsg=|'
                             r'^INSTRUMENTATION_STATUS_CODE: -[1-4]\b', raw, re.M)
-          and records == expected and count == 0)
+          and records == expected and frames == [(anchor, True) for anchor in anchors] and count == 0)
 if not passed:
     causes = re.findall(r'^(?:INSTRUMENTATION_STATUS: stack=|Caused by: )([\w.$]{1,120})(?::|$)', raw, re.M)
     frames = re.findall(r'^\s*at (io\.github\.nanomuse\.isolated\.PocoEvaluationSmoke[\w.$]*'
@@ -123,4 +138,6 @@ if not passed:
     raise SystemExit(f'POCO smoke did not pass (instrument shell={status}, app crash/ANR markers={count}). No upload.')
 PY
 fence
-printf '::notice title=POCO smoke complete::launch=pass; junit=1/1; checkpoints=10/10; screen_samples=pass; app_crash_anr_markers=0; guest_egress=loopback-only; sha256=%s\n' "$sha"
+printf -v complete 'launch=pass; junit=1/1; checkpoints=10/10; screen_samples=pass; app_crash_anr_markers=0; guest_egress=loopback-only; sha256=%s' "$sha"
+printf '%s\n%s\n' "$installed" "$complete" > "${apk%/*}/smoke-receipt.txt"
+printf '::notice title=POCO smoke complete::%s\n' "$complete"

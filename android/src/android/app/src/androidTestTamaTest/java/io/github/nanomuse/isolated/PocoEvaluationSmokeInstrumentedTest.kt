@@ -4,10 +4,14 @@ package io.github.nanomuse.isolated
 import ai.tama.pet.PetClip
 import ai.tama.pet.PetClipVisibleKey
 import ai.tama.pricing.ModelCostGuard
-import android.graphics.Color
+import android.graphics.Bitmap
+import android.os.SystemClock
 import android.util.Log
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
@@ -35,6 +39,8 @@ import io.github.nanomuse.ui.onboarding.FirstRunSetup
 import java.net.ConnectException
 import java.net.InetSocketAddress
 import java.net.Socket
+import kotlin.math.ceil
+import kotlin.math.floor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -62,11 +68,15 @@ class PocoEvaluationSmokeInstrumentedTest {
     private fun label(id: Int) = target.getString(id)
     private fun text(id: Int) = hasText(label(id))
     private fun icon(id: Int) = hasContentDescription(label(id))
+    private fun tab(id: Int) = icon(id) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
+    private val idlePip get() = SemanticsMatcher.expectValue(PetClipVisibleKey, PetClip.IDLE)
+
+    private fun isDisplayed(matcher: SemanticsMatcher, unmerged: Boolean = false) = runCatching {
+        compose.onNode(matcher, useUnmergedTree = unmerged).assertIsDisplayed()
+    }.isSuccess
 
     private fun displayed(matcher: SemanticsMatcher, unmerged: Boolean = false) {
-        compose.waitUntil(30_000) {
-            runCatching { compose.onNode(matcher, useUnmergedTree = unmerged).assertIsDisplayed() }.isSuccess
-        }
+        compose.waitUntil(30_000) { isDisplayed(matcher, unmerged) }
     }
 
     private fun tap(matcher: SemanticsMatcher, scroll: Boolean = false) {
@@ -83,23 +93,55 @@ class PocoEvaluationSmokeInstrumentedTest {
         Log.i("TamaPocoSmoke", "$name PASS")
     }
 
-    private fun visibleFrame() {
-        compose.waitUntil(15_000) { compose.activity.hasWindowFocus() }
-        val image = checkNotNull(runner.uiAutomation.takeScreenshot())
-        try {
-            // Screen, not just semantics. Avoid status/nav bars and reject flat or black frames.
-            val colors = mutableSetOf<Int>()
-            var nonBlack = 0
-            for (x in 2..18) for (y in 2..18) {
-                val p = image.getPixel(image.width * x / 20, image.height * y / 20)
-                val r = Color.red(p); val g = Color.green(p); val b = Color.blue(p)
-                if (maxOf(r, g, b) > 24) nonBlack++
-                colors += ((r / 16) shl 8) or ((g / 16) shl 4) or (b / 16)
+    private fun visibleFrame(name: String, anchor: SemanticsMatcher, unmerged: Boolean = false) {
+        displayed(anchor, unmerged)
+        val activity = compose.activity
+        val deadline = SystemClock.uptimeMillis() + 12_000
+        var result: String
+        // Semantics may be ready before the compositor. Inspect only the expected text or actor's
+        // region in an actual display screenshot, not an offscreen render or the system bars.
+        do {
+            result = if (!activity.hasWindowFocus()) {
+                "unfocused"
+            } else if (!isDisplayed(anchor, unmerged)) {
+                "missing_anchor"
+            } else {
+                val bounds = compose.onNode(anchor, useUnmergedTree = unmerged).fetchSemanticsNode().boundsInWindow
+                val (x, y) = compose.runOnUiThread {
+                    val decor = activity.window.decorView
+                    val screen = IntArray(2).also(decor::getLocationOnScreen)
+                    val window = IntArray(2).also(decor::getLocationInWindow)
+                    (screen[0] - window[0]) to (screen[1] - window[1])
+                }
+                val capture = runner.uiAutomation.takeScreenshot()
+                val image = if (capture?.config == Bitmap.Config.HARDWARE) {
+                    try { capture.copy(Bitmap.Config.ARGB_8888, false) } finally { capture.recycle() }
+                } else capture
+                if (image == null) {
+                    "no_capture"
+                } else try {
+                    val left = (floor(bounds.left).toInt() + x).coerceIn(0, image.width)
+                    val right = (ceil(bounds.right).toInt() + x).coerceIn(0, image.width)
+                    val top = (floor(bounds.top).toInt() + y).coerceIn(0, image.height)
+                    val bottom = (ceil(bounds.bottom).toInt() + y).coerceIn(0, image.height)
+                    val width = right - left
+                    val height = bottom - top
+                    if (!activity.hasWindowFocus()) "unfocused"
+                    else if (width < 8 || height < 8) "small_bounds"
+                    else {
+                        val contrast = pocoFrameContrast(width, height) { col, row -> image.getPixel(left + col, top + row) }
+                        val status = if (contrast.visible) "pass" else "no_contrast"
+                        "$status ${width}x$height low=${contrast.low} high=${contrast.high}"
+                    }
+                } finally {
+                    image.recycle()
+                }
             }
-            assertTrue("Screen appears black or blank", nonBlack > 40 && colors.size >= 4)
-        } finally {
-            image.recycle()
-        }
+            if (result.startsWith("pass ")) break
+            SystemClock.sleep(175)
+        } while (SystemClock.uptimeMillis() < deadline)
+        Log.i("TamaPocoSmoke", "FRAME $name $result")
+        assertTrue("Expected pixels were not visible on the focused display at $name", result.startsWith("pass "))
     }
 
     @Test fun openChatProfileAvatarSettingsAndHabitat() {
@@ -108,8 +150,7 @@ class PocoEvaluationSmokeInstrumentedTest {
             compose.waitUntil(60_000) { app.subsystemsReady() && app.providerRepositoryOrNull?.configLoaded?.value == true }
             assertTrue(app.providerRepository.config.value.instances.isEmpty())
             assertFalse(FirstRunSetup.isDone(target))
-            displayed(text(R.string.nm_setup_title))
-            visibleFrame()
+            visibleFrame("WELCOME", text(R.string.nm_setup_title))
         }
         step("DEBUG_RPC_OFF") {
             val listening = try {
@@ -134,16 +175,21 @@ class PocoEvaluationSmokeInstrumentedTest {
                 val group = ModelGroup(name = "Local smoke", memberEntryIds = mutableListOf(entry.id))
                 providers.addGroup(group)
                 providers.defaultPrimaryGroupId = group.id
-                // A main session may already exist on first launch; otherwise finish the visible setup.
-                if (!runCatching { compose.onNode(icon(R.string.nm_tab_chat)).assertIsDisplayed() }.isSuccess) {
-                    tap(text(R.string.nm_welcome_skip))
-                    tap(text(R.string.nm_setup_start))
+                // Let the actual setup state settle after publishing the local model. On a
+                // fresh guest, skip the Hands permissions, never enable them.
+                val chat = tab(R.string.nm_tab_chat)
+                val hands = text(R.string.nm_welcome_hands_title)
+                val start = text(R.string.nm_setup_start) and hasClickAction()
+                compose.waitUntil(30_000) { isDisplayed(chat) || isDisplayed(hands) || isDisplayed(start) }
+                if (!isDisplayed(chat)) {
+                    if (isDisplayed(hands)) tap(text(R.string.nm_welcome_skip))
+                    tap(start)
                 }
-                displayed(icon(R.string.nm_tab_chat))
+                displayed(chat)
+                compose.onNode(chat).assertIsSelected()
             }
             step("CHAT") {
                 displayed(hasSetTextAction())
-                visibleFrame()
                 assertEquals(fixture.baseUrl + "/v1", providers.config.value.instances.single().customBaseURL)
                 assertEquals("", providers.usableApiKey(instance))
                 // Permit only the keyless synthetic send in the loopback-fenced Android guest.
@@ -151,7 +197,7 @@ class PocoEvaluationSmokeInstrumentedTest {
                 try {
                     compose.onNode(hasSetTextAction()).performTextInput(LocalOpenAiFixture.PROMPT)
                     tap(hasContentDescription("Send"))
-                    displayed(hasText(LocalOpenAiFixture.REPLY))
+                    visibleFrame("CHAT", hasText(LocalOpenAiFixture.REPLY))
                     val seen = synchronized(fixture.posts) { fixture.posts.any { post ->
                         val messages = post.getJSONArray("messages")
                         post.optString("model") == LocalOpenAiFixture.MODEL_ID && (0 until messages.length()).any { i ->
@@ -166,25 +212,25 @@ class PocoEvaluationSmokeInstrumentedTest {
             }
             // Switching tabs clears keyboard focus before checking profile and drawer buttons.
             step("HOME_TABS") {
-                for ((tab, body) in listOf(
+                for ((tabId, body) in listOf(
                     R.string.nm_tab_feed to R.string.nm_feed_intro_title,
                     R.string.nm_tab_ideas to R.string.nm_ideas_title,
                     R.string.nm_tab_goals to R.string.nm_goals_title,
                     R.string.nm_tab_library to R.string.nm_library_artifacts,
                 )) {
-                    tap(icon(tab))
+                    tap(tab(tabId))
                     displayed(text(body))
+                    compose.onNode(tab(tabId)).assertIsSelected()
                 }
-                tap(icon(R.string.nm_tab_chat))
+                tap(tab(R.string.nm_tab_chat))
+                compose.onNode(tab(R.string.nm_tab_chat)).assertIsSelected()
             }
             step("PROFILE_AND_AVATAR") {
                 tap(icon(R.string.nm_avatar_content_description))
-                displayed(text(R.string.nm_profile_online))
-                visibleFrame()
+                visibleFrame("PROFILE", text(R.string.nm_profile_online))
                 tap(icon(R.string.nm_profile_edit))
                 tap(text(R.string.nm_profile_avatar_studio))
-                displayed(text(R.string.nm_avatar_title))
-                visibleFrame()
+                visibleFrame("AVATAR", text(R.string.nm_avatar_title))
                 back()
                 displayed(text(R.string.nm_profile_online))
                 back()
@@ -193,8 +239,7 @@ class PocoEvaluationSmokeInstrumentedTest {
             step("SETTINGS") {
                 tap(icon(R.string.nm_open_drawer))
                 tap(icon(R.string.nm_drawer_settings))
-                displayed(text(R.string.settings_title))
-                visibleFrame()
+                visibleFrame("SETTINGS", text(R.string.settings_title))
                 tap(text(R.string.settings_section_appearance), scroll = true)
                 displayed(text(R.string.appearance_title))
                 back()
@@ -206,8 +251,7 @@ class PocoEvaluationSmokeInstrumentedTest {
                 tap(icon(R.string.nm_habitat_title))
                 displayed(text(R.string.nm_habitat_intro))
                 compose.onNodeWithTag("habitat_scene").assertIsDisplayed()
-                displayed(SemanticsMatcher.expectValue(PetClipVisibleKey, PetClip.IDLE), unmerged = true)
-                visibleFrame()
+                visibleFrame("HABITAT_PIP", idlePip, unmerged = true)
             }
             step("HABITAT_EXPAND") {
                 tap(icon(R.string.nm_habitat_expand))
@@ -223,8 +267,7 @@ class PocoEvaluationSmokeInstrumentedTest {
                 // Return to the actor after the button's scroll. The receipt above is distinct
                 // from a presentation claim: this smoke is not a timing measurement.
                 compose.onNodeWithTag("habitat_scene").performScrollTo().assertIsDisplayed()
-                displayed(SemanticsMatcher.expectValue(PetClipVisibleKey, PetClip.IDLE), unmerged = true)
-                visibleFrame()
+                visibleFrame("HABITAT_FEED", idlePip, unmerged = true)
                 back()
                 displayed(icon(R.string.nm_tab_chat))
             }

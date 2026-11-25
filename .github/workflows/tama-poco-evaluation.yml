@@ -1,5 +1,5 @@
 name: TAMA V2 Test private POCO evaluation
-run-name: 'TAMA Test .8 POCO, arm64 smoke with binary manifest audit'
+run-name: 'TAMA Test .8 POCO, arm64 smoke with focused display readback'
 
 on:
   push:
@@ -24,7 +24,7 @@ jobs:
     env:
       TAMA_TEST_SOURCE_SHA: ${{ github.sha }}
       TAMA_TEST_APK_NAME: Tama-V2-Test-teste.8-poco.apk
-      TAMA_INTAKE_AUTH_PUBLIC_DER: 'MCowBQYDK2VwAyEAF/Bg+pbDedyeg4TiuRD33nTmZxt7Xi9Bg/2/4EhHJlI='
+      TAMA_INTAKE_AUTH_PUBLIC_DER: 'MCowBQYDK2VwAyEA86irZFXmZ0QkRtiWj9rVB1e38RLzpltfCM2/geAsNcY='
       EXPECTED_CERT_SHA256: 'E5:9C:BA:96:EF:A4:EB:21:9E:D5:A1:90:3F:D6:8F:87:AA:BB:6C:D2:75:07:CD:6F:88:D1:04:E2:5E:0F:93:4F'
       NDK_VERSION: 27.2.12479018
     steps:
@@ -185,6 +185,12 @@ jobs:
           set +x
           set -euo pipefail
           umask 077
+          # GitHub can defer job annotations until completion; the separate check must
+          # carry the exact readback and smoke receipts while the intake step is waiting.
+          mapfile -t smoke < "$RUNNER_TEMP/tama-poco-sealed/smoke-receipt.txt"
+          [[ ${#smoke[@]} == 2 ]]
+          [[ ${smoke[0]} == "sha256=$APK_SHA256 bytes=$APK_SIZE primaryCpuAbi=arm64-v8a matches_seal=true" ]]
+          [[ ${smoke[1]} == "launch=pass; junit=1/1; checkpoints=10/10; screen_samples=pass; app_crash_anr_markers=0; guest_egress=loopback-only; sha256=$APK_SHA256" ]]
           transport="$RUNNER_TEMP/tama-apk-transport"
           mkdir -- "$transport"
           openssl req -x509 -newkey rsa:3072 -nodes -days 1 -sha256 \
@@ -193,11 +199,13 @@ jobs:
           cert=$(openssl x509 -in "$transport/runner.pem" -outform DER | base64 -w0)
           printf '::notice title=Tama private transfer public key::%s\n' "$cert"
           printf -v sealed 'source=%s; package=ai.tama.assistant.tamav2test; versionCode=531; versionName=1.0.9-tama.1-teste.8-poco; size=%s; APK SHA-256=%s; stable-signature=pass'             "$TAMA_TEST_SOURCE_SHA" "$APK_SIZE" "$APK_SHA256"
-          jq -nc --arg sealed "$sealed" --arg sha "$GITHUB_SHA" --arg id "$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" \
+          jq -nc --arg sealed "$sealed" --arg installed "${smoke[0]}" --arg complete "${smoke[1]}" \
+            --arg sha "$GITHUB_SHA" --arg id "$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" \
             --arg cert "$cert" --arg details "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             '{name: ("Tama private APK transport " + $id), head_sha: $sha, external_id: $id,
               status: "completed", conclusion: "neutral", details_url: $details,
-              output: {title: "One-time transport public certificate", summary: $cert, text: $sealed}}' > "$transport/check.json"
+              output: {title: "One-time transport public certificate", summary: $cert,
+                       text: ([$sealed, $installed, $complete] | join("\n"))}}' > "$transport/check.json"
           if ! curl --proto '=https' -fsS --max-time 15 -o /dev/null \
             -H "Authorization: Bearer $CHECK_TOKEN" -H 'Accept: application/vnd.github+json' \
             -H 'Content-Type: application/json' --data-binary @"$transport/check.json" \

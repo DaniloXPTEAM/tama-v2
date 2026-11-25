@@ -21,6 +21,9 @@ sem distribuição. O workflow de verificação/entrega padrão conserva seu blo
 O smoke dessa saída compara os bytes do `base.apk` instalado com os do APK assinado no runner.
 É uma instalação nova em guest API 35 com ponte ARM, não um ensaio de atualização nem do
 POCO físico. Exige rede de saída bloqueada, chat com fixture local e navegação no app real.
+O teste exige contraste de pixels na região do conteúdo esperado, com a janela do app em foco.
+Registra só dimensões e níveis de contraste, sem exportar capturas. Isso distingue conteúdo
+visível de uma região vazia, mas não mede cadência nem substitui aprovação visual humana.
 A avaliação continua experimental, sem homologar F1. Este documento não autoriza instalar
 no aparelho nem desativar proteções para contornar uma incompatibilidade.
 
