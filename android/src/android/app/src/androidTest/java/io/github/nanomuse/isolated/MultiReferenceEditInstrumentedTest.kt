@@ -272,7 +272,7 @@ class MultiReferenceEditInstrumentedTest {
                     }
                 }
                 val captions = listOf(
-                    "CLONE" to "Crie um clone da modelo",
+                    "CLONE" to "criar uma cone da modeo",
                     "BEACH" to "Faça ela numa praia, mantendo a mesma pessoa",
                     "SOFA_POSE" to "Crie uma imagem da modelo sentada no sofá",
                     "TWO_ORIGINALS_ORDERED" to pair,

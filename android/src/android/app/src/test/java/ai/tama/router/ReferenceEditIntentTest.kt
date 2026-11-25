@@ -49,10 +49,20 @@ class ReferenceEditIntentTest {
         }
     }
 
+    @Test fun reportedCloneTypoRequiresADraftPhotoAndKeepsTheOriginalSpelling() {
+        val text = "criar uma cone da modeo"
+        assertEquals(Shortcut.ReferenceEdit(text), ReferenceEditIntent.select(text, true, true, true))
+        assertNull(ReferenceEditIntent.select(text, false, true, true, afterLocalEdit = true))
+        assertNull(ReferenceEditIntent.select("Crie um cone para a modelo", true, true, true))
+        assertNull(ReferenceEditIntent.select("Não $text", true, true, true))
+        assertNull(ReferenceEditIntent.select("$text e publique", true, true, true))
+    }
+
     @Test fun twoNamedReferencesAreRequiredEvenWithNoCurrentAttachment() {
         for (text in listOf("Põe a modelo da primeira foto no cenário da segunda foto",
             "Use a modelo da primeira imagem no cenário da segunda imagem", "Pôr a modelo no cenário da segunda imagem",
             "Coloque a modelo da foto 1 no cenário da foto 2",
+            "Coloque a modelo da foto #1 no cenário da foto #2",
             "Place the woman from the first photo in the setting from the second photo",
             "Faça uma composição usando as duas fotos")) {
             for (hasPhoto in listOf(false, true)) {

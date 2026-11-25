@@ -65,14 +65,17 @@ internal object ReferenceEditIntent {
         "(?:d[aoe]|d[ae]s[st][ao]|of)\\s+|clone\\s+|copie\\s+)$ARTICLES$SUBJECT" +
         "(?:\\s+(?:da $PHOTO|of the $PHOTO|usando $ARTICLES$PHOTO|using $ARTICLES$PHOTO)(?: de referencia)?)?" +
         "(?:\\s+(?:ao lado del[ae]|lado a lado|next to (?:her|him|them)))?[ .!]*$")
+    // The reported double typo is a copy command only with a photo in the draft.
+    // "Cone" is also a word: do not correct it by itself or rewrite the caption.
+    private val attachedCloneTypo = Regex("^$REQUEST(?:crie|criar)\\s+uma?\\s+cone\\s+da\\s+modeo[ .!]*$")
     private val renderSubject = Regex("^$REQUEST$RENDER\\s+$ARTICLES(?:nov[ao] |new )?$PHOTO\\s+" +
         "(?:d[ao]\\s+|of\\s+(?:the|this|that|same)\\s+)$ARTICLES$SUBJECT\\s+$POSE_OR_SCENE\\b")
-    private const val FIRST_IMAGE = "(?:(?:primeir[ao]|first|1[ªº]?)(?:\\s+$PHOTO)?|$PHOTO\\s+(?:1|one))"
-    private const val SECOND_IMAGE = "(?:(?:segund[ao]|second|2[ªº]?)(?:\\s+$PHOTO)?|$PHOTO\\s+(?:2|two))"
+    private const val FIRST_IMAGE = "(?:(?:primeir[ao]|first|1[ªº]?)(?:\\s+$PHOTO)?|$PHOTO\\s+#?(?:1|one))"
+    private const val SECOND_IMAGE = "(?:(?:segund[ao]|second|2[ªº]?)(?:\\s+$PHOTO)?|$PHOTO\\s+#?(?:2|two))"
     private val indexedPlacement = Regex("^$REQUEST(?:use|usa|usar|coloque|coloca|colocar|poe|por|ponha|bote|" +
         "put|place|move)\\s+$ARTICLES$SUBJECT(?:\\s+(?:d[ao]|of|from)\\s+$ARTICLES$FIRST_IMAGE)?" +
         "\\s+(?:no|na|em|in|into|on)\\s+$ARTICLES$SETTING\\s+(?:d[ao]|of|from)\\s+$ARTICLES$SECOND_IMAGE\\b")
-    private val secondPhoto = Regex("\\b(?:(?:segund[ao]|second|2[ªº]?)\\s+$PHOTO|$PHOTO\\s+(?:2|dois|two)|" +
+    private val secondPhoto = Regex("\\b(?:(?:segund[ao]|second|2[ªº]?)\\s+$PHOTO|$PHOTO\\s+#?(?:2|dois|two)|" +
         "(?:as duas|ambas as|both(?: the)?|two)\\s+$PHOTO)\\b")
     // Never resolve these references to the most recent image just because it exists.
     private val differentSource = Regex("\\b(?:anex[ao]|anexad[ao]|attached|uploaded|original|primeir[ao]|segund[ao]|penultim[ao]|" +
@@ -127,7 +130,7 @@ internal object ReferenceEditIntent {
         val placement = indexedPlacement.containsMatchIn(normalized)
         val needsBoth = placement || secondPhoto.containsMatchIn(normalized)
         val reuse = useReference.containsMatchIn(normalized) || ImageRequestIntent.mentionsReference(normalized) || needsBoth
-        val copy = copySubject.matches(normalized)
+        val copy = copySubject.matches(normalized) || (hasImage && attachedCloneTypo.matches(normalized))
         val scene = sameSubjectInNewSetting.containsMatchIn(normalized) || moveToSetting.containsMatchIn(normalized) ||
             changeBackground.containsMatchIn(normalized)
         if (!hasImage && !afterLocalEdit && !reuse && !copy && !scene && !sameIdentity.containsMatchIn(normalized) &&
