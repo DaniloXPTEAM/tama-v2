@@ -21,3 +21,9 @@ A jornada `BrowserChatInstrumentedTest` parte do compositor, verifica a ferramen
 ## Evidência
 
 A matriz de intenção e os testes host de transporte usam dados sintéticos e POSTs locais, com comparação byte a byte das referências e resposta. A jornada de dispositivo usa o contrato de retorno do seletor e o compositor real, mas não interage com a interface do seletor do fabricante. Inclui anexar uma segunda foto pela galeria do chat e verificar que edições enfileiradas recebem aprovações independentes e seguem a ordem de envio. O verificador do CI só conserva resultados sanitizados. Não há APK publicado nem alteração da entrega `.8-poco`, do Habitat ou da variante Normal.
+
+### Rodada de verificação
+
+- **Host:** a sonda de roteamento reconheceu as nove legendas de edição com anexo, inclusive a grafia relatada, preservando o texto. A suíte de intenção/continuação passou com 76 testes JVM e 4 testes DOM. A suíte de mídia não teve falhas em Test ou Normal. A reabertura verificou que as fotos de edições com uma ou duas referências ficam visíveis, sem entrar no histórico enviado ao modelo de texto no Test.
+- **Pergunta dos animes:** a frase do relato ficou em `LEAN`/`CHAT`, sem oferta de navegador. Isso não reproduz o erro de transporte do POCO nem comprova que faltou internet.
+- **Android:** [`14bc7b1`](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45717326764/job/139566611711) montou os APKs e a instrumentação do Test e do Normal, mas a etapa do emulador terminou com código 1 sem produzir o recibo de dispositivo. Nenhuma jornada Android foi confirmada nesse run. A repetição usa a imagem API 35 pré-instalada e a reserva de disco do roteiro descartável usado no smoke do POCO. Isso não identifica a causa da falha do runner nem altera a rede do app.

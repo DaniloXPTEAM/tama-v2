@@ -51,7 +51,7 @@ jobs:
           cache: false
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
-          packages: platforms;android-36 build-tools;35.0.0 cmake;3.22.1 ndk;${{ env.NDK_VERSION }}
+          packages: platforms;android-36 build-tools;35.0.0 cmake;3.22.1 ndk;${{ env.NDK_VERSION }} emulator system-images;android-35;google_apis;x86_64
       - name: Build existing native dependencies
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
@@ -94,10 +94,34 @@ jobs:
           }
           build Test -PtamaTestInstrumentation=true :app:assembleTamaTest :app:assembleTamaTestAndroidTest
           build Normal :app:assembleDebug :app:assembleDebugAndroidTest
-      - name: Enable hardware acceleration on this disposable runner
+      - name: Reserve disk and hardware acceleration for the disposable guest
         run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
           test -c /dev/kvm
+          test -s "$ANDROID_HOME/system-images/android-35/google_apis/x86_64/system.img"
           sudo chmod a+rw /dev/kvm
+          # Assembly is finished. Keep the APKs and SDK emulator tools, but
+          # don't compete with the AVD for space used by build intermediates.
+          app=android/src/android/app/build
+          rm -rf -- "$app/intermediates" "$app/tmp"
+          avd_fs=${ANDROID_AVD_HOME:-${ANDROID_USER_HOME:-$HOME/.android}/avd}
+          mkdir -p -- "$avd_fs"
+          available() { df -PB1 "$avd_fs" | awk 'NR == 2 {print $4}'; }
+          before=$(available)
+          floor=$((10 * 1024 ** 3))
+          if (( before < floor )); then
+            test "$(realpath "$ANDROID_HOME")" = /usr/local/lib/android/sdk
+            rm -rf -- "$HOME/.gradle/caches" "$HOME/.gradle/wrapper/dists"
+            go clean -cache -modcache
+            sudo rm -rf -- "$ANDROID_HOME/ndk"
+          fi
+          free=$(available)
+          printf '::notice title=Reference guest disk::before_bytes=%s available_bytes=%s required_bytes=%s\n' "$before" "$free" "$floor"
+          if (( free < floor )); then
+            printf '::error title=Reference guest disk::The hosted runner did not reach its boot reserve.\n'
+            exit 1
+          fi
       - name: Run on a fresh Android 15 emulator with guest egress fenced
         uses: ReactiveCircus/android-emulator-runner@1dcd0090116d15e7c562f8db72807de5e036a4ed # v2.34.0
         with:
@@ -108,9 +132,10 @@ jobs:
           avd-name: tama-reference-disposable
           ram-size: 4096M
           heap-size: 512M
-          disk-size: 6G
+          disk-size: 4G
+          emulator-boot-timeout: 240
           disable-spellchecker: true
-          emulator-options: -no-window -gpu swangle -feature -Vulkan -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
+          emulator-options: -no-window -gpu swiftshader -feature -Vulkan -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
           script: bash scripts/android/tama-reference-emulator.sh
       - name: Summarize sanitized test results
         if: always()
