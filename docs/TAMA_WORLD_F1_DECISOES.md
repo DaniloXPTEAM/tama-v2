@@ -4,11 +4,11 @@ Estas decisões são independentes da aprovação das artes e da conferência de
 
 ## 1. Incubação e novo ovo
 
-**Confirmar:** duração da incubação (48 h é a proposta, não um padrão), antecedência do aviso e se, vencido o prazo, o jogador confirma a eclosão ou ela ocorre ao abrir o Habitat. Confirmar se há alguma política por raridade; não usar uma variação enquanto não aprovada. Confirmar o prazo para novo ovo após a morte e quanto tempo fica o memorial.
+**Direção proposta pelo proprietário:** usar **48 h como referência para o futuro padrão**, sem variação por raridade. Após o prazo, o nascimento exige confirmação do jogador. Vencer o prazo, inclusive fora do app, só deixa o mesmo ovo pronto; abrir o Habitat não provoca eclosão automática. Isso não ativa `PetWorldTiming` nem define relógio de produção. A antecedência e o formato do aviso continuam pendentes.
 
-**Proposta para decidir:** manter eclosão explícita após o aviso, como no ensaio. O primeiro ovo existe só numa instalação sem pet; o próximo, só depois de arquivar a geração anterior. Persiste UUID, geração e início/prazo antes de renderizar. Horário vencido offline deixa o mesmo ovo pronto, não inicia outro nem dispara vários nascimentos. A animação começa apenas após confirmar a gravação do nascimento. Não há animação repetida quando se volta ao app.
+No ensaio, persistir UUID, geração e início/prazo antes de renderizar. A animação começa só depois de confirmar a gravação do nascimento. Voltar ao app não sorteia, não consome outro ovo e não repete a animação. Primeiro ovo apenas para uma instalação sem pet; novo ovo após arquivamento da geração anterior continua proposta, não mudança do memorial.
 
-**Hoje:** sem política de ensaio, a lógica legada mantém 72 h sem alimentar e 72 h de memorial; a nova geração legada já nasce. O CI do ciclo sintético não confirma 48 h reais, notificações com o processo morto, nem o ninho final. Sujeira não é causa de morte introduzida por esta revisão. Novo ovo após morte não é reprodução.
+**Preservar hoje:** a lógica legada mantém 72 h sem alimentar e 72 h de memorial; a nova geração legada já nasce. Não mudar morte, memorial ou prazo do próximo ovo sem decisão expressa. O CI sintético não confirma 48 h reais, aviso com processo morto ou o ninho final.
 
 ## 2. Crescimento
 

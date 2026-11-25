@@ -25,6 +25,10 @@ fence
 packages=$(guest shell pm list packages | tr -d '\r')
 ! grep -Eq '^package:ai\.tama\.assistant(\.|$)' <<< "$packages" || exit 1
 printf 'Fresh emulator API 35 x86_64, IPv4 and IPv6 egress fenced before installation.\n'
+if [[ ${TAMA_PIP_CADENCE_ONLY:-false} == true ]]; then
+    # Do not fall through to any former proof, screen recorder or gameplay fixture.
+    exec bash scripts/android/run-pip-cadence.sh
+fi
 raw=$(mktemp -d "$RUNNER_TEMP/tama-pip-raw.XXXXXX")
 trap 'rm -rf -- "$raw"' EXIT
 renderer=${TAMA_PIP_RENDERER:-swangle}
