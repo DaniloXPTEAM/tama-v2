@@ -82,3 +82,21 @@ def test_permissions_allow_project_baseline_and_reject_unreviewed():
         AUDIT["verify_permissions"](prefix.replace("(type 0x10)0x20", "(type 0x10)0x21") + suffix)
     with pytest.raises(ValueError, match="Instrumentation was merged"):
         AUDIT["verify_permissions"](prefix + suffix + "    E: instrumentation\n")
+
+
+def test_probe_uses_binary_manifest_not_badging():
+    test_id = AUDIT["TEST_ID"]
+    badging = f"package: name='{test_id}.test' versionCode='1'\n"
+    tree = (
+        "  E: manifest (line=2)\n"
+        "    E: instrumentation (line=3)\n"
+        '      A: android:name(0x01)="androidx.test.runner.AndroidJUnitRunner" (Raw: "androidx.test.runner.AndroidJUnitRunner")\n'
+        f'      A: android:targetPackage(0x02)="{test_id}" (Raw: "{test_id}")\n'
+    )
+    AUDIT["verify_probe"](badging, tree)
+    with pytest.raises(ValueError, match="Unexpected smoke package"):
+        AUDIT["verify_probe"](badging.replace(".test'", "'"), tree)
+    with pytest.raises(ValueError, match="Unexpected instrumentation target"):
+        AUDIT["verify_probe"](badging, tree.replace(test_id, "ai.tama.assistant"))
+    with pytest.raises(ValueError, match="one instrumentation runner"):
+        AUDIT["verify_probe"](badging, "  E: manifest\n")

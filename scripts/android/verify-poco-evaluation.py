@@ -199,6 +199,23 @@ def verify_signature(apksigner: str, path: Path) -> None:
     )
 
 
+def verify_probe(badging: str, tree: str) -> None:
+    # Legacy aapt badging does not promise to list instrumentation/targetPackage.
+    # Check the actual binary manifest instead of depending on display output there.
+    package = PARALLEL["package"](badging)
+    need(package == TEST_ID + ".test", f"Unexpected smoke package ID: {package}")
+    rows = PARALLEL["element_blocks"](tree, "instrumentation")
+    need(len(rows) == 1, "Smoke APK must declare exactly one instrumentation runner")
+    attributes = PARALLEL["direct_attributes"](rows[0])
+    string = PARALLEL["string_attribute"]
+    target = string(attributes, "targetPackage")
+    need(target == TEST_ID, f"Unexpected instrumentation target: {target}")
+    need(
+        string(attributes, "name") == "androidx.test.runner.AndroidJUnitRunner",
+        "Unexpected instrumentation runner",
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-tools", type=Path, required=True)
@@ -246,11 +263,9 @@ def main() -> None:
         )
         verify_signature(apksigner, args.apk)
         verify_signature(apksigner, args.probe)
-        probe = run(aapt, "dump", "badging", str(args.probe))
-        need(
-            PARALLEL["package"](probe) == TEST_ID + ".test"
-            and f"targetPackage='{TEST_ID}'" in probe,
-            "Separate instrumentation package has the wrong target",
+        verify_probe(
+            run(aapt, "dump", "badging", str(args.probe)),
+            run(aapt, "dump", "xmltree", str(args.probe), "AndroidManifest.xml"),
         )
         with args.apk.open("rb") as stream:
             sha = hashlib.file_digest(stream, "sha256").hexdigest()
