@@ -112,8 +112,6 @@ def main() -> None:
     p.add_argument("report", type=Path)
     p.add_argument("renderer", choices=["swangle", "swiftshader"])
     args = p.parse_args()
-    worker = {r["mode"]: r for r in query(args.tool, args.trace, CPU)}
-    frames = query(args.tool, args.trace, PRESENT)
     perf = args.report.read_text(encoding="utf-8")
     allowed = re.compile(r"[a-z0-9 _=\.\-\[\]\n]+")
     if not allowed.fullmatch(perf) or len(perf) > 9900 or "\ncontrols=pass\n" not in perf:
@@ -122,6 +120,8 @@ def main() -> None:
         print(
             f"::notice title=pip-cadence-{args.renderer}-{i:02}::{block.strip().replace(chr(10), '%0A')}"
         )
+    worker = {r["mode"]: r for r in query(args.tool, args.trace, CPU)}
+    frames = query(args.tool, args.trace, PRESENT)
     quality = True
     for mode in MODES:
         result = summarize(frames, mode)

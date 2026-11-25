@@ -42,22 +42,31 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
           export PATH="$(go env GOPATH)/bin:$PATH"
           bash scripts/android/build-natives.sh
-      - name: Make the two matching control inputs and fetch the pinned trace reader
-        id: tools
+      - name: Prepare the pinned Perfetto reader
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          stage=download
+          trap 'printf "::error title=Pip trace reader::Failure at %s.\n" "$stage"' ERR
+          d=$(mktemp -d "$RUNNER_TEMP/pip-cadence-tools.XXXXXX")
+          curl -fsSL --retry 2 --max-time 75 https://github.com/google/perfetto/releases/download/v59.1/linux-amd64.zip -o "$d/linux-amd64.zip"
+          stage=integrity
+          printf '%s  %s\n' 7deb8c2572c6ae7ec80cd719d388041079827b0c44a1659694d5d88faa4f501e "$d/linux-amd64.zip" | sha256sum -c --status
+          stage=extraction
+          binary="$d/trace_processor_shell"
+          unzip -p "$d/linux-amd64.zip" linux-amd64/trace_processor_shell > "$binary"
+          chmod 700 "$binary"
+          stage=version_check
+          "$binary" --version >/dev/null
+          printf 'PIP_TRACE_PROCESSOR=%s\n' "$binary" >> "$GITHUB_ENV"
+      - name: Make the matched 45-pose control inputs
         run: |
           set -euo pipefail
           umask 077
-          d=$(mktemp -d "$RUNNER_TEMP/pip-cadence-tools.XXXXXX")
-          printf 'dir=%s\n' "$d" >> "$GITHUB_OUTPUT"
-          python3 -m pip install --quiet --disable-pip-version-check --target "$d/py" 'pillow==11.3.0'
-          PYTHONPATH="$d/py" python3 scripts/android/build-pip-cadence.py \
+          d=$(mktemp -d "$RUNNER_TEMP/pip-cadence-py.XXXXXX")
+          python3 -m pip install --quiet --disable-pip-version-check --target "$d" 'pillow==11.3.0'
+          PYTHONPATH="$d" python3 scripts/android/build-pip-cadence.py \
             android/src/android/app/src/androidTestTamaTest/assets/pip-cadence
-          curl -fsSL --retry 2 --max-time 75 https://github.com/google/perfetto/releases/download/v59.1/linux-amd64.zip -o "$d/linux-amd64.zip"
-          printf '%s  %s\n' 7deb8c2572c6ae7ec80cd719d388041079827b0c44a1659694d5d88faa4f501e "$d/linux-amd64.zip" | sha256sum -c --status
-          unzip -q "$d/linux-amd64.zip" -d "$d"
-          binary=$(find "$d" -type f -name trace_processor_shell)
-          test -x "$binary"
-          printf 'PIP_TRACE_PROCESSOR=%s\n' "$binary" >> "$GITHUB_ENV"
       - name: Assemble the x86_64 Test and instrumentation only
         id: assemble
         working-directory: android/src/android
