@@ -118,17 +118,22 @@ jobs:
           rm -rf -- "$a/intermediates" "$a/tmp"
           available() { df -PB1 "$RUNNER_TEMP" | awk 'NR == 2 {print $4}'; }
           before=$(available)
-          # The guest needs a 4 GiB data partition and room for installation/readback. These
-          # build-only inputs belong to this disposable runner; no post-build step needs them.
-          if (( before < 5 * 1024 ** 3 )); then
+          # A 4 GiB data partition is only part of the AVD footprint (system overlays,
+          # cache, install and trace staging also need space). The hosted runner denied a
+          # boot at 7.32 GB, so reserve 10 GiB on the actual filesystem used by the AVD.
+          floor=$((10 * 1024 ** 3))
+          if (( before < floor )); then
+            [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$(realpath "${ANDROID_HOME:?}")" == /usr/local/lib/android/sdk ]]
             rm -rf -- "${HOME:?}/.gradle/caches" "${HOME:?}/.gradle/wrapper/dists"
             go clean -cache -modcache
-            sudo rm -rf -- "${ANDROID_HOME:?}/ndk/${NDK_VERSION:?}"
+            # Assembly is over. Drop the hosted image's other NDKs as well; the emulator
+            # and install/readback tools use no NDK after this step.
+            sudo rm -rf -- "$ANDROID_HOME/ndk"
           fi
           after=$(available)
-          printf '::notice title=Pip Habitat runner budget::before_bytes=%s after_bytes=%s\n' "$before" "$after"
-          if (( after < 5 * 1024 ** 3 )); then
-            printf '::error title=Pip Habitat runner budget::Not enough disk space for a fresh 4 GiB guest and trace.\n'
+          printf '::notice title=Pip Habitat runner budget::before_bytes=%s after_bytes=%s floor_bytes=%s\n' "$before" "$after" "$floor"
+          if (( after < floor )); then
+            printf '::error title=Pip Habitat runner budget::The hosted runner cannot provide the 10 GiB boot reserve.\n'
             exit 1
           fi
       - name: Measure the matched inputs on ${{ matrix.renderer }}, without a recorder
