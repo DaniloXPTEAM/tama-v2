@@ -1637,6 +1637,7 @@
     <string name="nm_habitat_workspace">宠物工作区</string>
     <string name="nm_habitat_workspace_hint">布置桌面并打开伙伴的本地活动。</string>
     <string name="nm_habitat_xp">%1$s / %2$s 经验</string>
+    <string name="nm_browser_not_consulted">这次请求没有读取到网页正文。</string>
     <string name="nm_browser_opened_without_text">浏览器打开了网页，但没有提取文字。</string>
     <string name="nm_browser_navigation_failed">浏览器未能加载此网页。</string>
     <string name="nm_browser_extraction_failed">浏览器未能提取此网页的文字。</string>

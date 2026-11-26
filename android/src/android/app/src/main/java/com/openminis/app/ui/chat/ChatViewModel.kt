@@ -11372,9 +11372,13 @@ class ChatViewModel(
                                 "kind=${chunk.javaClass.simpleName}",
                         )
                     }
+                    // nanoMuse: don't show unverified lookup claims, even while streaming.
+                    // Keep provider reasoning for protocol replay and don't intercept structured calls.
+                    val showLookupText = !tamaV2Test || nmBrowserTurn.mayShowModelText(nmRoute.browserReadRequested)
                     when (chunk) {
                         is LLMStreamChunk.ThinkingDelta -> {
                             turnThinking.append(chunk.text)
+                            if (!showLookupText) return@collect
                             // Update thinking block in UI
                             val thinkIdx = allToolBlocks.indexOfFirst { it.kind == "thinking" && it.id == "thinking_$turn" }
                             if (thinkIdx < 0) {
@@ -11392,6 +11396,7 @@ class ChatViewModel(
                             }
                         }
                         is LLMStreamChunk.Text -> {
+                            if (!showLookupText) return@collect // nanoMuse: this answer has no current page-text receipt.
                             // [T-android-readaloud-stop-stale] First actual text of
                             // this reply — stop the previous reply's Read Aloud so
                             // old and new audio don't overlap. Deferred to here
@@ -12437,9 +12442,10 @@ class ChatViewModel(
             val modelText = turnTextSb.toString()
             val localToolTranscript = nmTextToolTranscript && toolCalls.isEmpty() // nanoMuse: never turn XML into calls.
             val browserReport = if (!localToolTranscript && tamaV2Test && toolCalls.isEmpty())
-                nmBrowserTurn.terminal(modelText, turnFinishReason) else null
+                nmBrowserTurn.terminal(modelText, turnFinishReason, nmRoute.browserReadRequested) else null
             val turnText = if (browserReport != null) {
                 val title = context.getString(when (browserReport.kind) {
+                    BrowserFollowThrough.Kind.NOT_CONSULTED -> R.string.nm_browser_not_consulted
                     BrowserFollowThrough.Kind.OPENED_WITHOUT_TEXT -> R.string.nm_browser_opened_without_text
                     BrowserFollowThrough.Kind.NAVIGATION_FAILED -> R.string.nm_browser_navigation_failed
                     BrowserFollowThrough.Kind.EXTRACTION_FAILED -> R.string.nm_browser_extraction_failed

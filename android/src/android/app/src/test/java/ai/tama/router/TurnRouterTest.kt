@@ -95,14 +95,41 @@ class TurnRouterTest {
         assertEquals(Profile.FULL, TurnRouter.route("oi", override = Profile.FULL).profile)
     }
 
-    @Test fun `animes question without a new attachment stays textual`() {
+    @Test fun `current year anime ranking can use web without inheriting old photos`() {
         val text = "me mostra a lista dos mllhores animes desse ano"
         val previousPhotoTurn = SessionState(Profile.LEAN, setOf(ToolGroup.VISION), previousTurnUsedTools = false)
         for (session in listOf(SessionState(), previousPhotoTurn)) {
             val route = TurnRouter.route(text, session, parallelTest = true)
-            assertEquals(setOf(Need.CHAT), route.needs)
+            assertEquals(Profile.BASIC, route.profile)
+            assertEquals(setOf(ToolGroup.WEB), route.hints)
+            assertEquals(setOf(Need.CHAT, Need.TOOLS), route.needs)
+            assertTrue(route.browserReadRequested)
             assertFalse(route.referenceImage)
         }
+        val normal = TurnRouter.route(text)
+        assertEquals(Profile.LEAN, normal.profile)
+        assertFalse(normal.browserReadRequested)
+        assertTrue(TurnRouter.route("Liste os melhores animes deste ano", parallelTest = true).browserReadRequested)
+        assertTrue(TurnRouter.route("Show me the best anime this year", parallelTest = true).browserReadRequested)
+        assertFalse(TurnRouter.route(text, hasImageAttachment = true, parallelTest = true).browserReadRequested)
+        val manualLight = TurnRouter.route(text, override = Profile.LEAN, parallelTest = true)
+        assertEquals(Profile.LEAN, manualLight.profile)
+        assertTrue(manualLight.browserReadRequested)
+        assertTrue(Need.TOOLS in manualLight.needs)
+    }
+
+    @Test fun `only scoped lookups require web evidence`() {
+        for (text in listOf("Recomende bons animes", "Liste os melhores animes de todos os tempos",
+            "Me mostra as minhas melhores lembranças desse ano", "Liste os melhores animes desse ano offline")) {
+            val route = TurnRouter.route(text, parallelTest = true)
+            assertFalse(text, route.browserReadRequested)
+            assertFalse(text, ToolGroup.WEB in route.hints)
+        }
+        assertTrue(TurnRouter.route("Leia https://example.test/ e resuma", parallelTest = true).browserReadRequested)
+        assertTrue(TurnRouter.route("Pesquise o horário da biblioteca", parallelTest = true).browserReadRequested)
+        assertFalse(TurnRouter.route("Abra https://example.test/", parallelTest = true).browserReadRequested)
+        assertFalse(TurnRouter.route("Faça login no site e consulte o extrato", parallelTest = true).browserReadRequested)
+        assertFalse(TurnRouter.route("Pesquise o tema e grave o arquivo", parallelTest = true).browserReadRequested)
     }
 
     @Test fun `personal chat can write code without weakening tool or continuity needs`() {

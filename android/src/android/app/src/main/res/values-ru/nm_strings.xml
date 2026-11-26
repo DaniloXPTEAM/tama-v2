@@ -1672,6 +1672,7 @@
     <string name="nm_habitat_workspace">Рабочее место</string>
     <string name="nm_habitat_workspace_hint">Обустройте стол и откройте локальные занятия питомца.</string>
     <string name="nm_habitat_xp">%1$s / %2$s XP</string>
+    <string name="nm_browser_not_consulted">Для этого запроса текст веб-страниц не был прочитан.</string>
     <string name="nm_browser_opened_without_text">Браузер открыл страницу, но не извлёк текст.</string>
     <string name="nm_browser_navigation_failed">Браузер не смог загрузить эту страницу.</string>
     <string name="nm_browser_extraction_failed">Браузер не смог извлечь текст со страницы.</string>

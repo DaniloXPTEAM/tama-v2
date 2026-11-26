@@ -1664,6 +1664,7 @@
     <string name="nm_habitat_workspace">Çalışma alanı</string>
     <string name="nm_habitat_workspace_hint">Masayı düzenleyin ve dostunuzun yerel etkinliklerini açın.</string>
     <string name="nm_habitat_xp">%1$s / %2$s XP</string>
+    <string name="nm_browser_not_consulted">Bu istek için hiçbir web sayfasının metni okunmadı.</string>
     <string name="nm_browser_opened_without_text">Tarayıcı sayfayı açtı ancak metin çıkarmadı.</string>
     <string name="nm_browser_navigation_failed">Tarayıcı bu sayfayı yükleyemedi.</string>
     <string name="nm_browser_extraction_failed">Tarayıcı sayfadaki metni çıkaramadı.</string>

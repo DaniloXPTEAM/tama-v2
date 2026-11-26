@@ -1672,6 +1672,7 @@
     <string name="nm_habitat_workspace">Miejsce pracy</string>
     <string name="nm_habitat_workspace_hint">Urządź biurko i otwórz lokalne aktywności towarzysza.</string>
     <string name="nm_habitat_xp">%1$s / %2$s XP</string>
+    <string name="nm_browser_not_consulted">W ramach tego żądania nie odczytano tekstu żadnej strony internetowej.</string>
     <string name="nm_browser_opened_without_text">Przeglądarka otworzyła stronę, ale nie pobrała z niej tekstu.</string>
     <string name="nm_browser_navigation_failed">Przeglądarka nie mogła wczytać tej strony.</string>
     <string name="nm_browser_extraction_failed">Przeglądarka nie mogła odczytać tekstu strony.</string>

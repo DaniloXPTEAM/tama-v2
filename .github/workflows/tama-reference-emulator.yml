@@ -6,11 +6,13 @@ on:
     paths:
       - .github/workflows/tama-reference-emulator.yml
       - scripts/android/tama-reference-emulator.sh
+      - scripts/android/start-reference-guest.sh
       - scripts/android/pypi-webview-probe.py
       - android/src/android/app/src/main/java/com/openminis/app/browser/**
       - android/src/android/app/src/androidTest/**
       - android/src/android/app/src/main/java/ai/tama/media/**
       - android/src/android/app/src/main/java/ai/tama/router/**
+      - android/src/android/app/src/main/java/ai/tama/tools/BrowserFollowThrough.kt
       - android/src/android/app/src/main/java/com/openminis/app/ui/chat/ChatViewModel.kt
       - android/src/android/app/src/main/java/io/github/nanomuse/media/MediaOffloadHandler.kt
 
@@ -105,8 +107,8 @@ jobs:
           # don't compete with the AVD for space used by build intermediates.
           app=android/src/android/app/build
           rm -rf -- "$app/intermediates" "$app/tmp"
-          avd_fs=${ANDROID_AVD_HOME:-${ANDROID_USER_HOME:-$HOME/.android}/avd}
-          mkdir -p -- "$avd_fs"
+          # The fresh AVD is created in a private subdirectory here.
+          avd_fs="$RUNNER_TEMP"
           available() { df -PB1 "$avd_fs" | awk 'NR == 2 {print $4}'; }
           before=$(available)
           floor=$((10 * 1024 ** 3))
@@ -122,42 +124,39 @@ jobs:
             printf '::error title=Reference guest disk::The hosted runner did not reach its boot reserve.\n'
             exit 1
           fi
-      - name: Run on a fresh Android 15 emulator with guest egress fenced
-        uses: ReactiveCircus/android-emulator-runner@1dcd0090116d15e7c562f8db72807de5e036a4ed # v2.34.0
-        with:
-          api-level: 35
-          target: google_apis
-          arch: x86_64
-          profile: pixel_2
-          avd-name: tama-reference-disposable
-          ram-size: 4096M
-          heap-size: 512M
-          disk-size: 4G
-          emulator-boot-timeout: 240
-          disable-spellchecker: true
-          emulator-options: -no-window -gpu swiftshader -feature -Vulkan -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
-          script: bash scripts/android/tama-reference-emulator.sh
+      - name: Boot Android 15 and verify the browser before reference edits
+        timeout-minutes: 42
+        run: bash scripts/android/start-reference-guest.sh
       - name: Summarize sanitized test results
         if: always()
         run: |
           evidence="$RUNNER_TEMP/tama-reference-evidence"
-          if [ ! -d "$evidence" ]; then
-            echo 'Emulator instrumentation did not produce evidence.' >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
+          boot="$RUNNER_TEMP/tama-reference-boot.log"
+          logs=("$boot" "$evidence/"*.log)
           {
-            echo '## Disposable emulator · synthetic fixtures'
+            echo '## Disposable Android 15 emulator · synthetic fixtures'
             echo '```text'
-            for log in "$evidence/"*.log; do
+            for log in "${logs[@]}"; do
               [ ! -f "$log" ] || cat "$log"
             done
+            [ -d "$evidence" ] || echo 'No emulator instrumentation evidence.'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          for log in "$evidence/"*.log; do
-            [ -f "$log" ] || continue
-            value=$(<"$log")
-            printf '::notice title=tama-emulator-%s::%s\n' "$(basename "$log" .log)" "${value//$'\n'/%0A}"
-          done
+          # One receipt per stage, not one annotation per assertion. Group the
+          # legacy checks so the browser and edit receipts never hit the limit.
+          receipt() {
+            local title="$1" value
+            shift
+            value=$(for log in "$@"; do [ ! -f "$log" ] || cat "$log"; done)
+            [[ -z "$value" ]] || printf '::notice title=tama-emulator-%s::%s\n' "$title" "${value//$'\n'/%0A}"
+          }
+          receipt boot "$boot"
+          receipt device "$evidence/device.log"
+          receipt browser-loopback "$evidence/browser-loopback.log" "$evidence/browser-loopback-steps.log"
+          receipt browser-guard "$evidence/browser-guard.log"
+          receipt browser-public "$evidence/browser-public.log" "$evidence/browser-public-steps.log"
+          receipt multi-reference "$evidence/multi-reference.log" "$evidence/multi-reference-steps.log"
+          receipt editor-regressions "$evidence/"{reference,screen,screen-steps,quick-image,quick-image-steps,literal-tool,simple-generation,diagnostic-dialog,normal-chat}.log
 
   preview-reference:
     # Historical evidence only; verification pushes never upload new artifacts.

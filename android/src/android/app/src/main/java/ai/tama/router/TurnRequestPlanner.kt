@@ -27,7 +27,10 @@ object TurnRequestPlanner {
         prefix: String,
         estimate: (String, List<AgentToolDefinition>) -> Int,
     ): Attempt {
-        val built = PromptProfiles.build(route.profile, input, route.hints)
+        val lookupInput = if (route.browserReadRequested) input.copy(volatile = input.volatile +
+            (PromptSize.Section.TOOL_STYLE to ("For this lookup, use browser_use if available. Read page text before " +
+                "reporting web findings. Opening a page is not reading it. If no text is available, say so."))) else input
+        val built = PromptProfiles.build(route.profile, lookupInput, route.hints)
         val actualPrefix = prefix.takeIf { it.isNotEmpty() && !built.prompt.startsWith(it) }
         val system = if (actualPrefix != null) "$actualPrefix\n\n${built.prompt}" else built.prompt
         // generate_image has only prompt/size; it cannot carry the reference.

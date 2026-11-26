@@ -1668,6 +1668,7 @@
     <string name="nm_habitat_workspace">Spațiu de lucru</string>
     <string name="nm_habitat_workspace_hint">Amenajează biroul și deschide activitățile locale ale companionului.</string>
     <string name="nm_habitat_xp">%1$s / %2$s XP</string>
+    <string name="nm_browser_not_consulted">Nu a fost citit textul niciunei pagini web pentru această cerere.</string>
     <string name="nm_browser_opened_without_text">Browserul a deschis pagina, dar nu a extras text.</string>
     <string name="nm_browser_navigation_failed">Browserul nu a putut încărca această pagină.</string>
     <string name="nm_browser_extraction_failed">Browserul nu a putut extrage textul paginii.</string>

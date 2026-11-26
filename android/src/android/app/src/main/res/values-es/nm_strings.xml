@@ -1664,6 +1664,7 @@
     <string name="nm_habitat_workspace">Zona de trabajo</string>
     <string name="nm_habitat_workspace_hint">Personaliza el escritorio y abre las actividades locales de tu compañero.</string>
     <string name="nm_habitat_xp">%1$s / %2$s XP</string>
+    <string name="nm_browser_not_consulted">No se leyó el texto de ninguna página web para esta solicitud.</string>
     <string name="nm_browser_opened_without_text">El navegador abrió la página, pero no extrajo texto.</string>
     <string name="nm_browser_navigation_failed">El navegador no pudo cargar esta página.</string>
     <string name="nm_browser_extraction_failed">El navegador no pudo extraer texto de la página.</string>

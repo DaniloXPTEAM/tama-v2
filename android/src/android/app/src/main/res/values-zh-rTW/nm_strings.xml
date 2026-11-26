@@ -1630,6 +1630,7 @@
     <string name="nm_habitat_workspace">寵物工作區</string>
     <string name="nm_habitat_workspace_hint">布置桌面並開啟夥伴的本機活動。</string>
     <string name="nm_habitat_xp">%1$s / %2$s 經驗</string>
+    <string name="nm_browser_not_consulted">這次請求沒有讀取到網頁正文。</string>
     <string name="nm_browser_opened_without_text">瀏覽器已開啟網頁，但未擷取文字。</string>
     <string name="nm_browser_navigation_failed">瀏覽器無法載入此網頁。</string>
     <string name="nm_browser_extraction_failed">瀏覽器無法擷取此網頁的文字。</string>

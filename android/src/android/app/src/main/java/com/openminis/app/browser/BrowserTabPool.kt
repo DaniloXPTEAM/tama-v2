@@ -543,6 +543,10 @@ class BrowserTabPool(private val context: Context) {
                 }
                 if (serialTabId != null) {
                     executeSerialized(serialTabId, input)
+                } else if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test" &&
+                    input.tabId != null && ai.tama.tools.BrowserFollowThrough.isTextRead(input.action)) {
+                    // nanoMuse: a read for a closed tab cannot read the selected tab instead.
+                    BrowserActionResult.error("The requested browser tab is unavailable. Open the requested page again before reading it.")
                 } else {
                     // [T-browser-readaction-follow-tab-and-yolo-android]
                     // Decide whether this tab-less action may fan out to a fresh

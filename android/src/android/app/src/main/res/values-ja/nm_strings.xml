@@ -1660,6 +1660,7 @@
     <string name="nm_habitat_workspace">作業スペース</string>
     <string name="nm_habitat_workspace_hint">机を整え、相棒のローカルアクティビティを開きます。</string>
     <string name="nm_habitat_xp">%1$s / %2$s XP</string>
+    <string name="nm_browser_not_consulted">このリクエストではウェブページの本文を読み取っていません。</string>
     <string name="nm_browser_opened_without_text">ブラウザーでページを開きましたが、テキストは抽出されませんでした。</string>
     <string name="nm_browser_navigation_failed">ブラウザーでこのページを読み込めませんでした。</string>
     <string name="nm_browser_extraction_failed">ブラウザーでページからテキストを抽出できませんでした。</string>

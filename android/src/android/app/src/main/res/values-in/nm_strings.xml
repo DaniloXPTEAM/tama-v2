@@ -1660,6 +1660,7 @@
     <string name="nm_habitat_workspace">Ruang kerja</string>
     <string name="nm_habitat_workspace_hint">Tata meja dan buka aktivitas lokal temanmu.</string>
     <string name="nm_habitat_xp">%1$s / %2$s XP</string>
+    <string name="nm_browser_not_consulted">Tidak ada teks halaman web yang dibaca untuk permintaan ini.</string>
     <string name="nm_browser_opened_without_text">Peramban membuka halaman, tetapi tidak mengekstrak teks.</string>
     <string name="nm_browser_navigation_failed">Peramban tidak dapat memuat halaman ini.</string>
     <string name="nm_browser_extraction_failed">Peramban tidak dapat mengekstrak teks dari halaman.</string>

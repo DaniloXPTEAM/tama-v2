@@ -70,7 +70,7 @@ internal object BrowserFollowThrough {
             sameDocument(url, requested) || sameDocument(original, requested)
     }
 
-    enum class Kind { OPENED_WITHOUT_TEXT, NAVIGATION_FAILED, EXTRACTION_FAILED, EXTRACTED }
+    enum class Kind { NOT_CONSULTED, OPENED_WITHOUT_TEXT, NAVIGATION_FAILED, EXTRACTION_FAILED, EXTRACTED }
     data class Report(val kind: Kind, val detail: String = "")
 
     /** Scoped to one person turn. A different tab/page is not evidence for the last navigation. */
@@ -89,8 +89,9 @@ internal object BrowserFollowThrough {
                 }
                 action != null && isTextRead(action) -> {
                     val opened = destination
-                    val matches = opened == null || (opened.success && opened.browserTabId != null &&
-                        opened.browserTabId == result.browserTabId && sameDocument(opened.pageURL, result.pageURL))
+                    val matches = result.browserTabId != null && !result.pageURL.isNullOrBlank() &&
+                        (opened == null || (opened.success && opened.browserTabId == result.browserTabId &&
+                            sameDocument(opened.pageURL, result.pageURL)))
                     val text = result.browserReadText
                     last = if (result.success && matches && !text.isNullOrBlank()) Report(Kind.EXTRACTED, text)
                         else if (opened?.success == false) Report(Kind.NAVIGATION_FAILED)
@@ -100,9 +101,15 @@ internal object BrowserFollowThrough {
             }
         }
 
-        /** Keep legitimate replies and never make one receipt stand for a mixed task. */
-        fun terminal(modelText: String, finishReason: String?): Report? = last?.takeIf {
-            !hasOtherWork && modelText.isBlank() && finishReason in setOf("stop", "end_turn", "completed")
+        /** Wait for a text receipt on a recognized lookup, not merely an opened page. */
+        fun mayShowModelText(readRequested: Boolean): Boolean = !readRequested || last?.kind == Kind.EXTRACTED
+
+        /** A completed lookup without a receipt is not an answer from the web. */
+        fun terminal(modelText: String, finishReason: String?, readRequested: Boolean = false): Report? {
+            if (finishReason !in setOf("stop", "end_turn", "completed")) return null
+            if (!mayShowModelText(readRequested)) return last ?: Report(Kind.NOT_CONSULTED)
+            // Preserve legitimate replies and never make one excerpt stand for a mixed task.
+            return last?.takeIf { !hasOtherWork && modelText.isBlank() }
         }
     }
 

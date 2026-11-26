@@ -25,6 +25,8 @@ sealed interface Route {
         val codeRequested: Boolean = false,
         /** Suppresses only prompt-to-image, not reading or existing editing routes. */
         val referenceImage: Boolean = false,
+        /** This turn asks for web content, not just an open tab. Keep through profile fallback. */
+        val browserReadRequested: Boolean = false,
     ) : Route
 }
 
@@ -72,6 +74,23 @@ object TurnRouter {
     private val browserVerbs = listOf("abra", "abre", "acesse", "entre", "leia", "ler", "resuma", "consulte",
         "open", "visit", "read", "summarize", "extract")
 
+    private val readVerbs = listOf("leia", "ler", "resuma", "consulte", "read", "summarize", "extract")
+    private val lookupStart = Regex(
+        "^(?:(?:por favor|please|me) )*(?:pesquis[ae]|pesquisar|busc[ae]|busque|buscar|search|look up)\\b",
+    )
+    // The reported current-year anime ranking lacked a search verb. Keep this
+    // cue specific to a public, time-bound list, not general recommendations.
+    private val freshAnimeList = Regex(
+        "^(?:(?:por favor|please|me) )*(?:mostr[ae]|liste|quais sao|show(?: me)?|list|what are) " +
+            "(?:(?:a|uma|the) lista? (?:de|dos|of) )?(?:(?:os|the) )?" +
+            "(?:melhores|mllhores|best|top(?: [0-9]+)?) animes?(?: series)? " +
+            "(?:deste ano|desse ano|(?:of |from )?this year)\\b",
+    )
+    private val noLookup = Regex(
+        "\\b(?:offline|sem (?:pesquisar|navegar|consultar|internet|web)|nao (?:pesquise|navegue|consulte)|" +
+            "without (?:browsing|searching)|do not (?:browse|search))\\b",
+    )
+
     private val risky = listOf(
         "apaga", "apagar", "apague", "exclui", "excluir", "deleta", "delete", "remove file",
         "envia", "enviar", "envie", "manda", "mandar", "send message", "post", "publicar", "paga", "pagar", "pay",
@@ -98,6 +117,11 @@ object TurnRouter {
         if (explicitImage) hints += ToolGroup.IMAGE
         // A direct request to read/open a link need not contain the word "site".
         if (parallelTest && urlInText.containsMatchIn(text) && containsAny(normalized, browserVerbs)) hints += ToolGroup.WEB
+        val canInferRead = parallelTest && !hasImageAttachment && !hasFileAttachment && !noLookup.containsMatchIn(normalized)
+        val freshList = canInferRead && freshAnimeList.containsMatchIn(normalized)
+        if (freshList) hints += ToolGroup.WEB
+        val wantsWebText = canInferRead && (freshList || lookupStart.containsMatchIn(normalized) ||
+            (urlInText.containsMatchIn(text) && containsAny(normalized, readVerbs)))
         if (preferTextCode && textRequested) {
             if (containsAny(normalized, codeAction) || containsAny(normalized, fileTerms)) hints += ToolGroup.FILES
             else if (!hasFileAttachment) hints.remove(ToolGroup.FILES)
@@ -107,6 +131,7 @@ object TurnRouter {
             hints += ToolGroup.SHELL
         }
         if (ToolGroup.WEB_ADVANCED in hints) hints += ToolGroup.WEB
+        val webTextOnly = wantsWebText && hints == setOf(ToolGroup.WEB)
         val riskyOrComplex = containsAny(normalized, risky) || containsAny(normalized, complex)
         val inferred = when {
             riskyOrComplex || ToolGroup.SCREEN in hints || ToolGroup.WEB_ADVANCED in hints -> Profile.FULL
@@ -130,7 +155,8 @@ object TurnRouter {
             }
         }
         val code = textRequested || containsAny(normalized, codeTerms)
-        return Route.Chat(profile = profile, hints = hints, needs = needs, codeRequested = code, referenceImage = referenceImage)
+        return Route.Chat(profile = profile, hints = hints, needs = needs, codeRequested = code, referenceImage = referenceImage,
+            browserReadRequested = webTextOnly && !riskyOrComplex)
     }
 
     /**

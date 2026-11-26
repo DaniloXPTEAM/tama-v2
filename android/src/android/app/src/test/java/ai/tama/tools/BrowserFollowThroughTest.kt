@@ -27,6 +27,26 @@ class BrowserFollowThroughTest {
         assertNull(turn.terminal("Abri a página.", "stop"))
     }
 
+    @Test fun aLookupDoesNotPresentUnverifiedModelTextAsWebFindings() {
+        val turn = BrowserFollowThrough.Turn()
+        val unsupported = "I read the page."
+        assertTrue(turn.mayShowModelText(false))
+        assertFalse(turn.mayShowModelText(true))
+        assertEquals(Kind.NOT_CONSULTED, turn.terminal(unsupported, "stop", readRequested = true)?.kind)
+        assertNull(turn.terminal(unsupported, null, readRequested = true))
+        assertNull(turn.terminal(unsupported, "stop"))
+        turn.record(BrowserAction.NAVIGATE, ToolExecutionResult("HTTP 404", false))
+        assertEquals(Kind.NAVIGATION_FAILED, turn.terminal(unsupported, "stop", readRequested = true)?.kind)
+        turn.record(BrowserAction.NAVIGATE, open())
+        assertEquals(Kind.OPENED_WITHOUT_TEXT, turn.terminal(unsupported, "stop", readRequested = true)?.kind)
+        turn.record(BrowserAction.GET_TEXT, read(tab = 7))
+        assertFalse(turn.mayShowModelText(true))
+        assertEquals(Kind.EXTRACTION_FAILED, turn.terminal(unsupported, "stop", readRequested = true)?.kind)
+        turn.record(BrowserAction.GET_TEXT, read())
+        assertTrue(turn.mayShowModelText(true))
+        assertNull(turn.terminal(text, "stop", readRequested = true))
+    }
+
     @Test fun onlyActualNonblankTextCounts() {
         assertNull(BrowserFollowThrough.readableText(null))
         assertNull(BrowserFollowThrough.readableText(JSONObject().put("title", "200 W").put("length", 7)))

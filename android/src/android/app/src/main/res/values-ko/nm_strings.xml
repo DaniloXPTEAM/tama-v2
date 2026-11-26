@@ -1660,6 +1660,7 @@
     <string name="nm_habitat_workspace">작업 공간</string>
     <string name="nm_habitat_workspace_hint">책상을 꾸미고 친구의 로컬 활동을 열어 보세요.</string>
     <string name="nm_habitat_xp">%1$s / %2$s XP</string>
+    <string name="nm_browser_not_consulted">이 요청에서는 웹페이지의 본문을 읽지 않았습니다.</string>
     <string name="nm_browser_opened_without_text">브라우저에서 페이지를 열었지만 텍스트는 추출하지 않았습니다.</string>
     <string name="nm_browser_navigation_failed">브라우저에서 이 페이지를 불러오지 못했습니다.</string>
     <string name="nm_browser_extraction_failed">브라우저에서 페이지의 텍스트를 추출하지 못했습니다.</string>

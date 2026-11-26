@@ -1660,6 +1660,7 @@
     <string name="nm_habitat_workspace">พื้นที่ทำงาน</string>
     <string name="nm_habitat_workspace_hint">จัดโต๊ะและเปิดกิจกรรมในเครื่องของเพื่อน</string>
     <string name="nm_habitat_xp">%1$s / %2$s XP</string>
+    <string name="nm_browser_not_consulted">ไม่ได้อ่านข้อความจากหน้าเว็บสำหรับคำขอนี้</string>
     <string name="nm_browser_opened_without_text">เบราว์เซอร์เปิดหน้าเว็บแล้ว แต่ไม่ได้ดึงข้อความออกมา</string>
     <string name="nm_browser_navigation_failed">เบราว์เซอร์โหลดหน้าเว็บนี้ไม่ได้</string>
     <string name="nm_browser_extraction_failed">เบราว์เซอร์ดึงข้อความจากหน้าเว็บไม่ได้</string>

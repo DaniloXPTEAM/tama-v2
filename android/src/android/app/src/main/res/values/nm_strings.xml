@@ -1711,6 +1711,7 @@
     <string name="nm_habitat_workspace">Workstation</string>
     <string name="nm_habitat_workspace_hint">Set up the desk and open your companion\'s local activities.</string>
     <string name="nm_habitat_xp">%1$s / %2$s XP</string>
+    <string name="nm_browser_not_consulted">No web page text was read for this request.</string>
     <string name="nm_browser_opened_without_text">The browser opened the page but did not extract any text.</string>
     <string name="nm_browser_navigation_failed">The browser could not load this page.</string>
     <string name="nm_browser_extraction_failed">The browser could not extract text from the page.</string>
