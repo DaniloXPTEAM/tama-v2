@@ -11,7 +11,7 @@ refuse_guest() {
 [[ ${GITHUB_REF:-} == refs/heads/arena/a4704b56-tama-v2 ]] || refuse_guest 'Unexpected branch'
 suite=${TAMA_REFERENCE_SUITE:-}
 case "$suite" in
-    editor|browser|normal) ;;
+    editor|browser|normal|chat-follow|photo-queue) ;;
     *) refuse_guest 'Unexpected test suite' ;;
 esac
 serial=emulator-5554
@@ -166,7 +166,7 @@ PY
 base=io.github.nanomuse.isolated
 target=ai.tama.assistant.tamav2test
 
-# Only the browser job can open one temporary reverse port.
+# Only a browser test can open one temporary reverse port.
 # IPv4/IPv6 guest fences stay installed; no provider credentials or general proxy.
 run_public_browser() (
     fail=0
@@ -185,6 +185,11 @@ run_public_browser() (
     proxy=$(<"$raw/pypi.port")
     [[ $proxy =~ ^[0-9]{4,5}$ && $proxy -ge 1024 && $proxy -le 65535 ]] || exit 1
     adb_guest reverse --no-rebind "tcp:$proxy" "tcp:$proxy" >/dev/null 2>&1 || exit 1
+    if [[ ${1:-} == ui-only ]]; then
+        run_test "$target" "$base.BrowserChatInstrumentedTest#publicHttpsReadsPyPiThroughOneOriginTunnel" browser-public \
+            -e tama_pypi_proxy "$proxy" -e tama_browser_ui_only true
+        exit "$fail"
+    fi
     run_test "$target" "$base.BrowserChatInstrumentedTest#publicHttpsReadsPyPiThroughOneOriginTunnel" browser-public -e tama_pypi_proxy "$proxy"
     if [[ -f "$raw/pypi.connected" ]]; then
         echo 'public_tunnel_upstream_tcp=connected' >> "$out/device.log"
@@ -212,6 +217,28 @@ run_public_browser() (
     exit "$fail"
 )
 case "$suite" in
+    chat-follow)
+        install_pair tamaTest "$target"
+        run_test "$target" "$base.BrowserChatInstrumentedTest#explicitUrlReturnsPageTextInChat" browser-loopback
+        copy_evidence "$target" browser-loopback-steps.log
+        run_test "$target" "$base.BrowserChatInstrumentedTest#currentYearAnimeLookupUsesTheBrowser" browser-anime
+        copy_evidence "$target" browser-anime-steps.log
+        run_test "$target" "$base.BrowserChatInstrumentedTest#http404DoesNotBecomeARead" browser-http-error
+        copy_evidence "$target" browser-http-error-steps.log
+        run_test "$target" "$base.BrowserChatInstrumentedTest#readingOlderMessagesKeepsTheAnchorUntilJumpToLatest" browser-history
+        copy_evidence "$target" browser-history-steps.log
+        run_public_browser ui-only || fail=1
+        reverse=$(adb_guest reverse --list) || exit 1
+        [[ -z "$reverse" ]] || exit 1
+        copy_evidence "$target" browser-public-steps.log
+        ;;
+    photo-queue)
+        install_pair tamaTest "$target"
+        run_test "$target" "$base.MultiReferenceEditInstrumentedTest#earlierChatPhotoAndQueuedEditsHaveSeparateApprovals" reference-gallery
+        copy_evidence "$target" reference-gallery-steps.log
+        run_test "$target" "$base.MultiReferenceEditInstrumentedTest#incompleteAndDeniedDraftsDoNotPost" reference-refusals
+        copy_evidence "$target" reference-refusals-steps.log
+        ;;
     browser)
         install_pair tamaTest "$target"
         run_test "$target" "$base.BrowserChatInstrumentedTest#explicitUrlReturnsPageTextInChat" browser-loopback

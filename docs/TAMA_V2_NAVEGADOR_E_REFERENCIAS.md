@@ -68,6 +68,12 @@ A [matriz `45734920666`](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/45
 
 Verificação local: 22 JUnit focados em rota/recibo, 4 testes DOM e 20 testes de configuração e segurança da montagem. Mídia no host: zero falhas, com 101 casos reportados por variante e 1 precondição não atendida no Test e 60 no Normal. A sonda do túnel recusou três pedidos fora da regra e confirmou duas leituras HTTPS no host. Chromium local confirmou o seletor do índice e a negativa para seletor ausente, e no JSON real confirmou TLS, HTTP 200 e extração do wheel pela rotina `get_readable`. Esses resultados não substituem as etapas de UI no Android.
 
+### Rodada focada: exibição e segunda referência
+
+A lista do Test passa a reservar uma área de leitura real acima do compositor. O acompanhamento reage à publicação da nova linha na lista e cede a um gesto para ler o histórico. O botão de voltar ao final continua disponível. A galeria de uma foto do chat é mantida pela tela do Test, não pela linha que pode sair da lista ao abrir o diálogo. Ao escolher uma foto, a origem e os limites do mesmo chat continuam sendo verificados, e o anexo existente mantém sua posição.
+
+A rodada focada só executa a exibição das respostas no chat e a preservação da posição de leitura, além da galeria, fila, reabertura das duas fotos e negativas de envio. O caso HTTPS usa o mesmo documento e confere o retorno correspondente, sem repetir a auditoria de TLS/DOM, dos guardas ou do Android Normal. A verificação de pixels ocorre sem rolagem pela instrumentação para a resposta. A rolagem no histórico e o retorno à última mensagem são testados pelo gesto e botão reais.
+
 ### Situação da entrega
 
 - A [PR #7](https://github.com/DaniloXPTEAM/tama-v2/pull/7) continua aberta. Ainda faltam o acompanhamento automático da resposta sem deslocar quem está lendo o histórico e a jornada completa de anexar a foto anterior pela galeria e processar a fila com aprovações individuais. A leitura HTTPS comprovada no JSON não encerra essas pendências. Qualidade da edição, fidelidade da pessoa, credencial e cobrança da Agnes real não foram testadas.

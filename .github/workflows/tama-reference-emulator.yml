@@ -32,7 +32,10 @@ jobs:
       fail-fast: false
       matrix:
         suite: >-
-          ${{ fromJSON(contains(github.event.head_commit.message, '[tama-reference-editor-only]') && '["editor"]'
+          ${{ fromJSON(contains(github.event.head_commit.message, '[tama-chat-follow-only]') && '["chat-follow"]'
+              || contains(github.event.head_commit.message, '[tama-photo-queue-only]') && '["photo-queue"]'
+              || contains(github.event.head_commit.message, '[tama-chat-gallery]') && '["chat-follow","photo-queue"]'
+              || contains(github.event.head_commit.message, '[tama-reference-editor-only]') && '["editor"]'
               || contains(github.event.head_commit.message, '[tama-reference-browser-only]') && '["browser"]'
               || '["editor","browser","normal"]') }}
     env:

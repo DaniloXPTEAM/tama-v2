@@ -16,7 +16,6 @@ import androidx.compose.ui.test.filter
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextPainter
 import com.openminis.app.ui.chat.ChatViewModel
@@ -28,7 +27,6 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 
 // Attachment chips also have an IndexForKey on their horizontal LazyRow.
 internal val chatTranscriptMatcher = SemanticsMatcher.keyIsDefined(SemanticsProperties.IndexForKey) and
@@ -75,22 +73,24 @@ internal class RenderedChatText(
                 }
             }
         }
-        // Give the real list a chance to follow the reply. If it cannot, the
-        // scroll is for diagnosis only, not a substitute for the automatic path.
-        val autoFollow = try {
-            compose.waitUntil(6_000) { geometry().any { it.inViewport() } }
-            true
-        } catch (_: ComposeTimeoutException) {
-            false
+        // Do not scroll to the reply from instrumentation. Requiring its real
+        // layout, visible bounds and ink in the screen makes offscreen state fail.
+        evidence.step("${label}_CHAT_VIEWPORT") {
+            try {
+                compose.waitUntil(8_000) { geometry().any { it.inViewport() } }
+            } catch (failure: ComposeTimeoutException) {
+                val state = compose.runOnIdle {
+                    val listState = vm.listState
+                    val info = listState.layoutInfo
+                    (info.visibleItemsInfo.any { it.key == row.key }) to
+                        (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0)
+                }
+                evidence.observe(if (state.first) "${label}_ROW_MEASURED" else "${label}_ROW_OFFSCREEN")
+                evidence.observe(if (state.second) "${label}_AT_TAIL" else "${label}_OFF_TAIL")
+                evidence.observe(if (geometry().isEmpty()) "${label}_NO_TEXT_LAYOUT" else "${label}_TEXT_CLIPPED")
+                throw failure
+            }
         }
-        if (!autoFollow) {
-            val before = geometry()
-            evidence.observe(if (before.isEmpty()) "${label}_CHAT_NOT_LAID_OUT" else "${label}_CHAT_CLIPPED")
-            evidence.observe("${label}_CHAT_SCROLL_DIAGNOSIS")
-            list.performScrollToKey(row.key)
-        }
-        evidence.step("${label}_CHAT_COMPOSITION") { compose.waitUntil(8_000) { geometry().isNotEmpty() } }
-        evidence.step("${label}_CHAT_VIEWPORT") { compose.waitUntil(8_000) { geometry().any { it.inViewport() } } }
         evidence.step("${label}_CHAT_PIXELS") {
             // One screenshot attempt per settled layout. A short reply rendered
             // with a different line split, blank background, or clipped is not a pass.
@@ -100,7 +100,6 @@ internal class RenderedChatText(
                 try { placed.hasDrawnGlyphs(screenshot) } finally { screenshot.recycle() }
             }
         }
-        evidence.step("${label}_CHAT_AUTOFOLLOW") { assertTrue(autoFollow) }
     }
 
     private data class PlacedText(val layout: TextLayoutResult, val origin: Offset, val clip: Rect) {

@@ -8,10 +8,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -36,6 +39,7 @@ import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import org.junit.Assert.*
@@ -53,7 +57,7 @@ class BrowserChatInstrumentedTest {
     private enum class Outcome { READ, HTTP_404, MISSING_SELECTOR, STALE_TAB, NO_BROWSER_CALL }
     private data class Visit(
         val label: String, val prompt: String, val url: String, val text: String, val selector: String? = null,
-        val outcome: Outcome = Outcome.READ,
+        val outcome: Outcome = Outcome.READ, val readHistory: Boolean = false,
     )
     private val unsupportedClaim = "Consultei a web e confirmei este dado inventado."
 
@@ -67,6 +71,10 @@ class BrowserChatInstrumentedTest {
 
     @Test fun http404DoesNotBecomeARead() = local("browser-http-error", "HTTP_404", "/tama-missing", Outcome.HTTP_404) { url, _ ->
         Visit("HTTP_404", "Leia $url", url, "HTTP 404", outcome = Outcome.HTTP_404)
+    }
+
+    @Test fun readingOlderMessagesKeepsTheAnchorUntilJumpToLatest() = local("browser-history", "HISTORY", "/tama-history") { url, marker ->
+        Visit("HISTORY", "Leia $url e cite o dado do artigo", url, marker, readHistory = true)
     }
 
     @Test fun aMissingSelectorDoesNotBecomeARead() = local("browser-selector", "MISSING_SELECTOR", "/tama-absent") { url, marker ->
@@ -162,6 +170,14 @@ class BrowserChatInstrumentedTest {
                 }.id
             }
             sid = id
+            val history = runBlocking {
+                if (visit.readHistory) repeat(18) { i ->
+                    fun text(value: String) = JSONArray().put(JSONObject().put("type", "text").put("value", value)).toString()
+                    chats.appendMessage(id, "user", text("Histórico de teste, pergunta ${i + 1}"))
+                    chats.appendMessage(id, "assistant", text("Resposta anterior ${i + 1}. Nada deste histórico deve mudar."))
+                }
+                chats.loadMessages(id)
+            }
             mounted = true
             compose.setContent { MinisTheme { if (mounted) ChatScreen(id, chats, providers, onBack = { mounted = false }) } }
             compose.waitUntil(15_000) { ChatViewModelStore.activeSessionId == id }
@@ -192,8 +208,28 @@ class BrowserChatInstrumentedTest {
                 compose.waitUntil(timeout) { matchingRequests().any { result(it, id) != null } }
                 return checkNotNull(matchingRequests().firstNotNullOfOrNull { result(it, id) })
             }
-            server.chatScript = script(visit, navId, readId, reply)
+            val complete = CountDownLatch(if (visit.readHistory) 1 else 0)
+            val respond = script(visit, navId, readId, reply)
+            server.chatScript = { post ->
+                respond(post)?.also { response ->
+                    if (visit.readHistory && response is LocalOpenAiFixture.ChatReply.Text) {
+                        check(complete.await(16, TimeUnit.SECONDS))
+                    }
+                }
+            }
+            val jump = compose.onNodeWithContentDescription("Scroll to bottom")
+            fun readingAnchor() = compose.runOnIdle {
+                val state = vm.listState
+                state.layoutInfo.visibleItemsInfo.first { it.index == state.firstVisibleItemIndex }.key to
+                    state.firstVisibleItemScrollOffset
+            }
+            var oldAnchor: Pair<Any, Int>? = null
             evidence.step("${label}_REQUEST") {
+                if (visit.readHistory) {
+                    compose.waitUntil(10_000) { vm.uiMessages.value.size == history.size && vm.listState.layoutInfo.totalItemsCount >= history.size }
+                }
+                assertFalse(jump.isDisplayed())
+                assertFalse(compose.runOnIdle { vm.listState.canScrollBackward })
                 compose.onNode(hasSetTextAction()).performTextInput(visit.prompt)
                 compose.runOnIdle { assertEquals(visit.prompt, vm.inputText.value) }
                 compose.onNodeWithContentDescription("Send").assertIsDisplayed().performClick()
@@ -203,6 +239,7 @@ class BrowserChatInstrumentedTest {
                 assertTrue(advertisedBrowser(matchingRequests().first()))
             }
             val public = visit.url.startsWith("https://pypi.org/")
+            val uiOnly = InstrumentationRegistry.getArguments().getString("tama_browser_ui_only") == "true"
             val diagnostics = mutableListOf<Throwable>()
             if (visit.outcome != Outcome.NO_BROWSER_CALL) {
                 val nav = evidence.step("${label}_LOAD") {
@@ -243,7 +280,7 @@ class BrowserChatInstrumentedTest {
                         if (visit.outcome != Outcome.STALE_TAB) assertEquals(tab(nav), tab(output))
                         output
                     }
-                    if (public) diagnostics.addAll(verifyPublicDocument(webView, visit, evidence))
+                    if (public && !uiOnly) diagnostics.addAll(verifyPublicDocument(webView, visit, evidence))
                     val extraction = runCatching {
                         evidence.step("${label}_EXTRACT") {
                             if (visit.outcome == Outcome.READ) {
@@ -271,6 +308,19 @@ class BrowserChatInstrumentedTest {
                     else extraction.exceptionOrNull()?.let { diagnostics += it }
                 }
             }
+            if (visit.readHistory) {
+                try {
+                    oldAnchor = evidence.step("HISTORY_READING_AWAY") {
+                        assertTrue(vm.isStreaming.value)
+                        val list = compose.onNode(chatTranscriptMatcher, useUnmergedTree = true)
+                        list.performTouchInput { swipeDown(durationMillis = 480) }
+                        compose.waitUntil(5_000) {
+                            jump.isDisplayed() && !vm.listState.isScrollInProgress && vm.listState.firstVisibleItemIndex >= 3
+                        }
+                        readingAnchor()
+                    }
+                } finally { complete.countDown() }
+            }
             // A positive test still fails if extraction failed. Separately show
             // whether its actual, non-misleading failure notice reached the chat.
             val expected = if (visit.outcome == Outcome.READ && !matchingRequests().any {
@@ -292,6 +342,17 @@ class BrowserChatInstrumentedTest {
                 vm.messages.value.last { it.role == "assistant" && it.content == expected }.id
             }
             if (expected != reply) evidence.observe("${label}_FAILURE_NOTICE")
+            if (visit.readHistory) {
+                evidence.step("HISTORY_KEPT_POSITION") {
+                    assertEquals(oldAnchor, readingAnchor())
+                    assertEquals(history, runBlocking { chats.loadMessages(id) }.take(history.size))
+                    jump.assertIsDisplayed()
+                }
+                evidence.step("HISTORY_RETURN_TO_LATEST") {
+                    jump.performClick()
+                    compose.waitUntil(5_000) { !jump.isDisplayed() && !vm.listState.canScrollBackward }
+                }
+            }
             RenderedChatText(compose, instrumentation.uiAutomation, evidence).verify(label, id, vm, responseId, expected)
             diagnostics.firstOrNull()?.let { throw it }
         } finally {

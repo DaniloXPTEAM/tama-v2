@@ -62,6 +62,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -572,6 +574,7 @@ fun ChatScreen(
     // Callers needing the full history (compact / fork / regenerate / send)
     // continue to read viewModel.messages directly inside the VM.
     val messages by viewModel.uiMessages.collectAsState()
+    val nmTestChat = BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test" // nanoMuse
     val hasOlderMessages by viewModel.hasOlderMessages.collectAsState()
     val isStreaming by viewModel.isStreaming.collectAsState()
     // nanoMuse: a local diagnostic preview is not a chat message or a model request.
@@ -867,14 +870,6 @@ fun ChatScreen(
     // their pending candidate back through onValueChange even after we
     // cleared inputText. Drop those late commits during a short window.
     var lastSendTimeMs by remember { mutableStateOf(0L) }
-    // nanoMuse: only follow browser replies newly sent in this mounted chat.
-    var nmBrowserReplyBaseline by remember(sessionId) { mutableStateOf<String?>(null) }
-    var nmBrowserUserSent by remember(sessionId) { mutableStateOf(false) }
-    fun nmNoteBrowserUserSend() {
-        if (BuildConfig.APPLICATION_ID != "ai.tama.assistant.tamav2test") return
-        nmBrowserReplyBaseline = viewModel.uiMessages.value.lastOrNull { it.role == "assistant" }?.id
-        nmBrowserUserSent = true
-    }
     // [T-voice-mode-memory-refine-android] True when a voice recording started
     // since the composer was last cleared. The SEND is what commits the mode:
     // mic-start no longer writes "voice" (an accidental mic tap with no send
@@ -1444,7 +1439,9 @@ fun ChatScreen(
 
     // nanoMuse: streaming can move list geometry without user input. Keep reading
     // intent separate, driven by the nested user-scroll connection below.
-    var userScrolledAway by remember { mutableStateOf(false) }
+    var userScrolledAway by remember(if (nmTestChat) listState else Unit) {
+        mutableStateOf(nmTestChat && !isNearBottom.value)
+    }
 
     // [T-android-scrollbtn-turn-walk] Up-button turn-walk state, mirroring iOS
     // `lastJumpedUserId` (dcdec3c5). Holds the id of the user message the
@@ -1770,7 +1767,6 @@ fun ChatScreen(
             return@handler
         }
         lastSendTimeMs = System.currentTimeMillis()
-        nmNoteBrowserUserSend() // nanoMuse
         // [T-android-slash-send-keeps-text] A send always ends the slash session.
         //
         // Tapping the "/" button over existing text puts the composer into
@@ -1868,6 +1864,9 @@ fun ChatScreen(
         // (send button / Enter / enqueue-while-streaming / future
         // entry points) restores auto-follow even if a call-site reset
         // was missed.
+        // nanoMuse: a published row (for example a queued or synced turn) is
+        // not a new tap. The Test send buttons already reattach explicitly.
+        if (nmTestChat && userScrolledAway) return@LaunchedEffect
         lastUserAppendMs = System.currentTimeMillis()
         userScrolledAway = false
         tracedScrollToItem("LE(messages.size)USER-SEND-SNAP", 0, 0)
@@ -2289,9 +2288,17 @@ fun ChatScreen(
     // gallery (list + start index) so callers can pass sibling images (input
     // chip row, message attachments, file-browser dir contents). Single-image
     // taps still work — they pass a 1-item list.
-    var previewImageGallery by remember {
+    var previewImageGallery by remember(if (nmTestChat) nmDisplayedSessionId else Unit) {
         mutableStateOf<Pair<List<com.openminis.app.ui.components.ImageGalleryItem>, Int>?>(null)
     }
+    // nanoMuse: a Test attachment opens in the screen-owned gallery. The
+    // source row can be disposed when the full-screen window changes insets.
+    val openChatAttachmentGallery: ((List<com.openminis.app.ui.components.ImageGalleryItem>, Int) -> Unit)? =
+        if (nmTestChat) { items, startIndex ->
+            keyboardController?.hide()
+            focusManager.clearFocus()
+            previewImageGallery = items to startIndex
+        } else null
     // Video links from chat go through MinisFullscreenVideoPlayer rather than
     // FilePreviewScreen → InlineVideoPlayer. The inline player wraps a bare
     // VideoView with an anchored MediaController and never starts playback,
@@ -2466,7 +2473,7 @@ fun ChatScreen(
         onOpenProviderSettings = { ChatLinkResolver.dispatchDeepLink(context, "minis://settings/providers") },
     ) { openProviderErrorDetail ->
     ai.tama.ui.chat.PromptSizeDetailHost(sessionId) { openPromptSizeDetail ->
-    val nmReserveHeader = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test"
+    val nmReserveHeader = nmTestChat // nanoMuse
     val nmHeaderExtra = if (nmReserveHeader) (44 * (LocalDensity.current.fontScale - 1f).coerceAtLeast(0f)).dp else 0.dp
     Scaffold(
         containerColor = nmChatBackground, // nanoMuse: chat-only canvas
@@ -3612,30 +3619,22 @@ fun ChatScreen(
                         }
                     }
                 }
-                // nanoMuse: a browser continuation can finish before the async list
-                // publishes its final rows. Pin once when the finished reply and its
-                // trailing row agree, rather than relying on a stream-end timer.
-                // Preserve the reader's position if they deliberately left the tail.
-                val nmFinishedBrowserReply = if (nmReserveHeader && nmBrowserUserSent && !isStreaming) {
-                    val tail = flatItems.lastOrNull() as? FlatChatItem.NanoMuseThumbs
-                    messages.lastOrNull()?.takeIf { message ->
-                        message.role == "assistant" && !message.isStreaming && message.error == null &&
-                            message.id != nmBrowserReplyBaseline && message.id == tail?.messageId &&
-                            message.toolBlocks.any { it.kind == "tool_use" && it.toolName == "browser_use" }
-                    }?.id
-                } else null
-                var nmPinnedBrowserReply by remember(sessionId) { mutableStateOf<String?>(null) }
-                LaunchedEffect(nmFinishedBrowserReply) {
-                    val completed = nmFinishedBrowserReply ?: return@LaunchedEffect
-                    if (completed == nmPinnedBrowserReply) return@LaunchedEffect
-                    withFrameNanos { }
-                    if (userScrolledAway || isUserDragging || listState.isScrollInProgress ||
-                        viewModel.isStreaming.value || System.currentTimeMillis() - lastInterruptMs < 1000L
-                    ) return@LaunchedEffect
-                    nmPinnedBrowserReply = completed
-                    // Schedule a measure using index 0, without letting the old
-                    // stable key keep the previous row anchored below the footer.
-                    listState.requestScrollToItem(0)
+                // nanoMuse: wait for the list's published rows, not the model's
+                // completion flag. A new stable key at index 0 can otherwise
+                // leave the old key anchored and the reply outside the viewport.
+                val nmLatestRowKey = if (nmTestChat && nmConversationVisible) flatItems.lastOrNull()?.key else null
+                var nmObservedTail by remember(listState) { mutableStateOf<String?>(null) }
+                LaunchedEffect(listState, nmLatestRowKey) {
+                    val latest = nmLatestRowKey ?: return@LaunchedEffect
+                    val previous = nmObservedTail
+                    nmObservedTail = latest
+                    // First publication is history restoration, not an arrival.
+                    if (previous == null || previous == latest || userScrolledAway || isUserDragging) return@LaunchedEffect
+                    // Do not discard a new tail because a programmatic glide is
+                    // still unwinding. A real gesture always wins instead.
+                    snapshotFlow { userScrolledAway || isUserDragging || !listState.isScrollInProgress }.first { it }
+                    if (userScrolledAway || isUserDragging) return@LaunchedEffect
+                    listState.scrollToItem(0)
                 }
 
                 // T304: when a new tool-use item appears at the trailing
@@ -3867,7 +3866,12 @@ fun ChatScreen(
                 // initial list measure, or per-row composition.
                 val perfFirstLayoutFired = remember(sessionId) { java.util.concurrent.atomic.AtomicBoolean(false) }
                 Box {
-                AlwaysStretchOverscrollBox { sharedEffect ->
+                // nanoMuse: the Test transcript gets a real viewport ending
+                // above the footer. Padding inside a full-height LazyColumn
+                // still lets text land behind the composer during remeasure.
+                AlwaysStretchOverscrollBox(
+                    modifier = if (nmTestChat) Modifier.padding(bottom = bottomChromeHeight).clipToBounds() else Modifier,
+                ) { sharedEffect ->
                 LazyColumn(
                     state = listState,
                     reverseLayout = true,
@@ -3891,8 +3895,8 @@ fun ChatScreen(
                     // The bottom clears the floating pill bar the same way.
                     contentPadding = PaddingValues(
                         top = (if (nmReserveHeader) 0.dp else padding.calculateTopPadding()) + 8.dp,
-                        // nanoMuse: use this layout pass's full footer height.
-                        bottom = bottomChromeHeight + bottomReserve,
+                        // nanoMuse: Test already reserves the footer in the viewport.
+                        bottom = if (nmTestChat) bottomReserve else bottomChromeHeight + bottomReserve,
                     ),
                     modifier = Modifier
                         // nanoMuse: detach on the user's first movement, before any next chunk.
@@ -4113,6 +4117,9 @@ fun ChatScreen(
                         Box(
                             modifier = Modifier
                                 .alpha(rowAlpha)
+                                .then( // nanoMuse: distinguish one photo row from older copies of the same image.
+                                    if (nmTestChat && item is FlatChatItem.UserBubble) Modifier.testTag(item.key) else Modifier,
+                                )
                                 .then(
                                     if (isNewestItem) {
                                         Modifier.onPlaced {
@@ -4219,7 +4226,7 @@ fun ChatScreen(
                                 onWithdraw = if (item.message.isQueued) {
                                     { safeMutate { viewModel.withdrawQueuedMessage(item.message.id) } }
                                 } else null,
-                                onUseReference = useChatImageAsReference,
+                                onOpenImageGallery = openChatAttachmentGallery, // nanoMuse
                                 onPreviewFile = { uri, name ->
                                     // T150: turn the persisted file:// URI back
                                     // into a FileItem and hand off to the host
@@ -5928,7 +5935,6 @@ fun ChatScreen(
                             // empty inputText becomes visible.
                             val toSend = inputText
                             lastSendTimeMs = System.currentTimeMillis()
-                            nmNoteBrowserUserSend() // nanoMuse
                             viewModel.setInputText("")
                             releaseComposerAfterSend()
                             viewModel.nmMarkPersonTurn() // nanoMuse: the person started this turn (StarPrompt counts those)

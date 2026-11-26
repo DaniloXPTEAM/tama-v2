@@ -28,12 +28,17 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -57,6 +62,7 @@ import com.openminis.app.ui.chat.ChatScreen
 import com.openminis.app.ui.chat.ChatViewModel
 import com.openminis.app.ui.chat.ChatViewModelStore
 import com.openminis.app.ui.chat.FlatChatItem
+import com.openminis.app.ui.chat.InputAttachment
 import com.openminis.app.ui.chat.buildFlatChatItems
 import com.openminis.app.ui.chat.clearAttachments
 import com.openminis.app.ui.chat.resolveMdMediaFile
@@ -67,6 +73,8 @@ import java.io.File
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -174,6 +182,32 @@ class MultiReferenceEditInstrumentedTest {
                     assertEquals(chosen, vm.attachments.value.map { it.uri })
                 }
                 fun checkPositions() = listOf("#1", "#2").forEach { compose.onNodeWithText(it).assertIsDisplayed() }
+                fun checkPreviews(colors: List<Int>, nodes: () -> List<SemanticsNode>) {
+                    compose.waitUntil(10_000) {
+                        val previews = nodes()
+                        val bounds = compose.runOnIdle {
+                            previews.mapNotNull { node ->
+                                val screen = node.positionOnScreen
+                                if (screen == Offset.Unspecified) null else node.boundsInRoot.translate(screen - node.positionInRoot)
+                            }
+                        }
+                        if (bounds.size != colors.size || bounds.any { it.isEmpty }) return@waitUntil false
+                        val screenshot = instrumentation.uiAutomation.takeScreenshot() ?: return@waitUntil false
+                        try {
+                            bounds.zip(colors).all { (rect, color) ->
+                                val x = ceil(rect.left).toInt().coerceAtLeast(0)
+                                val y = ceil(rect.top).toInt().coerceAtLeast(0)
+                                val width = floor(rect.right).toInt().coerceAtMost(screenshot.width) - x
+                                val height = floor(rect.bottom).toInt().coerceAtMost(screenshot.height) - y
+                                if (width < 8 || height < 8) false else {
+                                    val crop = Bitmap.createBitmap(screenshot, x, y, width, height)
+                                    try { ReferenceEmulatorEvidence.visibleColor(crop, color) }
+                                    finally { if (crop !== screenshot) crop.recycle() }
+                                }
+                            }
+                        } finally { screenshot.recycle() }
+                    }
+                }
                 fun send(text: String) {
                     compose.waitUntil(4_000) { SystemClock.elapsedRealtime() - lastSubmit >= 350 }
                     compose.onNode(hasSetTextAction()).performTextInput(text)
@@ -235,6 +269,7 @@ class MultiReferenceEditInstrumentedTest {
                 fun tryGalleryThenQueue() {
                     val earlier = vm.messages.value.single { it.isLocalReferenceEdit }
                     val oldUri = earlier.imageUris.single()
+                    val earlierOriginal = File(checkNotNull(oldUri.path))
                     val mixed = "Faça uma composição usando as duas fotos"
                     val next = "Coloque a modelo da primeira foto no cenário da segunda foto"
                     val last = "duplique a modelo e faça uma identifca só lado dela"
@@ -253,48 +288,89 @@ class MultiReferenceEditInstrumentedTest {
                         }
                     }
                     // There is one earlier image attachment in the conversation, not a composer thumbnail.
+                    val dialog = compose.onNode(isDialog(), useUnmergedTree = true)
                     evidence.step("GALLERY_OPEN_PREVIOUS_ATTACHMENT") {
                         pick(1, startAt = 1)
-                        showRow(FlatChatItem.UserBubble(earlier).key)
+                        val key = FlatChatItem.UserBubble(earlier).key
+                        showRow(key)
                         val photo = compose.onNode(hasContentDescription("Image attachment") and hasClickAction() and
-                            hasAnyAncestor(chatTranscriptMatcher), useUnmergedTree = true)
+                            hasAnyAncestor(hasTestTag(key)), useUnmergedTree = true)
                         compose.waitUntil(8_000) { photo.isDisplayed() }
                         photo.performClick()
+                        compose.waitUntil(8_000) { dialog.isDisplayed() }
                     }
                     evidence.step("GALLERY_USE_AS_ORDERED_REFERENCE") {
-                        compose.onNodeWithText(context.getString(R.string.nm_reference_edit_use_chat_photo)).assertIsDisplayed().performClick()
-                        compose.waitUntil(10_000) { vm.attachments.value.size == 2 }
-                        assertEquals(listOf(uris[1], oldUri), vm.attachments.value.map { it.uri })
+                        val use = compose.onNode(hasText(context.getString(R.string.nm_reference_edit_use_chat_photo)) and
+                            hasClickAction() and hasAnyAncestor(isDialog()))
+                        compose.waitUntil(5_000) { use.isDisplayed() }
+                        use.performClick()
+                        compose.waitUntil(10_000) { vm.attachments.value.size == 2 && !dialog.isDisplayed() }
+                        assertEquals(uris[1], vm.attachments.value.first().uri)
+                        assertEquals(earlierOriginal.canonicalFile, File(checkNotNull(vm.attachments.value.last().uri.path)).canonicalFile)
                         assertNull(vm.attachments.value.first().referenceFrom)
-                        assertEquals(id, vm.attachments.value.last().referenceFrom?.sessionId)
-                        checkPositions()
+                        assertEquals(InputAttachment.ChatImageSource(id, earlier.id), vm.attachments.value.last().referenceFrom)
                     }
-                    compose.runOnIdle { vm.nmReferenceEditorFixture = ReferenceImageEditor(context, images = heldService) }
-                    send(mixed)
+                    val mixedColors = listOf(sceneryColor, ReferenceEmulatorEvidence.redShirt)
+                    evidence.step("GALLERY_COMPOSER_TWO_PREVIEWS") {
+                        checkPositions()
+                        val filenames = vm.attachments.value.map { it.fileName }
+                        checkPreviews(mixedColors) {
+                            filenames.flatMap { filename ->
+                                compose.onAllNodes(hasContentDescription(filename), useUnmergedTree = true).fetchSemanticsNodes()
+                            }
+                        }
+                    }
                     val mixedReferences = originalsInOrder.reversed()
-                    val firstId = checkOffer(mixedReferences, before)
-                    allowOnce()
-                    compose.waitUntil(15_000) { parked.get() && gate.pendingRequest.value == null }
-                    // Hold the already-approved edit just before I/O while two distinct drafts queue.
-                    submit(next, 2)
-                    submit(last, 1)
-                    assertEquals(listOf(next, last), vm.promptQueue.value.map { it.text })
-                    assertEquals(before, server.imagePosts.size)
-                    releaseWire.complete(Unit)
-                    val nextId = checkOffer(originalsInOrder, before + 1)
-                    assertNotEquals(firstId, nextId)
-                    assertPost(mixed, mixedReferences, before)
-                    assertEquals(listOf(last), vm.promptQueue.value.map { it.text })
-                    allowOnce()
-                    val lastId = checkOffer(originalsInOrder.take(1), before + 2)
-                    assertEquals(3, setOf(firstId, nextId, lastId).size)
-                    assertPost(next, originalsInOrder, before + 1)
-                    assertTrue(vm.promptQueue.value.isEmpty())
-                    allowOnce()
-                    waitSaved()
-                    assertEquals(before + 3, server.imagePosts.size)
-                    assertPost(last, originalsInOrder.take(1), before + 2)
-                    compose.runOnIdle { vm.nmReferenceEditorFixture = null }
+                    evidence.step("GALLERY_DISTINCT_APPROVALS_FIFO") {
+                        compose.runOnIdle { vm.nmReferenceEditorFixture = ReferenceImageEditor(context, images = heldService) }
+                        send(mixed)
+                        val firstId = checkOffer(mixedReferences, before)
+                        allowOnce()
+                        compose.waitUntil(15_000) { parked.get() && gate.pendingRequest.value == null }
+                        // Hold the already-approved edit just before I/O while two distinct drafts queue.
+                        submit(next, 2)
+                        submit(last, 1)
+                        assertEquals(listOf(next, last), vm.promptQueue.value.map { it.text })
+                        assertEquals(before, server.imagePosts.size)
+                        releaseWire.complete(Unit)
+                        val nextId = checkOffer(originalsInOrder, before + 1)
+                        assertNotEquals(firstId, nextId)
+                        assertPost(mixed, mixedReferences, before)
+                        assertEquals(listOf(last), vm.promptQueue.value.map { it.text })
+                        allowOnce()
+                        val lastId = checkOffer(originalsInOrder.take(1), before + 2)
+                        assertEquals(3, setOf(firstId, nextId, lastId).size)
+                        assertPost(next, originalsInOrder, before + 1)
+                        assertTrue(vm.promptQueue.value.isEmpty())
+                        allowOnce()
+                        waitSaved()
+                        assertEquals(before + 3, server.imagePosts.size)
+                        assertPost(last, originalsInOrder.take(1), before + 2)
+                        compose.runOnIdle { vm.nmReferenceEditorFixture = null }
+                    }
+                    evidence.step("GALLERY_REOPEN_TWO_PREVIEWS") {
+                        val pairId = vm.messages.value.single { it.isLocalReferenceEdit && it.content == mixed }.id
+                        compose.runOnIdle { mounted = false }
+                        val reopened = compose.runOnIdle {
+                            ChatViewModelStore.release(id)
+                            model().also { mounted = true }
+                        }
+                        compose.waitUntil(20_000) { reopened.messages.value.any { it.id == pairId } }
+                        val pair = reopened.messages.value.single { it.id == pairId }
+                        assertEquals(2, pair.imageUris.size)
+                        pair.imageUris.zip(mixedReferences).forEach { (uri, bytes) ->
+                            assertArrayEquals(bytes, File(checkNotNull(uri.path)).readBytes())
+                        }
+                        val key = FlatChatItem.UserBubble(pair).key
+                        showRow(key)
+                        checkPreviews(mixedColors) {
+                            compose.onAllNodes(hasContentDescription("Image attachment") and hasAnyAncestor(hasTestTag(key)),
+                                useUnmergedTree = true).fetchSemanticsNodes().sortedBy { it.positionInRoot.x }
+                        }
+                        assertFalse(reopened.isStreaming.value)
+                        assertEquals(before + 3, server.imagePosts.size)
+                        assertArrayEquals(subject, earlierOriginal.readBytes())
+                    }
                 }
                 fun approveEdit(caption: String, count: Int, color: Int): String {
                     val returned = ReferenceEmulatorEvidence.portrait(color)
@@ -347,6 +423,14 @@ class MultiReferenceEditInstrumentedTest {
                                 vm.clearAttachments()
                             }
                         }
+                        evidence.step("INCOMPLETE_APPROVAL_NO_POST") {
+                            submit(pair, 2)
+                            checkOffer(originalsInOrder, 0)
+                            compose.runOnIdle { vm.cancelStream() }
+                            compose.waitUntil(20_000) { !vm.isStreaming.value && gate.pendingRequest.value == null }
+                            assertTrue(server.requests.none { it.startsWith("POST ") })
+                            compose.runOnIdle { vm.setInputText(""); vm.clearAttachments() }
+                        }
                         evidence.step("DENIED_PAIR_NO_POST") {
                             submit(pair, 2)
                             checkOffer(originalsInOrder, 0)
@@ -395,6 +479,9 @@ class MultiReferenceEditInstrumentedTest {
                             assertEquals(posts, server.imagePosts.size)
                         }
                     }
+                }
+                evidence.step("ORIGINALS_UNCHANGED") {
+                    originals.zip(originalsInOrder).forEach { (file, bytes) -> assertArrayEquals(bytes, file.readBytes()) }
                 }
                 assertEquals(0, server.posts.size)
                 assertTrue(server.errors.isEmpty())
