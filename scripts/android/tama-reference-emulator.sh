@@ -9,6 +9,11 @@ refuse_guest() {
 }
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REPOSITORY:-} == DaniloXPTEAM/tama-v2 ]] || refuse_guest 'Unexpected runner'
 [[ ${GITHUB_REF:-} == refs/heads/arena/a4704b56-tama-v2 ]] || refuse_guest 'Unexpected branch'
+suite=${TAMA_REFERENCE_SUITE:-}
+case "$suite" in
+    editor|browser|normal) ;;
+    *) refuse_guest 'Unexpected test suite' ;;
+esac
 serial=emulator-5554
 export ANDROID_SERIAL="$serial"
 mapfile -t devices < <(timeout 6 adb devices 2>/dev/null | awk 'NR > 1 && NF {print $1, $2}')
@@ -56,8 +61,8 @@ out="$RUNNER_TEMP/tama-reference-evidence"
 mkdir -- "$out"
 raw=$(mktemp -d "$RUNNER_TEMP/tama-raw.XXXXXX")
 trap 'rm -rf -- "$raw"' EXIT
-printf 'source=%s\ntest_harness=%s\nandroid_api=35\nabi=x86_64\nfresh_packages=true\negress=ipv4_and_ipv6_loopback_only\n' \
-    "$APP_SOURCE" "$GITHUB_SHA" > "$out/device.log"
+printf 'source=%s\ntest_harness=%s\nandroid_api=35\nabi=x86_64\nfresh_packages=true\negress=ipv4_and_ipv6_loopback_only\nsuite=%s\n' \
+    "$APP_SOURCE" "$GITHUB_SHA" "$suite" > "$out/device.log"
 
 apk_dir=android/src/android/app/build/outputs/apk
 apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
@@ -160,13 +165,8 @@ PY
 
 base=io.github.nanomuse.isolated
 target=ai.tama.assistant.tamav2test
-install_pair tamaTest "$target"
-run_test "$target" "$base.BrowserChatInstrumentedTest#urlAndSearchUseTheInternalBrowserAndReadActualLoopbackPages" browser-loopback
-copy_evidence "$target" browser-loopback-steps.log
-run_test "$target" "$base.BrowserGuardInstrumentedTest" browser-guard
 
-# The normal loopback suite never has a reverse port. The optional public
-# test gets its own bounded, single-origin TLS tunnel after the loopback checks.
+# Only the browser job can open one temporary reverse port.
 # IPv4/IPv6 guest fences stay installed; no provider credentials or general proxy.
 run_public_browser() (
     fail=0
@@ -193,40 +193,46 @@ run_public_browser() (
     echo 'public_tunnel=pypi.org_received_bytes' >> "$out/device.log"
     exit "$fail"
 )
-if [[ ${TAMA_PYPI_WEBVIEW_PROBE:-false} == true ]]; then
-    run_public_browser || fail=1
-    reverse=$(adb_guest reverse --list) || exit 1
-    [[ -z "$reverse" ]] || exit 1
-    copy_evidence "$target" browser-public-steps.log
-else
-    echo 'public_https=skipped_not_requested' >> "$out/device.log"
-fi
-check_fence >/dev/null
-if (( fail != 0 )) || [[ ${TAMA_PYPI_WEBVIEW_PROBE:-false} != true ]]; then
-    echo 'reference_edit=deferred_until_local_and_public_browser_pass' >> "$out/device.log"
-    echo 'egress_fence_after_tests=pass' >> "$out/device.log"
-    exit "$fail"
-fi
-
-echo 'browser_gate=pass' >> "$out/device.log"
-run_test "$target" "$base.MultiReferenceEditInstrumentedTest" multi-reference
-copy_evidence "$target" multi-reference-steps.log
-run_test ai.tama.assistant.tamav2test "$base.ReferenceEditJourneyInstrumentedTest" reference
-run_test ai.tama.assistant.tamav2test "$base.ReferenceEditScreenInstrumentedTest" screen
-run_test ai.tama.assistant.tamav2test "$base.AgnesQuickTestInstrumentedTest" quick-image
-run_test ai.tama.assistant.tamav2test "$base.ReferenceRegressionInstrumentedTest#literalToolTextIsNotACommand" literal-tool
-run_test ai.tama.assistant.tamav2test "$base.ReferenceRegressionInstrumentedTest#standaloneGenerationSavesOneRenderedPng" simple-generation
-run_test ai.tama.assistant.tamav2test "$base.DiagnosticDialogInstrumentedTest" diagnostic-dialog
-install_pair debug ai.tama.assistant
-run_test ai.tama.assistant "$base.ReferenceRegressionInstrumentedTest#normalChatSendsAndRendersOnLoopback" normal-chat
-
-# The reopen probe is written only on the scroll-recovery path. The final
-# reopened capture is mandatory; the debugging probe stays in the guest.
-for name in screen-steps.log quick-image-steps.log reference-auto.png reference-approval.png reference-result.png \
-    reference-reopened.png reference-setting-result.png generation-result.png quick-image-result.png; do
-    copy_evidence ai.tama.assistant.tamav2test "$name"
-done
-copy_evidence ai.tama.assistant normal-chat.png
+case "$suite" in
+    browser)
+        install_pair tamaTest "$target"
+        run_test "$target" "$base.BrowserChatInstrumentedTest#urlAndSearchUseTheInternalBrowserAndReadActualLoopbackPages" browser-loopback
+        copy_evidence "$target" browser-loopback-steps.log
+        run_test "$target" "$base.BrowserGuardInstrumentedTest" browser-guard
+        if [[ ${TAMA_PYPI_WEBVIEW_PROBE:-false} == true ]]; then
+            run_public_browser || fail=1
+            reverse=$(adb_guest reverse --list) || exit 1
+            [[ -z "$reverse" ]] || exit 1
+            copy_evidence "$target" browser-public-steps.log
+        else
+            echo 'public_https=skipped_not_requested' >> "$out/device.log"
+        fi
+        ;;
+    editor)
+        install_pair tamaTest "$target"
+        run_test "$target" "$base.MultiReferenceEditInstrumentedTest#orderedEditsRestoreOriginalPreviewsWithoutReplaying" multi-reference
+        copy_evidence "$target" multi-reference-steps.log
+        run_test "$target" "$base.MultiReferenceEditInstrumentedTest#incompleteAndDeniedDraftsDoNotPost" reference-refusals
+        copy_evidence "$target" reference-refusals-steps.log
+        run_test "$target" "$base.MultiReferenceEditInstrumentedTest#earlierChatPhotoAndQueuedEditsHaveSeparateApprovals" reference-gallery
+        copy_evidence "$target" reference-gallery-steps.log
+        run_test "$target" "$base.ReferenceEditJourneyInstrumentedTest" reference
+        run_test "$target" "$base.ReferenceEditScreenInstrumentedTest" screen
+        run_test "$target" "$base.AgnesQuickTestInstrumentedTest" quick-image
+        run_test "$target" "$base.ReferenceRegressionInstrumentedTest#literalToolTextIsNotACommand" literal-tool
+        run_test "$target" "$base.ReferenceRegressionInstrumentedTest#standaloneGenerationSavesOneRenderedPng" simple-generation
+        run_test "$target" "$base.DiagnosticDialogInstrumentedTest" diagnostic-dialog
+        for name in screen-steps.log quick-image-steps.log reference-auto.png reference-approval.png reference-result.png \
+            reference-reopened.png reference-setting-result.png generation-result.png quick-image-result.png; do
+            copy_evidence "$target" "$name"
+        done
+        ;;
+    normal)
+        install_pair debug ai.tama.assistant
+        run_test ai.tama.assistant "$base.ReferenceRegressionInstrumentedTest#normalChatSendsAndRendersOnLoopback" normal-chat
+        copy_evidence ai.tama.assistant normal-chat.png
+        ;;
+esac
 check_fence
 echo 'egress_fence_after_tests=pass' >> "$out/device.log"
 exit "$fail"

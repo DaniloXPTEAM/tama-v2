@@ -27,7 +27,15 @@ jobs:
           && !contains(github.event.head_commit.message, '[tama-world-f1]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: >-
+          ${{ fromJSON(contains(github.event.head_commit.message, '[tama-reference-editor-only]') && '["editor"]'
+              || contains(github.event.head_commit.message, '[tama-reference-browser-only]') && '["browser"]'
+              || '["editor","browser","normal"]') }}
     env:
+      TAMA_REFERENCE_SUITE: ${{ matrix.suite }}
       APP_SOURCE: ${{ github.sha }}
       TAMA_PYPI_WEBVIEW_PROBE: ${{ contains(github.event.head_commit.message, '[tama-browser-public]') }}
       NDK_VERSION: 27.2.12479018
@@ -94,8 +102,11 @@ jobs:
               exit "$status"
             done
           }
-          build Test -PtamaTestInstrumentation=true :app:assembleTamaTest :app:assembleTamaTestAndroidTest
-          build Normal :app:assembleDebug :app:assembleDebugAndroidTest
+          if [[ "$TAMA_REFERENCE_SUITE" == normal ]]; then
+            build Normal :app:assembleDebug :app:assembleDebugAndroidTest
+          else
+            build Test -PtamaTestInstrumentation=true :app:assembleTamaTest :app:assembleTamaTestAndroidTest
+          fi
       - name: Reserve disk and hardware acceleration for the disposable guest
         run: |
           set -euo pipefail
@@ -124,7 +135,7 @@ jobs:
             printf '::error title=Reference guest disk::The hosted runner did not reach its boot reserve.\n'
             exit 1
           fi
-      - name: Boot Android 15 and verify the browser before reference edits
+      - name: Boot Android 15 and verify the selected suite
         timeout-minutes: 42
         run: bash scripts/android/start-reference-guest.sh
       - name: Summarize sanitized test results
@@ -156,6 +167,8 @@ jobs:
           receipt browser-guard "$evidence/browser-guard.log"
           receipt browser-public "$evidence/browser-public.log" "$evidence/browser-public-steps.log"
           receipt multi-reference "$evidence/multi-reference.log" "$evidence/multi-reference-steps.log"
+          receipt reference-refusals "$evidence/reference-refusals.log" "$evidence/reference-refusals-steps.log"
+          receipt reference-gallery "$evidence/reference-gallery.log" "$evidence/reference-gallery-steps.log"
           receipt editor-regressions "$evidence/"{reference,screen,screen-steps,quick-image,quick-image-steps,literal-tool,simple-generation,diagnostic-dialog,normal-chat}.log
 
   preview-reference:

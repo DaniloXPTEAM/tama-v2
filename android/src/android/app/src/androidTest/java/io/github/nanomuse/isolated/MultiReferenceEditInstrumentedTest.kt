@@ -31,7 +31,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -54,6 +57,7 @@ import com.openminis.app.ui.chat.ChatScreen
 import com.openminis.app.ui.chat.ChatViewModel
 import com.openminis.app.ui.chat.ChatViewModelStore
 import com.openminis.app.ui.chat.FlatChatItem
+import com.openminis.app.ui.chat.buildFlatChatItems
 import com.openminis.app.ui.chat.clearAttachments
 import com.openminis.app.ui.chat.resolveMdMediaFile
 import com.openminis.app.ui.theme.MinisTheme
@@ -77,10 +81,22 @@ class MultiReferenceEditInstrumentedTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
 
-    @Test fun cloneBeachSofaAndBothReferencesUseOnlyOneConsentedEditEach() {
+    private enum class Case(val evidenceFile: String) {
+        ORDER_REOPEN("multi-reference-steps.log"),
+        REFUSALS("reference-refusals-steps.log"),
+        GALLERY_FIFO("reference-gallery-steps.log"),
+    }
+
+    @Test fun orderedEditsRestoreOriginalPreviewsWithoutReplaying() = exercise(Case.ORDER_REOPEN)
+
+    @Test fun incompleteAndDeniedDraftsDoNotPost() = exercise(Case.REFUSALS)
+
+    @Test fun earlierChatPhotoAndQueuedEditsHaveSeparateApprovals() = exercise(Case.GALLERY_FIFO)
+
+    private fun exercise(case: Case) {
         requireIsolatedEmulator()
         assertEquals("ai.tama.assistant.tamav2test", BuildConfig.APPLICATION_ID)
-        val evidence = ReferenceEmulatorEvidence(context, "multi-reference-steps.log")
+        val evidence = ReferenceEmulatorEvidence(context, case.evidenceFile)
         val app = context.applicationContext as MinisApp
         compose.waitUntil(45_000) { app.subsystemsReady() && app.providerRepositoryOrNull?.configLoaded?.value == true }
         val providers = app.providerRepository
@@ -94,9 +110,10 @@ class MultiReferenceEditInstrumentedTest {
         val editor = ProviderInstance(UUID.randomUUID().toString(), "Synthetic edit fixture", ProviderType.openAI,
             ProviderCredential.apiKey, customBaseURL = ProviderEndpoints.AGNES_BASE)
         val subject = ReferenceEmulatorEvidence.portrait(ReferenceEmulatorEvidence.redShirt)
+        val sceneryColor = Color.rgb(122, 176, 110)
         val scenery = Bitmap.createBitmap(240, 160, Bitmap.Config.ARGB_8888).let { bmp ->
             try {
-                bmp.eraseColor(Color.rgb(122, 176, 110))
+                bmp.eraseColor(sceneryColor)
                 ByteArrayOutputStream().also { check(bmp.compress(Bitmap.CompressFormat.PNG, 100, it)) }.toByteArray()
             } finally { bmp.recycle() }
         }
@@ -207,7 +224,7 @@ class MultiReferenceEditInstrumentedTest {
                     }
                     assertEquals(0, server.posts.size)
                 }
-                fun showUserRow(rowKey: String) {
+                fun showRow(rowKey: String) {
                     val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.IndexForKey))
                     compose.waitUntil(10_000) {
                         val indexForKey = list.fetchSemanticsNode().config[SemanticsProperties.IndexForKey]
@@ -236,15 +253,21 @@ class MultiReferenceEditInstrumentedTest {
                         }
                     }
                     // There is one earlier image attachment in the conversation, not a composer thumbnail.
-                    pick(1, startAt = 1)
-                    showUserRow(FlatChatItem.UserBubble(earlier).key)
-                    compose.onNodeWithContentDescription("Image attachment").assertIsDisplayed().performClick()
-                    compose.onNodeWithText(context.getString(R.string.nm_reference_edit_use_chat_photo)).assertIsDisplayed().performClick()
-                    compose.waitUntil(10_000) { vm.attachments.value.size == 2 }
-                    assertEquals(listOf(uris[1], oldUri), vm.attachments.value.map { it.uri })
-                    assertNull(vm.attachments.value.first().referenceFrom)
-                    assertEquals(id, vm.attachments.value.last().referenceFrom?.sessionId)
-                    checkPositions()
+                    evidence.step("GALLERY_OPEN_PREVIOUS_ATTACHMENT") {
+                        pick(1, startAt = 1)
+                        showRow(FlatChatItem.UserBubble(earlier).key)
+                        val photo = compose.onNode(hasContentDescription("Image attachment") and hasClickAction(), useUnmergedTree = true)
+                        compose.waitUntil(8_000) { photo.isDisplayed() }
+                        photo.performClick()
+                    }
+                    evidence.step("GALLERY_USE_AS_ORDERED_REFERENCE") {
+                        compose.onNodeWithText(context.getString(R.string.nm_reference_edit_use_chat_photo)).assertIsDisplayed().performClick()
+                        compose.waitUntil(10_000) { vm.attachments.value.size == 2 }
+                        assertEquals(listOf(uris[1], oldUri), vm.attachments.value.map { it.uri })
+                        assertNull(vm.attachments.value.first().referenceFrom)
+                        assertEquals(id, vm.attachments.value.last().referenceFrom?.sessionId)
+                        checkPositions()
+                    }
                     compose.runOnIdle { vm.nmReferenceEditorFixture = ReferenceImageEditor(context, images = heldService) }
                     send(mixed)
                     val mixedReferences = originalsInOrder.reversed()
@@ -272,93 +295,110 @@ class MultiReferenceEditInstrumentedTest {
                     assertPost(last, originalsInOrder.take(1), before + 2)
                     compose.runOnIdle { vm.nmReferenceEditorFixture = null }
                 }
-                evidence.step("MISSING_SECOND_NO_POST") {
-                    submit(pair, 1)
-                    compose.runOnIdle {
-                        assertEquals(pair, vm.inputText.value)
-                        assertEquals(1, vm.attachments.value.size)
-                        assertFalse(vm.isStreaming.value)
-                        assertNull(gate.pendingRequest.value)
-                        assertTrue(server.requests.none { it.startsWith("POST ") })
-                        vm.setInputText("")
-                        vm.clearAttachments()
-                    }
-                }
-                val captions = listOf(
-                    "CLONE" to "criar uma cone da modeo",
-                    "BEACH" to "Faça ela numa praia, mantendo a mesma pessoa",
-                    "SOFA_POSE" to "Crie uma imagem da modelo sentada no sofá",
-                    "TWO_ORIGINALS_ORDERED" to pair,
-                )
-                captions.forEachIndexed { index, (label, caption) ->
-                    evidence.step(label) {
-                        val count = if (caption == pair) 2 else 1
-                        val color = Color.rgb(24, 82, 160 + index * 20)
-                        val returned = ReferenceEmulatorEvidence.portrait(color)
-                        server.replyImage(returned)
-                        val before = server.imagePosts.size
-                        submit(caption, count)
-                        val expectedReferences = originalsInOrder.take(count)
-                        checkOffer(expectedReferences, before)
-                        allowOnce()
-                        waitSaved()
-                        assertEquals(before + 1, server.imagePosts.size)
-                        assertPost(caption, expectedReferences, before)
-                        val reply = vm.messages.value.last { it.role == "assistant" && it.content.startsWith("![](") }
-                        val url = reply.content.substringAfter("](").substringBefore(')')
-                        // Android decodes and re-encodes the output PNG. Compare output
-                        // pixels, but still require byte equality for both uploaded originals.
-                        val saved = checkNotNull(resolveMdMediaFile(context, url, id))
-                        val actual = checkNotNull(BitmapFactory.decodeFile(saved.path))
-                        val expected = checkNotNull(BitmapFactory.decodeByteArray(returned, 0, returned.size))
-                        try { assertTrue(actual.sameAs(expected)) } finally { actual.recycle(); expected.recycle() }
-                        // Final case checks the synthetic result really renders in the chat.
-                        if (count == 2) compose.waitUntil(10_000) {
-                            val screenshot = instrumentation.uiAutomation.takeScreenshot() ?: return@waitUntil false
-                            try { ReferenceEmulatorEvidence.visibleColor(screenshot, color) } finally { screenshot.recycle() }
-                        }
-                        assertEquals(0, server.posts.size)
-                    }
-                    if (index == 0) evidence.step("GALLERY_SECOND_AND_FIFO", ::tryGalleryThenQueue)
-                }
-                evidence.step("DENIED_PAIR_NO_POST") {
+                fun approveEdit(caption: String, count: Int, color: Int): String {
+                    val returned = ReferenceEmulatorEvidence.portrait(color)
+                    server.replyImage(returned)
                     val before = server.imagePosts.size
-                    submit(pair, 2)
-                    checkOffer(originalsInOrder, before)
-                    compose.onNodeWithText(context.getString(R.string.offload_perm_deny_session)).performClick()
-                    compose.waitUntil(20_000) { !vm.isStreaming.value && gate.pendingRequest.value == null }
-                    assertEquals(before, server.imagePosts.size)
-                    assertEquals(0, server.posts.size)
-                    assertTrue(server.errors.isEmpty())
-                    assertFalse(ModelCostGuard.permits())
-                    assertFalse(AutoModelStore.allowUnverifiedAutomaticCost(context))
+                    submit(caption, count)
+                    val expectedReferences = originalsInOrder.take(count)
+                    checkOffer(expectedReferences, before)
+                    allowOnce()
+                    waitSaved()
+                    assertEquals(before + 1, server.imagePosts.size)
+                    assertPost(caption, expectedReferences, before)
+                    val reply = vm.messages.value.last { it.role == "assistant" && it.content.startsWith("![](") }
+                    val url = reply.content.substringAfter("](").substringBefore(')')
+                    // Android re-encodes the output PNG. Compare pixels for the
+                    // output, and exact bytes for each input in assertPost.
+                    val saved = checkNotNull(resolveMdMediaFile(context, url, id))
+                    val actual = checkNotNull(BitmapFactory.decodeFile(saved.path))
+                    val expected = checkNotNull(BitmapFactory.decodeByteArray(returned, 0, returned.size))
+                    try { assertTrue(actual.sameAs(expected)) } finally { actual.recycle(); expected.recycle() }
+                    return reply.id
                 }
-                evidence.step("REOPEN_TWO_REFERENCE_PREVIEWS") {
-                    val sealed = vm.messages.value.filter { it.isLocalReferenceEdit && !it.isQueued }
-                    val approvedPair = sealed.first { it.content == pair }
-                    val posts = server.imagePosts.size
-                    compose.runOnIdle { mounted = false }
-                    val reopened = compose.runOnIdle {
-                        ChatViewModelStore.release(id)
-                        model().also { mounted = true }
+                fun verifyResultVisible(replyId: String, color: Int) {
+                    val row = buildFlatChatItems(vm.messages.value, showSteps = false).last {
+                        (it is FlatChatItem.AssistantMarkdownBlock && it.messageId == replyId) ||
+                            (it is FlatChatItem.AssistantLegacyContent && it.messageId == replyId)
                     }
-                    compose.waitUntil(20_000) { reopened.messages.value.count { it.isLocalReferenceEdit } == sealed.size }
-                    val restored = reopened.messages.value.single { it.id == approvedPair.id }
-                    assertEquals(2, restored.imageUris.size)
-                    restored.imageUris.forEachIndexed { index, uri ->
-                        assertArrayEquals(originalsInOrder[index], File(checkNotNull(uri.path)).readBytes())
-                    }
-                    showUserRow(FlatChatItem.UserBubble(restored).key)
+                    showRow(row.key)
                     compose.waitUntil(10_000) {
                         val screenshot = instrumentation.uiAutomation.takeScreenshot() ?: return@waitUntil false
-                        try {
-                            ReferenceEmulatorEvidence.visibleColor(screenshot, ReferenceEmulatorEvidence.redShirt) &&
-                                ReferenceEmulatorEvidence.visibleColor(screenshot, Color.rgb(122, 176, 110))
-                        } finally { screenshot.recycle() }
+                        try { ReferenceEmulatorEvidence.visibleColor(screenshot, color) } finally { screenshot.recycle() }
                     }
-                    assertEquals(posts, server.imagePosts.size)
-                    assertEquals(0, server.posts.size)
                 }
+                val clone = "criar uma cone da modeo"
+                when (case) {
+                    Case.GALLERY_FIFO -> {
+                        evidence.step("GALLERY_SEED_ONE_APPROVED_EDIT") { approveEdit(clone, 1, ReferenceEmulatorEvidence.blueShirt) }
+                        evidence.step("GALLERY_SECOND_AND_FIFO", ::tryGalleryThenQueue)
+                    }
+                    Case.REFUSALS -> {
+                        evidence.step("MISSING_SECOND_NO_POST") {
+                            submit(pair, 1)
+                            compose.runOnIdle {
+                                assertEquals(pair, vm.inputText.value)
+                                assertEquals(1, vm.attachments.value.size)
+                                assertFalse(vm.isStreaming.value)
+                                assertNull(gate.pendingRequest.value)
+                                assertTrue(server.requests.none { it.startsWith("POST ") })
+                                vm.setInputText("")
+                                vm.clearAttachments()
+                            }
+                        }
+                        evidence.step("DENIED_PAIR_NO_POST") {
+                            submit(pair, 2)
+                            checkOffer(originalsInOrder, 0)
+                            compose.onNodeWithText(context.getString(R.string.offload_perm_deny_session)).performClick()
+                            compose.waitUntil(20_000) { !vm.isStreaming.value && gate.pendingRequest.value == null }
+                            assertTrue(server.requests.none { it.startsWith("POST ") })
+                            assertTrue(server.imagePosts.isEmpty())
+                        }
+                    }
+                    Case.ORDER_REOPEN -> {
+                        evidence.step("CLONE") { approveEdit(clone, 1, ReferenceEmulatorEvidence.blueShirt) }
+                        val resultColor = Color.rgb(24, 82, 220)
+                        val twoReply = evidence.step("TWO_ORIGINALS_ORDERED") { approveEdit(pair, 2, resultColor) }
+                        evidence.step("TWO_REFERENCE_RESULT_VISIBLE") { verifyResultVisible(twoReply, resultColor) }
+                        evidence.step("REOPEN_TWO_REFERENCE_PREVIEWS") {
+                            val sealed = vm.messages.value.filter { it.isLocalReferenceEdit && !it.isQueued }
+                            val approvedPair = sealed.single { it.content == pair }
+                            val posts = server.imagePosts.size
+                            compose.runOnIdle { mounted = false }
+                            val reopened = compose.runOnIdle {
+                                ChatViewModelStore.release(id)
+                                model().also { mounted = true }
+                            }
+                            compose.waitUntil(20_000) { reopened.messages.value.count { it.isLocalReferenceEdit } == sealed.size }
+                            val restored = reopened.messages.value.single { it.id == approvedPair.id }
+                            assertEquals(2, restored.imageUris.size)
+                            restored.imageUris.forEachIndexed { index, uri ->
+                                assertArrayEquals(originalsInOrder[index], File(checkNotNull(uri.path)).readBytes())
+                            }
+                            showRow(FlatChatItem.UserBubble(restored).key)
+                            compose.waitUntil(10_000) {
+                                val screenshot = instrumentation.uiAutomation.takeScreenshot() ?: return@waitUntil false
+                                try {
+                                    ReferenceEmulatorEvidence.visibleColor(screenshot, ReferenceEmulatorEvidence.redShirt) &&
+                                        ReferenceEmulatorEvidence.visibleColor(screenshot, sceneryColor)
+                                } finally { screenshot.recycle() }
+                            }
+                            compose.runOnIdle {
+                                assertFalse(reopened.canResume.value)
+                                reopened.resume()
+                                reopened.retryLast()
+                                assertNull(reopened.editMessage(restored.id))
+                                reopened.retryFromMessage(restored.id)
+                                assertFalse(reopened.isStreaming.value)
+                            }
+                            assertEquals(posts, server.imagePosts.size)
+                        }
+                    }
+                }
+                assertEquals(0, server.posts.size)
+                assertTrue(server.errors.isEmpty())
+                assertFalse(ModelCostGuard.permits())
+                assertFalse(AutoModelStore.allowUnverifiedAutomaticCost(context))
             } finally {
                 try {
                     sid?.let { id ->
