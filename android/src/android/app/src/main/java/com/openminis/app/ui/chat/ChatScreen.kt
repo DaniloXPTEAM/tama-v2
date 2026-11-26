@@ -61,8 +61,10 @@ import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.background
@@ -1755,13 +1757,41 @@ fun ChatScreen(
      */
     val nmComposerIme = if (nmTestChat) WindowInsets.ime else null
     val nmComposerDensity = LocalDensity.current
+    val nmComposerView = if (nmTestChat) LocalView.current else null
+    var nmPendingImeRelease by remember(sessionId) { mutableStateOf<Any?>(null) }
+    fun nmSoftImeShown() = (nmComposerIme?.getBottom(nmComposerDensity) ?: 0) > 0
+    fun nmHideWindowIme() {
+        val view = nmComposerView ?: return
+        if (!view.isAttachedToWindow || !view.hasWindowFocus()) return
+        androidx.core.view.ViewCompat.getWindowInsetsController(view)
+            ?.hide(androidx.core.view.WindowInsetsCompat.Type.ime())
+    }
     val releaseComposerAfterSend: (physicalEnter: Boolean) -> Unit = { physicalEnter ->
         // nanoMuse: a hardware keyboard can coexist with an on-screen IME.
         // On Test, Send must free that space even when Android reports QWERTY.
-        val softImeShown = (nmComposerIme?.getBottom(nmComposerDensity) ?: 0) > 0
-        val clear = !hasHardwareKeyboard || (nmTestChat && (!physicalEnter || softImeShown))
+        val clear = !hasHardwareKeyboard || (nmTestChat && (!physicalEnter || nmSoftImeShown()))
         if (nmTestChat || clear) keyboardController?.hide()
         if (clear) focusManager.clearFocus(force = nmTestChat)
+        if (nmTestChat && clear) {
+            nmHideWindowIme()
+            nmPendingImeRelease = Any()
+        }
+    }
+    // nanoMuse: an IME show already in flight can arrive after the focus clears.
+    // Make one window-level retry during the send transition, not during later typing.
+    val nmImeRelease = nmPendingImeRelease
+    LaunchedEffect(nmImeRelease, nmConversationVisible) {
+        if (nmImeRelease == null) return@LaunchedEffect
+        try {
+            if (!nmConversationVisible) return@LaunchedEffect
+            withFrameNanos { }
+            withTimeoutOrNull(1_200L) {
+                snapshotFlow { inputFocused || nmSoftImeShown() }.first { it }
+            }
+            if (!inputFocused && nmSoftImeShown()) nmHideWindowIme()
+        } finally {
+            if (nmPendingImeRelease === nmImeRelease) nmPendingImeRelease = null
+        }
     }
 
     val performSendOrEnqueue: (String) -> Unit = handler@{ rawText ->
