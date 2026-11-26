@@ -1,0 +1,38 @@
+name: TAMA Test .9 POCO private validation
+run-name: TAMA Test .9 POCO, pinned private delivery checks
+
+on:
+  push:
+    branches: ['arena/a4704b56-tama-v2']
+    paths:
+      - .github/workflows/tama-poco-final.yml
+      - scripts/android/poco-final-drive.py
+
+permissions:
+  contents: read
+
+jobs:
+  drive-readonly:
+    if: >-
+      ${{ github.event_name == 'push' && github.event.repository.private
+          && github.repository == 'DaniloXPTEAM/tama-v2'
+          && github.ref == 'refs/heads/arena/a4704b56-tama-v2'
+          && contains(github.event.head_commit.message, '[tama-poco-drive-preflight]')
+          && github.run_attempt == '1' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/android
+      - name: Check only the authorized original .8 Drive bytes
+        env:
+          TAMA_TEST_DRIVE_OAUTH_JSON: ${{ secrets.TAMA_TEST_DRIVE_OAUTH_JSON }}
+        run: |
+          set +x
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          trap 'rm -rf -- "$RUNNER_TEMP/tama-poco-original"' EXIT
+          python3 scripts/android/poco-final-drive.py preflight

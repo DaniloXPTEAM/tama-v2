@@ -25,7 +25,8 @@ jobs:
              && (contains(github.event.head_commit.message, '[tama-pip-p1]')
                  || contains(github.event.head_commit.message, '[tama-agnes-regression]')
                  || contains(github.event.head_commit.message, '[tama-pip-device-qa]')
-                 || contains(github.event.head_commit.message, '[tama-pip-cadence]')))
+                 || contains(github.event.head_commit.message, '[tama-pip-cadence]')
+                 || contains(github.event.head_commit.message, '[tama-poco-final]')))
           && (!inputs.deliver_to_drive || (github.event_name == 'workflow_dispatch'
               && github.repository == 'DaniloXPTEAM/tama-v2' && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-24.04
