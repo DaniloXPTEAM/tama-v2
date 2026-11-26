@@ -1749,23 +1749,25 @@ fun ChatScreen(
         android.content.res.Configuration.HARDKEYBOARDHIDDEN_NO
 
     /**
-     * [T-android-hwkeyboard-keep-focus] Release the composer after a send —
-     * except on a hardware keyboard, where focus is kept so the user can keep
-     * typing. Centralised so every send path makes the same choice; there are
-     * four of them (button, Enter, slash-command via either) and they had
-     * drifted into repeating the same two lines.
+     * [T-android-hwkeyboard-keep-focus] Keep hardware Enter usable without re-focusing the composer.
+     * In the Test, a touch or soft IME send releases focus even on mixed hardware/IME devices.
+     * Button, swipe, Enter and slash-command sends all share this policy.
      */
-    val releaseComposerAfterSend: () -> Unit = {
-        if (!hasHardwareKeyboard) {
-            keyboardController?.hide()
-            focusManager.clearFocus()
-        }
+    val nmComposerIme = if (nmTestChat) WindowInsets.ime else null
+    val nmComposerDensity = LocalDensity.current
+    val releaseComposerAfterSend: (physicalEnter: Boolean) -> Unit = { physicalEnter ->
+        // nanoMuse: a hardware keyboard can coexist with an on-screen IME.
+        // On Test, Send must free that space even when Android reports QWERTY.
+        val softImeShown = (nmComposerIme?.getBottom(nmComposerDensity) ?: 0) > 0
+        val clear = !hasHardwareKeyboard || (nmTestChat && (!physicalEnter || softImeShown))
+        if (nmTestChat || clear) keyboardController?.hide()
+        if (clear) focusManager.clearFocus(force = nmTestChat)
     }
 
     val performSendOrEnqueue: (String) -> Unit = handler@{ rawText ->
         if (viewModel.tryExecuteInputAsSlashCommand(rawText)) {
             viewModel.setInputText("")
-            releaseComposerAfterSend()
+            releaseComposerAfterSend(false)
             return@handler
         }
         lastSendTimeMs = System.currentTimeMillis()
@@ -1784,7 +1786,7 @@ fun ChatScreen(
         // command-row paths keep their own restore behaviour untouched.
         viewModel.endSlashSessionForSend()
         viewModel.setInputText("")
-        releaseComposerAfterSend()
+        releaseComposerAfterSend(false)
         viewModel.nmMarkPersonTurn() // nanoMuse: the person started this turn (StarPrompt counts those)
         viewModel.sendMessage(rawText)
         noteSendForInputModePref()
@@ -3623,41 +3625,23 @@ fun ChatScreen(
                         }
                     }
                 }
-                // nanoMuse: share the bottom decorations with the list DSL. In a
-                // reverse list, index zero can be feedback/a banner, not the response.
                 val lastAssistantHasError = messages.lastOrNull { it.role == "assistant" }?.error?.isNotBlank() == true
                 val nmLastId = messages.lastOrNull()?.id
                 val nmRemoteTail = nmLastId != null && nmLastId.substringBefore('#') in nmRemoteRows
                 val hasResumeBanner = canResume && !isStreaming && error == null && !lastAssistantHasError && nmContinueAsk == null && !nmRemoteTail
                 val nmStarAsk = nmStarNudge?.takeUnless { isStreaming }
-                val nmLeadingItems = listOf(compactProgress != null, nmRemoteTail, hasResumeBanner,
-                    nmStopAskHere != null, nmStarAsk != null).count { it }
                 val nmLatestRowKey = if (nmTestChat && nmConversationVisible) flatItems.lastOrNull()?.key else null
-                val nmReplyRow = if (nmLatestRowKey != null && !isStreaming) {
+                val nmReplyKey = if (nmLatestRowKey != null && !isStreaming) {
                     val replyId = messages.lastOrNull()?.takeIf { it.role == "assistant" && !it.isStreaming }?.id
-                    if (replyId == null) -1 else flatItems.indexOfLast { row ->
+                    if (replyId == null) null else flatItems.lastOrNull { row ->
                         when (row) {
                             is FlatChatItem.AssistantMarkdownBlock -> row.messageId == replyId
                             is FlatChatItem.AssistantLegacyContent -> row.messageId == replyId
                             is FlatChatItem.AssistantError -> row.messageId == replyId
                             else -> false
                         }
-                    }
-                } else -1
-                val nmReplyKey = flatItems.getOrNull(nmReplyRow)?.key
-                val nmReplyIndex = nmLeadingItems + flatItems.lastIndex - nmReplyRow
-                suspend fun revealTestTail() {
-                    listState.scrollToItem(0)
-                    if (nmReplyKey == null || userScrolledAway || isUserDragging) return
-                    val layout = listState.layoutInfo
-                    if (layout.viewportSize.height <= 0) return
-                    val reply = layout.visibleItemsInfo.firstOrNull { it.key == nmReplyKey }
-                    if (reply == null || reply.size == 0 || reply.offset < layout.viewportStartOffset ||
-                        reply.offset + reply.size > layout.viewportEndOffset
-                    ) {
-                        listState.scrollToItem(nmReplyIndex)
-                    }
-                }
+                    }?.key
+                } else null
                 var nmObservedTail by remember(listState) { mutableStateOf<Pair<String, String?>?>(null) }
                 LaunchedEffect(listState, nmLatestRowKey, nmReplyKey) {
                     val latest = (nmLatestRowKey ?: return@LaunchedEffect) to nmReplyKey
@@ -3667,7 +3651,9 @@ fun ChatScreen(
                     if (previous == null || previous == latest || userScrolledAway || isUserDragging) return@LaunchedEffect
                     snapshotFlow { userScrolledAway || isUserDragging || !listState.isScrollInProgress }.first { it }
                     if (userScrolledAway || isUserDragging) return@LaunchedEffect
-                    revealTestTail()
+                    // nanoMuse: this scope is subcomposed during measurement.
+                    // Schedule the new tail for the next measure, never force one here.
+                    listState.requestScrollToItem(0)
                 }
 
                 // T304: when a new tool-use item appears at the trailing
@@ -4921,11 +4907,9 @@ fun ChatScreen(
                             // bottom resets the up-button's turn-walk (iOS does
                             // the same in its forceScrollToBottom handler).
                             lastJumpedUserId = null
-                            coroutineScope.launch {
-                                if (nmTestChat) {
-                                    revealTestTail()
-                                    return@launch
-                                }
+                            if (nmTestChat) {
+                                listState.requestScrollToItem(0) // nanoMuse: use the same deferred tail layout as follow.
+                            } else coroutineScope.launch {
                                 tracedScrollToItem("FAB-DOWN", 0, 0)
                                 // Second pin after a frame: the first scroll may
                                 // land short while late-measuring items shift the
@@ -5964,14 +5948,14 @@ fun ChatScreen(
                         // on, so the IME shows the send icon AND fires
                         // onSend; this lambda is the single source of
                         // truth for what "press Enter to send" means.
-                        val performEnterSend: () -> Boolean = handler@{
+                        val performEnterSend: (physicalEnter: Boolean) -> Boolean = handler@{ physicalEnter ->
                             if (inputText.isBlank() && attachments.isEmpty()) return@handler false
                             // Intercept slash commands so "/compact" et al.
                             // run locally instead of being sent as a chat
                             // turn. Mirrors iOS performSend().
                             if (viewModel.tryExecuteInputAsSlashCommand(inputText)) {
                                 viewModel.setInputText("")
-                                releaseComposerAfterSend()
+                                releaseComposerAfterSend(physicalEnter)
                                 return@handler true
                             }
                             // T160: snapshot → clear state + IME →
@@ -5983,7 +5967,7 @@ fun ChatScreen(
                             val toSend = inputText
                             lastSendTimeMs = System.currentTimeMillis()
                             viewModel.setInputText("")
-                            releaseComposerAfterSend()
+                            releaseComposerAfterSend(physicalEnter)
                             viewModel.nmMarkPersonTurn() // nanoMuse: the person started this turn (StarPrompt counts those)
                             viewModel.sendMessage(toSend)
                             noteSendForInputModePref()
@@ -6059,7 +6043,7 @@ fun ChatScreen(
                                         if (caret in 1..newText.length &&
                                             newText[caret - 1] == '\n'
                                         ) {
-                                            performEnterSend()
+                                            performEnterSend(false)
                                             return@BasicTextField
                                         }
                                     }
@@ -6267,7 +6251,7 @@ fun ChatScreen(
                                         !event.isShiftPressed &&
                                         sendOnEnter
                                     ) {
-                                        performEnterSend()
+                                        performEnterSend(true)
                                     } else false
                                 },
                             textStyle = mergedTextStyle,
@@ -6286,7 +6270,7 @@ fun ChatScreen(
                                 imeAction = if (sendOnEnter) ImeAction.Send else ImeAction.Default,
                             ),
                             keyboardActions = KeyboardActions(
-                                onSend = { performEnterSend() },
+                                onSend = { performEnterSend(false) },
                             ),
                             interactionSource = interactionSource,
                             decorationBox = { innerTextField ->

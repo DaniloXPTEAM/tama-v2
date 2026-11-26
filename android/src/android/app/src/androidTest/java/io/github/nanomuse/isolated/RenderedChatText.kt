@@ -1,5 +1,6 @@
 package io.github.nanomuse.isolated
 
+import ai.tama.ui.chat.TestChatViewport
 import ai.tama.ui.chat.TestChatViewportKey
 import android.app.UiAutomation
 import android.graphics.Bitmap
@@ -33,6 +34,11 @@ import org.junit.Assert.assertEquals
 internal val chatTranscriptMatcher = SemanticsMatcher.keyIsDefined(SemanticsProperties.IndexForKey) and
     SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
 
+internal fun chatViewport(compose: ComposeTestRule): TestChatViewport? {
+    val list = compose.onNode(chatTranscriptMatcher, useUnmergedTree = true).fetchSemanticsNode()
+    return compose.runOnIdle { list.config.getOrNull(TestChatViewportKey) }
+}
+
 /** Measure the active UI without moving the transcript or exporting any text or screen. */
 internal fun observeChatViewport(compose: ComposeTestRule, evidence: ReferenceEmulatorEvidence, stage: String) {
     val list = compose.onNode(chatTranscriptMatcher, useUnmergedTree = true).fetchSemanticsNode()
@@ -52,6 +58,15 @@ internal fun observeChatViewport(compose: ComposeTestRule, evidence: ReferenceEm
     facts.forEach { evidence.observe("${stage}_$it") }
 }
 
+internal fun chatReplyKey(vm: ChatViewModel, messageId: String, reply: String): String =
+    buildFlatChatItems(vm.uiMessages.value, showSteps = false).single { item ->
+        when (item) {
+            is FlatChatItem.AssistantMarkdownBlock -> item.messageId == messageId && item.rawText == reply
+            is FlatChatItem.AssistantLegacyContent -> item.messageId == messageId && item.content == reply
+            else -> false
+        }
+    }.key
+
 /** Collects only status labels. Never puts a fixture's reply on the screen or exports a screenshot. */
 internal class RenderedChatText(
     private val compose: ComposeTestRule,
@@ -59,23 +74,17 @@ internal class RenderedChatText(
     private val evidence: ReferenceEmulatorEvidence,
 ) {
     fun verify(label: String, sessionId: String, vm: ChatViewModel, messageId: String, reply: String) {
-        val row = evidence.step("${label}_UI_SESSION") {
+        val rowKey = evidence.step("${label}_UI_SESSION") {
             compose.waitUntil(10_000) { vm.uiMessages.value.any { it.id == messageId && it.content == reply } }
             assertEquals(sessionId, vm.displayedSessionId.value)
             assertEquals(sessionId, ChatViewModelStore.activeSessionId)
-            buildFlatChatItems(vm.uiMessages.value, showSteps = false).single { item ->
-                when (item) {
-                    is FlatChatItem.AssistantMarkdownBlock -> item.messageId == messageId && item.rawText == reply
-                    is FlatChatItem.AssistantLegacyContent -> item.messageId == messageId && item.content == reply
-                    else -> false
-                }
-            }
+            chatReplyKey(vm, messageId, reply)
         }
         val list = compose.onNode(chatTranscriptMatcher, useUnmergedTree = true)
         evidence.step("${label}_CHAT_ROW") {
             compose.waitUntil(10_000) {
                 val index = list.fetchSemanticsNode().config[SemanticsProperties.IndexForKey]
-                index(row.key) >= 0
+                index(rowKey) >= 0
             }
         }
         val matches = compose.onAllNodesWithText(reply, useUnmergedTree = true).filter(hasAnyAncestor(chatTranscriptMatcher))
@@ -99,12 +108,12 @@ internal class RenderedChatText(
             try {
                 compose.waitUntil(8_000) { geometry().any { it.inViewport() } }
             } catch (failure: ComposeTimeoutException) {
-                val expectedIndex = list.fetchSemanticsNode().config[SemanticsProperties.IndexForKey](row.key)
+                val expectedIndex = list.fetchSemanticsNode().config[SemanticsProperties.IndexForKey](rowKey)
                 val facts = compose.runOnIdle {
                     val listState = vm.listState
                     val info = listState.layoutInfo
                     buildList {
-                        add(if (info.visibleItemsInfo.any { it.key == row.key }) "ROW_MEASURED" else "ROW_OFFSCREEN")
+                        add(if (info.visibleItemsInfo.any { it.key == rowKey }) "ROW_MEASURED" else "ROW_OFFSCREEN")
                         add("HEIGHT_${info.viewportSize.height}")
                         add("AT_${listState.firstVisibleItemIndex}_OFFSET_${listState.firstVisibleItemScrollOffset}")
                         add("REPLY_INDEX_${expectedIndex.coerceAtLeast(0)}")

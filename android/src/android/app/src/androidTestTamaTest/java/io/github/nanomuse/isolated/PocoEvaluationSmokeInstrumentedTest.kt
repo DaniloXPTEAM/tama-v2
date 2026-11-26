@@ -250,7 +250,7 @@ class PocoEvaluationSmokeInstrumentedTest {
                 assertTrue(fixture.imagePosts.isEmpty())
             }
             step("EDITOR_DIALOG") {
-                displayed(isDialog(), unmerged = true)
+                // The container's isDialog marker can be non-drawing; require its actual previews to be visible.
                 val preview = compose.activity.getString(R.string.nm_reference_edit_preview)
                 for (index in 1..2) {
                     displayed(hasAnyAncestor(isDialog()) and hasContentDescription("$preview #$index"), unmerged = true)

@@ -15,11 +15,14 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -59,6 +62,15 @@ fun OffloadPermissionDialog(quickTestSessionId: String? = null, chatSessionId: S
     } else if (req.sessionId.startsWith(ai.tama.media.AgnesQuickImageTest.SESSION_PREFIX)) return
 
     if (req.referencePreviews.isNotEmpty() && req.sessionId != chatSessionId) return
+    // nanoMuse: the matching Test chat offers a full consent dialog, not an IME overlay.
+    if (req.referencePreviews.isNotEmpty() && BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") {
+        val focus = LocalFocusManager.current
+        val keyboard = LocalSoftwareKeyboardController.current
+        LaunchedEffect(req.requestId) {
+            focus.clearFocus(force = true)
+            keyboard?.hide()
+        }
+    }
 
     AlertDialog(
         onDismissRequest = {

@@ -6,6 +6,8 @@ import android.webkit.WebView
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isDisplayed
@@ -32,6 +34,7 @@ import com.openminis.app.data.model.ProviderType
 import com.openminis.app.ui.chat.ChatScreen
 import com.openminis.app.ui.chat.ChatViewModel
 import com.openminis.app.ui.chat.ChatViewModelStore
+import com.openminis.app.ui.chat.buildFlatChatItems
 import com.openminis.app.ui.theme.MinisTheme
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -224,15 +227,25 @@ class BrowserChatInstrumentedTest {
                     state.firstVisibleItemScrollOffset
             }
             var oldAnchor: Pair<Any, Int>? = null
+            var historyKeys = emptySet<String>()
             evidence.step("${label}_REQUEST") {
                 if (visit.readHistory) {
                     compose.waitUntil(10_000) { vm.uiMessages.value.size == history.size && vm.listState.layoutInfo.totalItemsCount >= history.size }
+                    historyKeys = buildFlatChatItems(vm.uiMessages.value, showSteps = false).mapTo(mutableSetOf()) { it.key }
                 }
                 assertFalse(jump.isDisplayed())
                 assertFalse(compose.runOnIdle { vm.listState.canScrollBackward })
                 compose.onNode(hasSetTextAction()).performTextInput(visit.prompt)
                 compose.runOnIdle { assertEquals(visit.prompt, vm.inputText.value) }
                 compose.onNodeWithContentDescription("Send").assertIsDisplayed().performClick()
+            }
+            if (visit.readHistory) evidence.step("HISTORY_IME_DISMISSED") {
+                try {
+                    compose.waitUntil(5_000) { chatViewport(compose)?.imePx == 0 }
+                } catch (failure: ComposeTimeoutException) {
+                    observeChatViewport(compose, evidence, "HISTORY_SEND")
+                    throw failure
+                }
             }
             evidence.step("${label}_ROUTE") {
                 compose.waitUntil(25_000) { matchingRequests().isNotEmpty() }
@@ -317,9 +330,15 @@ class BrowserChatInstrumentedTest {
                         list.performTouchInput { swipeDown(durationMillis = 480) }
                         try {
                             compose.waitUntil(5_000) {
-                                jump.isDisplayed() && !vm.listState.isScrollInProgress && vm.listState.firstVisibleItemIndex >= 3
+                                jump.isDisplayed() && compose.runOnIdle {
+                                    val state = vm.listState
+                                    !state.isScrollInProgress && state.layoutInfo.visibleItemsInfo.any {
+                                        val key = it.key as? String ?: return@any false
+                                        it.index == state.firstVisibleItemIndex && key in historyKeys
+                                    }
+                                }
                             }
-                        } catch (failure: androidx.compose.ui.test.ComposeTimeoutException) {
+                        } catch (failure: ComposeTimeoutException) {
                             observeChatViewport(compose, evidence, "HISTORY_AFTER")
                             val (index, moving) = compose.runOnIdle {
                                 vm.listState.firstVisibleItemIndex to vm.listState.isScrollInProgress
@@ -356,6 +375,13 @@ class BrowserChatInstrumentedTest {
             if (expected != reply) evidence.observe("${label}_FAILURE_NOTICE")
             if (visit.readHistory) {
                 evidence.step("HISTORY_KEPT_POSITION") {
+                    // Wait for the finished reply to be in the real list (not only in the VM).
+                    compose.waitUntil(5_000) { vm.uiMessages.value.any { it.id == responseId && it.content == expected } }
+                    val key = chatReplyKey(vm, responseId, expected)
+                    val list = compose.onNode(chatTranscriptMatcher, useUnmergedTree = true)
+                    compose.waitUntil(5_000) {
+                        list.fetchSemanticsNode().config[SemanticsProperties.IndexForKey](key) >= 0
+                    }
                     assertEquals(oldAnchor, readingAnchor())
                     assertEquals(history, runBlocking { chats.loadMessages(id) }.take(history.size))
                     jump.assertIsDisplayed()
