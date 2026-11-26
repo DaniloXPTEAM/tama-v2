@@ -327,29 +327,37 @@ class MultiReferenceEditInstrumentedTest {
                     val mixedReferences = originalsInOrder.reversed()
                     evidence.step("GALLERY_DISTINCT_APPROVALS_FIFO") {
                         compose.runOnIdle { vm.nmReferenceEditorFixture = ReferenceImageEditor(context, images = heldService) }
-                        send(mixed)
-                        val firstId = checkOffer(mixedReferences, before)
-                        allowOnce()
-                        compose.waitUntil(15_000) { parked.get() && gate.pendingRequest.value == null }
+                        val firstId = evidence.step("GALLERY_APPROVE_HELD_EDIT") {
+                            send(mixed)
+                            val offer = checkOffer(mixedReferences, before)
+                            allowOnce()
+                            compose.waitUntil(15_000) { parked.get() && gate.pendingRequest.value == null }
+                            offer
+                        }
                         // Hold the already-approved edit just before I/O while two distinct drafts queue.
-                        submit(next, 2)
-                        submit(last, 1)
+                        evidence.step("GALLERY_ENQUEUE_SECOND") { submit(next, 2) }
+                        evidence.step("GALLERY_ENQUEUE_THIRD") { submit(last, 1) }
                         assertEquals(listOf(next, last), vm.promptQueue.value.map { it.text })
                         assertEquals(before, server.imagePosts.size)
                         releaseWire.complete(Unit)
-                        val nextId = checkOffer(originalsInOrder, before + 1)
-                        assertNotEquals(firstId, nextId)
-                        assertPost(mixed, mixedReferences, before)
-                        assertEquals(listOf(last), vm.promptQueue.value.map { it.text })
-                        allowOnce()
-                        val lastId = checkOffer(originalsInOrder.take(1), before + 2)
-                        assertEquals(3, setOf(firstId, nextId, lastId).size)
-                        assertPost(next, originalsInOrder, before + 1)
-                        assertTrue(vm.promptQueue.value.isEmpty())
-                        allowOnce()
-                        waitSaved()
-                        assertEquals(before + 3, server.imagePosts.size)
-                        assertPost(last, originalsInOrder.take(1), before + 2)
+                        val nextId = evidence.step("GALLERY_APPROVE_SECOND") {
+                            val offer = checkOffer(originalsInOrder, before + 1)
+                            assertNotEquals(firstId, offer)
+                            assertPost(mixed, mixedReferences, before)
+                            assertEquals(listOf(last), vm.promptQueue.value.map { it.text })
+                            allowOnce()
+                            offer
+                        }
+                        evidence.step("GALLERY_APPROVE_THIRD") {
+                            val lastId = checkOffer(originalsInOrder.take(1), before + 2)
+                            assertEquals(3, setOf(firstId, nextId, lastId).size)
+                            assertPost(next, originalsInOrder, before + 1)
+                            assertTrue(vm.promptQueue.value.isEmpty())
+                            allowOnce()
+                            waitSaved()
+                            assertEquals(before + 3, server.imagePosts.size)
+                            assertPost(last, originalsInOrder.take(1), before + 2)
+                        }
                         compose.runOnIdle { vm.nmReferenceEditorFixture = null }
                     }
                     evidence.step("GALLERY_REOPEN_TWO_PREVIEWS") {

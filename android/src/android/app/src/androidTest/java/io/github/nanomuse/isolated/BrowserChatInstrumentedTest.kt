@@ -313,9 +313,21 @@ class BrowserChatInstrumentedTest {
                     oldAnchor = evidence.step("HISTORY_READING_AWAY") {
                         assertTrue(vm.isStreaming.value)
                         val list = compose.onNode(chatTranscriptMatcher, useUnmergedTree = true)
+                        observeChatViewport(compose, evidence, "HISTORY_BEFORE")
                         list.performTouchInput { swipeDown(durationMillis = 480) }
-                        compose.waitUntil(5_000) {
-                            jump.isDisplayed() && !vm.listState.isScrollInProgress && vm.listState.firstVisibleItemIndex >= 3
+                        try {
+                            compose.waitUntil(5_000) {
+                                jump.isDisplayed() && !vm.listState.isScrollInProgress && vm.listState.firstVisibleItemIndex >= 3
+                            }
+                        } catch (failure: androidx.compose.ui.test.ComposeTimeoutException) {
+                            observeChatViewport(compose, evidence, "HISTORY_AFTER")
+                            val (index, moving) = compose.runOnIdle {
+                                vm.listState.firstVisibleItemIndex to vm.listState.isScrollInProgress
+                            }
+                            evidence.observe("HISTORY_INDEX_$index")
+                            if (moving) evidence.observe("HISTORY_STILL_MOVING")
+                            if (jump.isDisplayed()) evidence.observe("HISTORY_JUMP_VISIBLE")
+                            throw failure
                         }
                         readingAnchor()
                     }

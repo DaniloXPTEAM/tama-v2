@@ -33,7 +33,9 @@ jobs:
       fail-fast: false
       matrix:
         suite: >-
-          ${{ fromJSON(contains(github.event.head_commit.message, '[tama-test-smoke]') && '["smoke"]'
+          ${{ fromJSON((contains(github.event.head_commit.message, '[tama-chat-gallery]')
+              && contains(github.event.head_commit.message, '[tama-test-smoke]')) && '["chat-follow","photo-queue","smoke"]'
+              || contains(github.event.head_commit.message, '[tama-test-smoke]') && '["smoke"]'
               || contains(github.event.head_commit.message, '[tama-chat-follow-only]') && '["chat-follow"]'
               || contains(github.event.head_commit.message, '[tama-photo-queue-only]') && '["photo-queue"]'
               || contains(github.event.head_commit.message, '[tama-chat-gallery]') && '["chat-follow","photo-queue"]'

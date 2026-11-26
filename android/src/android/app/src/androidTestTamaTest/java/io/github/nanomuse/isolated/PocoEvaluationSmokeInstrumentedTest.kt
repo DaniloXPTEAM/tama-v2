@@ -19,15 +19,20 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -45,6 +50,7 @@ import com.openminis.app.offload.OffloadPermissionManager
 import com.openminis.app.ui.chat.ChatViewModel
 import com.openminis.app.ui.chat.ChatViewModelStore
 import com.openminis.app.ui.chat.InputAttachment
+import com.openminis.app.ui.chat.TEST_REFERENCE_ALLOW_ONCE
 import com.openminis.app.ui.chat.addAttachment
 import io.github.nanomuse.avatar.ImageGen
 import io.github.nanomuse.pet.PetCareAction
@@ -137,7 +143,10 @@ class PocoEvaluationSmokeInstrumentedTest {
 
     private fun step(name: String, check: () -> Unit) {
         Log.i("TamaPocoSmoke", "$name START")
-        check()
+        try { check() } catch (failure: Throwable) {
+            Log.i("TamaPocoSmoke", "$name FAIL")
+            throw failure
+        }
         Log.i("TamaPocoSmoke", "$name PASS")
     }
 
@@ -234,10 +243,26 @@ class PocoEvaluationSmokeInstrumentedTest {
             tap(hasContentDescription("Send"))
             compose.waitUntil(20_000) { gate.pendingRequest.value?.sessionId == sid }
             val request = checkNotNull(gate.pendingRequest.value)
-            assertTrue(request.oneTimeOnly)
-            assertEquals(2, request.referencePreviews.size)
-            assertTrue(fixture.imagePosts.isEmpty())
-            tap(text(R.string.offload_perm_allow_once))
+            step("EDITOR_PENDING") {
+                assertEquals(sid, vm.displayedSessionId.value)
+                assertTrue(request.oneTimeOnly)
+                assertEquals(2, request.referencePreviews.size)
+                assertTrue(fixture.imagePosts.isEmpty())
+            }
+            step("EDITOR_DIALOG") {
+                displayed(isDialog(), unmerged = true)
+                val preview = compose.activity.getString(R.string.nm_reference_edit_preview)
+                for (index in 1..2) {
+                    displayed(hasAnyAncestor(isDialog()) and hasContentDescription("$preview #$index"), unmerged = true)
+                }
+            }
+            step("EDITOR_CONFIRM") {
+                val allowOnce = hasTestTag(TEST_REFERENCE_ALLOW_ONCE) and hasAnyAncestor(isDialog()) and hasClickAction()
+                displayed(allowOnce, unmerged = true)
+                assertEquals(request.requestId, gate.pendingRequest.value?.requestId)
+                assertTrue(fixture.imagePosts.isEmpty())
+                compose.onNode(allowOnce, useUnmergedTree = true).assertIsDisplayed().performTouchInput { click(center) }
+            }
             compose.waitUntil(25_000) {
                 vm.nmImageDiagnostic.value?.dispatch == DiagnosticReport.ImageDispatch.IMAGE_SAVED && !vm.isStreaming.value
             }

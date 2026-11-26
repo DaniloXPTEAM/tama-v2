@@ -20,14 +20,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.openminis.app.BuildConfig
 import com.openminis.app.R
 import com.openminis.app.offload.OffloadPermissionManager
 import com.openminis.app.ui.components.MinisButton
 import com.openminis.app.ui.components.MinisOutlinedButton
 import com.openminis.app.ui.components.MinisTextButton
+
+internal const val TEST_REFERENCE_ALLOW_ONCE = "tama_reference_allow_once"
 
 /**
  * Dialog shown when an ASK_ONCE tool requests permission.
@@ -129,7 +133,11 @@ fun OffloadPermissionDialog(quickTestSessionId: String? = null, chatSessionId: S
                 // Allow once — no caching; next call re-prompts.
                 MinisOutlinedButton(
                     onClick = { OffloadPermissionManager.respondToRequest(req.requestId, OffloadPermissionManager.Response.ALLOW_ONCE) },
-                    modifier = Modifier.fillMaxWidth(),
+                    // nanoMuse: identify the real reference button independently of locale or merged text semantics.
+                    modifier = Modifier.fillMaxWidth().then(
+                        if (BuildConfig.DEBUG && req.referencePreviews.isNotEmpty()) Modifier.testTag(TEST_REFERENCE_ALLOW_ONCE)
+                        else Modifier,
+                    ),
                 ) {
                     Text(stringResource(R.string.offload_perm_allow_once))
                 }

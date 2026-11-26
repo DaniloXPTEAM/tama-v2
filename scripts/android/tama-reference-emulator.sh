@@ -114,6 +114,12 @@ else:
     frames = re.findall(r"^\s*at (io\.github\.nanomuse\.isolated\.[\w.$]{1,140}\([\w]+\.kt:\d{1,5}\))$", text, re.M)
     lines += [f"exception={e}" for e in dict.fromkeys(exceptions[:6])]
     lines += [f"frame={frame}" for frame in dict.fromkeys(frames[:12])]
+    if re.search(r'^INSTRUMENTATION_STATUS: stack=java\.lang\.IllegalArgumentException: Key .{1,500} was already used\.', text, re.M):
+        lines += ["layout_error=duplicate_lazy_key"]
+    if not frames:
+        compose_frames = re.findall(
+            r"^\s*at (androidx\.compose\.(?:foundation|ui|runtime)\.[\w.$]{1,140}\([\w]+\.kt:\d{1,5}\))$", text, re.M)
+        lines += [f"frame={frame}" for frame in dict.fromkeys(compose_frames[:6])]
 Path(output).write_text("\n".join(lines) + "\n", encoding="ascii")
 print(lines[0])
 if not passed:
@@ -222,7 +228,7 @@ case "$suite" in
         run_test "$target" "$base.PocoEvaluationSmokeInstrumentedTest" test-smoke \
             -e tama_poco_fenced true -e tama_pre_delivery_smoke true
         adb_guest logcat -d -b main -s -v raw TamaPocoSmoke:I | \
-            awk '/^(WELCOME|LOCAL_SETUP|CHAT|EDITOR_TWO_REFERENCES|HOME_TABS|PROFILE_AND_AVATAR|SETTINGS|HABITAT_PIP|HABITAT_EXPAND|HABITAT_FEED) (START|PASS|FAIL)$/ { print }' \
+            awk '/^(WELCOME|LOCAL_SETUP|CHAT|EDITOR_TWO_REFERENCES|EDITOR_PENDING|EDITOR_DIALOG|EDITOR_CONFIRM|HOME_TABS|PROFILE_AND_AVATAR|SETTINGS|HABITAT_PIP|HABITAT_EXPAND|HABITAT_FEED) (START|PASS|FAIL)$/ { print }' \
             > "$out/test-smoke-steps.log"
         ;;
     chat-follow)

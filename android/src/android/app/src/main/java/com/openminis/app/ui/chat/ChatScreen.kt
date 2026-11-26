@@ -64,6 +64,7 @@ import kotlinx.coroutines.withContext
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -86,6 +87,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
@@ -3903,6 +3905,19 @@ fun ChatScreen(
                 AlwaysStretchOverscrollBox(
                     modifier = if (nmTestChat) Modifier.padding(bottom = bottomChromeHeight).clipToBounds() else Modifier,
                 ) { sharedEffect ->
+                // nanoMuse: compare actual Test list height with the insets that reserved its space.
+                val nmTestViewportProbe = if (nmTestChat && BuildConfig.DEBUG) {
+                    val density = LocalDensity.current
+                    val ime = WindowInsets.ime
+                    Modifier.semantics {
+                        this[ai.tama.ui.chat.TestChatViewportKey] = with(density) {
+                            ai.tama.ui.chat.TestChatViewport(
+                                padding.calculateTopPadding().roundToPx(), bottomChromeHeight.roundToPx(),
+                                ime.getBottom(density), nmToolBarShown,
+                            )
+                        }
+                    }
+                } else Modifier
                 LazyColumn(
                     state = listState,
                     reverseLayout = true,
@@ -3952,6 +3967,7 @@ fun ChatScreen(
                         .wrapContentWidth(Alignment.CenterHorizontally)
                         .widthIn(max = CHAT_MAX_CONTENT_WIDTH)
                         .padding(horizontal = 16.dp)
+                        .then(nmTestViewportProbe)
                         .onGloballyPositioned {
                             listRootCoords = it
                             if (perfFirstLayoutFired.compareAndSet(false, true)) {

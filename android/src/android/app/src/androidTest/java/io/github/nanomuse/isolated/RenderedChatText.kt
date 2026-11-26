@@ -1,5 +1,6 @@
 package io.github.nanomuse.isolated
 
+import ai.tama.ui.chat.TestChatViewportKey
 import android.app.UiAutomation
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -31,6 +32,25 @@ import org.junit.Assert.assertEquals
 // Attachment chips also have an IndexForKey on their horizontal LazyRow.
 internal val chatTranscriptMatcher = SemanticsMatcher.keyIsDefined(SemanticsProperties.IndexForKey) and
     SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
+
+/** Measure the active UI without moving the transcript or exporting any text or screen. */
+internal fun observeChatViewport(compose: ComposeTestRule, evidence: ReferenceEmulatorEvidence, stage: String) {
+    val list = compose.onNode(chatTranscriptMatcher, useUnmergedTree = true).fetchSemanticsNode()
+    val facts = compose.runOnIdle {
+        val root = generateSequence(list) { it.parent }.last()
+        buildList {
+            add("ROOT_${root.boundsInRoot.height.roundToInt()}")
+            add("LIST_${list.boundsInRoot.height.roundToInt()}")
+            list.config.getOrNull(TestChatViewportKey)?.let {
+                add("HEADER_${it.headerPx}")
+                add("FOOTER_${it.footerPx}")
+                add("IME_${it.imePx}")
+                add(if (it.toolsShown) "TOOLS_ON" else "TOOLS_OFF")
+            }
+        }
+    }
+    facts.forEach { evidence.observe("${stage}_$it") }
+}
 
 /** Collects only status labels. Never puts a fixture's reply on the screen or exports a screenshot. */
 internal class RenderedChatText(
@@ -93,6 +113,7 @@ internal class RenderedChatText(
                     }
                 }
                 facts.forEach { evidence.observe("${label}_$it") }
+                observeChatViewport(compose, evidence, "REPLY")
                 evidence.observe(if (geometry().isEmpty()) "${label}_NO_TEXT_LAYOUT" else "${label}_TEXT_CLIPPED")
                 throw failure
             }
