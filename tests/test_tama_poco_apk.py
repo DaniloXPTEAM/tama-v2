@@ -84,6 +84,20 @@ def test_permissions_allow_project_baseline_and_reject_unreviewed():
         AUDIT["verify_permissions"](prefix + suffix + "    E: instrumentation\n")
 
 
+def test_edition_requires_the_matching_code_and_name():
+    def badging(code, edition):
+        return (
+            f"package: name='{AUDIT['TEST_ID']}' versionCode='{code}' "
+            f"versionName='1.0.9-tama.1-teste.{edition}-poco'\n"
+        )
+
+    assert AUDIT["verify_edition"](badging(531, 8), 8) == (531, "1.0.9-tama.1-teste.8-poco")
+    assert AUDIT["verify_edition"](badging(532, 9), 9) == (532, "1.0.9-tama.1-teste.9-poco")
+    for wrong in (badging(531, 8), badging(531, 9), badging(532, 8), badging(530, 9)):
+        with pytest.raises(ValueError, match="Unexpected personal evaluation version"):
+            AUDIT["verify_edition"](wrong, 9)
+
+
 def test_probe_uses_binary_manifest_not_badging():
     test_id = AUDIT["TEST_ID"]
     badging = f"package: name='{test_id}.test' versionCode='1'\n"

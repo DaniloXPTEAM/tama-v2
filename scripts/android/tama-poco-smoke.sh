@@ -6,7 +6,19 @@ stage=preflight
 trap 'printf "::error title=POCO smoke::Interrupted at %s (line %s). No upload.\n" "$stage" "$LINENO" >&2' ERR
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
 [[ ${GITHUB_REPOSITORY:-} == DaniloXPTEAM/tama-v2 && ${GITHUB_REF:-} == refs/heads/arena/a4704b56-tama-v2 ]]
-[[ ${GITHUB_WORKFLOW_REF:-} == "$GITHUB_REPOSITORY/.github/workflows/tama-poco-evaluation.yml@$GITHUB_REF" ]]
+mode=${1:-clean}
+workflow_prefix="$GITHUB_REPOSITORY/.github/workflows"
+case "${GITHUB_WORKFLOW_REF:-}" in
+    "$workflow_prefix/tama-poco-evaluation.yml@$GITHUB_REF")
+        [[ "$mode" == clean ]]
+        editor=false
+        ;;
+    "$workflow_prefix/tama-poco-upgrade.yml@$GITHUB_REF")
+        [[ "$mode" == clean || "$mode" == upgrade ]]
+        editor=true
+        ;;
+    *) exit 1 ;;
+esac
 [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
 serial=emulator-5554
 pkg=ai.tama.assistant.tamav2test
@@ -48,37 +60,92 @@ packages=$(adb_guest shell pm list packages -u | tr -d '\r')
 adb_guest shell 'settings put system screen_off_timeout 2147483647 && svc power stayon true && input keyevent 224 && wm dismiss-keyguard' > "$raw/display.log" 2>&1
 printf '::notice title=POCO test guest::API=35 arch=x86_64 abi64=%s bridge=%s clean=true IPv4/IPv6=loopback-only\n' "$abi64" "$bridge"
 
-stage=install
-# Install without -r, -d, -g or clearing any existing data. Only the separate AndroidTest APK needs -t.
-adb_guest install "$apk" > "$raw/install" 2>&1 && grep -qx 'Success' "$raw/install" || {
-    grep -Eo 'INSTALL_(FAILED|PARSE_FAILED)_[A-Z_]+' "$raw/install" | sort -u >&2 || true
-    echo '::error::Sealed arm64 app was not installed.'
-    exit 1
+run_upgrade_probe() {
+    local method="$1" status=0
+    timeout 130 adb -s "$serial" shell am instrument -w -r -e tama_isolated true -e tama_poco_fenced true \
+        -e class "io.github.nanomuse.isolated.PocoUpgradeInstrumentedTest#$method" \
+        "$test_pkg/androidx.test.runner.AndroidJUnitRunner" > "$raw/upgrade-test" 2>&1 || status=$?
+    if [[ $status != 0 || $(grep -Ec '^OK \(1 test\)[[:space:]]*$' "$raw/upgrade-test") != 1 ]] ||
+        grep -Eq '^INSTRUMENTATION_FAILED|^INSTRUMENTATION_RESULT: shortMsg=|^INSTRUMENTATION_STATUS_CODE: -[1-4]\b' "$raw/upgrade-test"; then
+        grep -Eo 'PocoUpgradeInstrumentedTest[.]kt:[0-9]{1,5}' "$raw/upgrade-test" | sort -u || true
+        return 1
+    fi
+    fence
 }
+install_app() {
+    adb_guest install "$@" > "$raw/install" 2>&1 && grep -qx 'Success' "$raw/install" || {
+        grep -Eo 'INSTALL_(FAILED|PARSE_FAILED)_[A-Z_]+' "$raw/install" | sort -u >&2 || true
+        return 1
+    }
+}
+package_uid() {
+    adb_guest shell pm list packages -U "$pkg" | tr -d '\r' |
+        awk -v name="package:$pkg" '$1 == name && NF == 2 && $2 ~ /^uid:[0-9]+$/ { print $2 }'
+}
+readback() {
+    local expected="$1" size="$2" path attempt
+    path=$(adb_guest shell pm path "$pkg" | tr -d '\r') || return 1
+    [[ $path =~ ^package:(/data/app/[a-zA-Z0-9_~=.\/-]+/base\.apk)$ ]] || return 1
+    path=${BASH_REMATCH[1]}
+    for attempt in 1 2; do
+        if adb_guest shell -T cat "$path" > "$raw/base.apk" 2>/dev/null &&
+            [[ $(stat -c %s "$raw/base.apk") == "$size" && $(sha256sum "$raw/base.apk" | cut -d' ' -f1) == "$expected" ]]; then
+            rm -f -- "$raw/base.apk"
+            adb_guest shell dumpsys package "$pkg" > "$raw/package.log" || return 1
+            grep -Eq '^[[:space:]]*primaryCpuAbi=arm64-v8a[[:space:]]*$' "$raw/package.log"
+            return $?
+        fi
+    done
+    return 1
+}
+
+stage=install
+if [[ $mode == upgrade ]]; then
+    baseline="$RUNNER_TEMP/tama-poco-validation/upgrade-baseline.apk"
+    baseline_sha=${TAMA_BASELINE_SHA256:?}
+    delivered_sha=${TAMA_DELIVERED_8_SHA256:?}
+    [[ $baseline_sha =~ ^[0-9a-f]{64}$ && $delivered_sha =~ ^[0-9a-f]{64}$ ]]
+    [[ -s "$baseline" && $(sha256sum "$baseline" | cut -d' ' -f1) == "$baseline_sha" ]]
+    install_app "$baseline"
+    readback "$baseline_sha" "$(stat -c %s "$baseline")"
+    original_user=$(package_uid)
+    [[ "$original_user" =~ ^uid:[0-9]+$ ]]
+    matches_delivered=false
+    [[ $baseline_sha != "$delivered_sha" ]] || matches_delivered=true
+    printf '::notice title=POCO installed baseline::versionCode=531; sha256=%s; primaryCpuAbi=arm64-v8a; matches_delivered=%s\n' \
+        "$baseline_sha" "$matches_delivered"
+else
+    # Clean install: no -r, -d, -g, or clear. Only the separate test package is testOnly.
+    install_app "$apk"
+fi
 adb_guest install -t "$probe" > "$raw/probe" 2>&1 && grep -qx 'Success' "$raw/probe" || {
     grep -Eo 'INSTALL_(FAILED|PARSE_FAILED)_[A-Z_]+' "$raw/probe" | sort -u >&2 || true
     echo '::error::Separate AndroidTest APK was not installed.'
     exit 1
 }
+if [[ $mode == upgrade ]]; then
+    stage=upgrade-seed
+    run_upgrade_probe seedOldVersion
+    echo '::notice title=POCO upgrade seed::Version 531 stored the synthetic chat, PNG, onboarding and Habitat state.'
+    stage=in-place-update
+    # Never uninstall or clear data to make an update work.
+    install_app -r "$apk"
+fi
 
 stage=installed-apk-readback
-installed_path=$(adb_guest shell pm path "$pkg" | tr -d '\r')
-[[ $installed_path =~ ^package:(/data/app/[a-zA-Z0-9_~=.\/-]+/base\.apk)$ ]]
-installed_path=${BASH_REMATCH[1]}
 size=$(stat -c %s "$apk")
-for attempt in 1 2; do
-    if adb_guest shell -T cat "$installed_path" > "$raw/base.apk" 2>/dev/null &&
-        [[ $(stat -c %s "$raw/base.apk") == "$size" && $(sha256sum "$raw/base.apk" | cut -d' ' -f1) == "$sha" ]]; then
-        verified=true
-        break
-    fi
-done
-[[ ${verified:-false} == true ]]
-rm -f -- "$raw/base.apk"
-adb_guest shell dumpsys package "$pkg" > "$raw/package.log"
-grep -Eq '^[[:space:]]*primaryCpuAbi=arm64-v8a[[:space:]]*$' "$raw/package.log"
+readback "$sha" "$size"
 printf -v installed 'sha256=%s bytes=%s primaryCpuAbi=arm64-v8a matches_seal=true' "$sha" "$size"
 printf '::notice title=POCO installed APK::%s\n' "$installed"
+
+if [[ $mode == upgrade ]]; then
+    stage=upgraded-app-data
+    [[ $(package_uid) == "$original_user" ]]
+    run_upgrade_probe readUpgradedVersion
+    printf '::notice title=POCO upgrade complete::baseline=531; target=532; baseline_sha256=%s; matches_delivered=%s; in_place=pass; chat_media_first_run_habitat=pass; guest_egress=loopback-only; sha256=%s\n' \
+        "$baseline_sha" "$matches_delivered" "$sha"
+    exit 0
+fi
 
 stage=launch
 adb_guest logcat -b crash -b events -b main -c
@@ -91,19 +158,21 @@ fence
 
 stage=instrumentation
 status=0
-timeout 400 adb -s "$serial" shell am instrument -w -r -e tama_isolated true -e tama_poco_fenced true \
+timeout 400 adb -s "$serial" shell am instrument -w -r -e tama_isolated true -e tama_poco_fenced true -e tama_editor_smoke "$editor" \
     -e class io.github.nanomuse.isolated.PocoEvaluationSmokeInstrumentedTest \
     "$test_pkg/androidx.test.runner.AndroidJUnitRunner" > "$raw/instrument" 2>&1 || status=$?
 adb_guest logcat -d -b main -s -v raw TamaPocoSmoke:I > "$raw/steps"
 adb_guest logcat -d -b events -b crash -v brief > "$raw/health"
-python3 - "$raw" "$status" "$pkg" <<'PY'
+python3 - "$raw" "$status" "$pkg" "$editor" <<'PY'
 import re
 import sys
 from pathlib import Path
 
 root, status, package = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
-steps = ('WELCOME', 'DEBUG_RPC_OFF', 'LOCAL_SETUP', 'CHAT', 'HOME_TABS', 'PROFILE_AND_AVATAR',
-         'SETTINGS', 'HABITAT_PIP', 'HABITAT_EXPAND', 'HABITAT_FEED')
+steps = ('WELCOME', 'DEBUG_RPC_OFF', 'LOCAL_SETUP', 'CHAT')
+if sys.argv[4] == 'true':
+    steps += ('EDITOR_TWO_REFERENCES',)
+steps += ('HOME_TABS', 'PROFILE_AND_AVATAR', 'SETTINGS', 'HABITAT_PIP', 'HABITAT_EXPAND', 'HABITAT_FEED')
 expected = [f'{step} {phase}' for step in steps for phase in ('START', 'PASS')]
 lines = (root/'steps').read_text(errors='replace').splitlines()
 records = [line for line in lines if line in expected]
@@ -141,6 +210,8 @@ if not passed:
     raise SystemExit(f'POCO smoke did not pass (instrument shell={status}, app crash/ANR markers={count}). No upload.')
 PY
 fence
-printf -v complete 'launch=pass; junit=1/1; checkpoints=10/10; screen_samples=pass; app_crash_anr_markers=0; guest_egress=loopback-only; sha256=%s' "$sha"
+checkpoints=10
+[[ "$editor" != true ]] || checkpoints=11
+printf -v complete 'launch=pass; junit=1/1; checkpoints=%s/%s; screen_samples=pass; app_crash_anr_markers=0; guest_egress=loopback-only; sha256=%s' "$checkpoints" "$checkpoints" "$sha"
 printf '%s\n%s\n' "$installed" "$complete" > "${apk%/*}/smoke-receipt.txt"
 printf '::notice title=POCO smoke complete::%s\n' "$complete"

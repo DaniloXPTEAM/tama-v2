@@ -18,8 +18,7 @@ HERE = Path(__file__).resolve().parent
 PARALLEL = runpy.run_path(str(HERE / "verify-parallel-apk.py"))
 TEST_ID = PARALLEL["TEST_ID"]
 run = PARALLEL["run"]
-VERSION_NAME = "1.0.9-tama.1-teste.8-poco"
-VERSION_CODE = 531
+EDITIONS = {8: (531, "1.0.9-tama.1-teste.8-poco"), 9: (532, "1.0.9-tama.1-teste.9-poco")}
 CERT = "e59cba96efa4eb219ed5a1903fd68f87aabb6cd27507cd6f88d104e25e0f934f"
 PACK_CATALOG_SHA = "c9d1eeed08d8aaddfdf7215a6a5c5974a70b805d41a2c571d1a3348c4bc7eb37"
 PREFIX = "assets/pet/pip-care/"
@@ -216,10 +215,21 @@ def verify_probe(badging: str, tree: str) -> None:
     )
 
 
+def verify_edition(badging: str, edition: int) -> tuple[int, str]:
+    version_code, version_name = EDITIONS[edition]
+    package_line = next((line for line in badging.splitlines() if line.startswith("package: ")), "")
+    need(
+        f"versionCode='{version_code}'" in package_line and f"versionName='{version_name}'" in package_line,
+        "Unexpected personal evaluation version",
+    )
+    return version_code, version_name
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-tools", type=Path, required=True)
     parser.add_argument("--source", required=True)
+    parser.add_argument("--edition", type=int, choices=EDITIONS, default=8)
     parser.add_argument("apk", type=Path)
     parser.add_argument("probe", type=Path)
     args = parser.parse_args()
@@ -235,14 +245,7 @@ def main() -> None:
             all(auth.startswith(TEST_ID + ".") for auth in PARALLEL["authorities"](tree)),
             "APK has a provider authority outside its own namespace",
         )
-        package_line = next(
-            (line for line in badging.splitlines() if line.startswith("package: ")), ""
-        )
-        need(
-            f"versionCode='{VERSION_CODE}'" in package_line
-            and f"versionName='{VERSION_NAME}'" in package_line,
-            "Unexpected personal evaluation version",
-        )
+        version_code, version_name = verify_edition(badging, args.edition)
         need(
             "sdkVersion:'26'" in badging.splitlines()
             and "targetSdkVersion:'35'" in badging.splitlines(),
@@ -272,7 +275,7 @@ def main() -> None:
     except (OSError, ValueError, KeyError, BadZipFile) as exc:
         raise SystemExit(f"::error title=POCO signed APK audit::{exc}. No upload.") from None
     receipt = (
-        f"source={args.source}; package={TEST_ID}; versionCode={VERSION_CODE}; versionName={VERSION_NAME}; "
+        f"source={args.source}; package={TEST_ID}; versionCode={version_code}; versionName={version_name}; "
         f"size={size}; APK SHA-256={sha}; stable-signature=pass"
     )
     print(f"::notice title=Tama V2 Test verified::{receipt}")

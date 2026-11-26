@@ -44,8 +44,13 @@ check(!tamaHabitatCareDeviceQa || (!tamaHabitatCarePreview &&
     gradle.startParameter.taskNames == listOf(":app:assembleTamaTest"))) {
     "Pip device QA needs the local or isolated build check, debug-signed arm64-v8a :app:assembleTamaTest only"
 }
-// nanoMuse: owner-authorized POCO evaluation, separate from historical QA and default delivery.
+// nanoMuse: the .9 opt-in is verification only. Keep the .8 workflow and default Test/Normal distinct.
 val tamaPocoEvaluation = providers.gradleProperty("tamaPocoEvaluation").orNull == "true"
+val tamaPocoEdition = providers.gradleProperty("tamaPocoEdition").orNull ?: "8"
+check(tamaPocoEdition == "8" || (tamaPocoEdition == "9" && tamaPocoEvaluation)) {
+    "Select an approved POCO edition only in the isolated arm64 evaluation"
+}
+val tamaPocoWorkflow = if (tamaPocoEdition == "9") "tama-poco-upgrade.yml" else "tama-poco-evaluation.yml"
 check(!tamaPocoEvaluation || (!tamaHabitatCarePreview && !tamaHabitatCareDeviceQa &&
     providers.gradleProperty("tamaTestInstrumentation").orNull != "true" &&
     providers.gradleProperty("nm.abi").orNull == "arm64-v8a" &&
@@ -53,7 +58,7 @@ check(!tamaPocoEvaluation || (!tamaHabitatCarePreview && !tamaHabitatCareDeviceQ
     System.getenv("GITHUB_REPOSITORY") == "DaniloXPTEAM/tama-v2" &&
     System.getenv("GITHUB_REF") == "refs/heads/arena/a4704b56-tama-v2" &&
     System.getenv("GITHUB_WORKFLOW_REF") ==
-        "DaniloXPTEAM/tama-v2/.github/workflows/tama-poco-evaluation.yml@refs/heads/arena/a4704b56-tama-v2" &&
+        "DaniloXPTEAM/tama-v2/.github/workflows/$tamaPocoWorkflow@refs/heads/arena/a4704b56-tama-v2" &&
     !System.getenv("TAMA_TEST_KEYSTORE_FILE").isNullOrBlank() &&
     gradle.startParameter.taskNames == listOf(":app:assembleTamaTest", ":app:assembleTamaTestAndroidTest"))) {
     "POCO evaluation requires the isolated signed arm64 Test build and its separate smoke APK"
@@ -152,7 +157,7 @@ android {
         create("tamaTest") {
             initWith(getByName("debug"))
             applicationIdSuffix = ".tamav2test"
-            versionNameSuffix = if (tamaPocoEvaluation) "-teste.8-poco" else "-teste.7"
+            versionNameSuffix = if (tamaPocoEvaluation) "-teste.$tamaPocoEdition-poco" else "-teste.7"
             signingConfig = signingConfigs.findByName("tamaPrivateTest") ?: signingConfigs.getByName("debug")
             matchingFallbacks += listOf("debug")
             buildConfigField("boolean", "TAMA_HABITAT_CARE_PREVIEW", includePipCarePreview.toString())
@@ -230,10 +235,10 @@ android {
     }
 }
 
-// Distinguish the one-off installed build from .7, without changing Android Normal or default Test.
+// nanoMuse: evaluation version codes do not change Android Normal or default Test.
 androidComponents {
     onVariants(selector().withBuildType("tamaTest")) { variant ->
-        if (tamaPocoEvaluation) variant.outputs.forEach { it.versionCode.set(531) }
+        if (tamaPocoEvaluation) variant.outputs.forEach { it.versionCode.set(if (tamaPocoEdition == "9") 532 else 531) }
     }
 }
 

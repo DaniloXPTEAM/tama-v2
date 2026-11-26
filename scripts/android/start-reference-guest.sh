@@ -5,6 +5,15 @@ umask 077
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_REPOSITORY:-} == DaniloXPTEAM/tama-v2 ]]
 [[ ${GITHUB_REF:-} == refs/heads/arena/a4704b56-tama-v2 && $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
 
+mode=${1:-reference}
+case "$mode" in
+    reference) ;;
+    poco-clean|poco-upgrade)
+        [[ ${GITHUB_WORKFLOW_REF:-} == "$GITHUB_REPOSITORY/.github/workflows/tama-poco-upgrade.yml@$GITHUB_REF" ]]
+        ;;
+    *) exit 1 ;;
+esac
+
 serial=emulator-5554
 avd=tama-reference-disposable
 renderer=swiftshader
@@ -104,4 +113,8 @@ PY
 fi
 echo 'ANDROID_BOOT PASS' >> "$log"
 printf '::notice title=Reference emulator boot::Android 15 completed boot. Checking guest identity and fence.\n'
-bash scripts/android/tama-reference-emulator.sh
+case "$mode" in
+    reference) bash scripts/android/tama-reference-emulator.sh ;;
+    poco-clean) bash scripts/android/tama-poco-smoke.sh ;;
+    poco-upgrade) bash scripts/android/tama-poco-smoke.sh upgrade ;;
+esac
