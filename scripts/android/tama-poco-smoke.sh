@@ -183,7 +183,7 @@ lines = (root/'steps').read_text(errors='replace').splitlines()
 records = [line for line in lines if line in expected]
 print('::notice title=POCO smoke steps::' + '; '.join(records))
 anchors = ('WELCOME', 'CHAT', 'PROFILE', 'AVATAR', 'SETTINGS', 'HABITAT_PIP', 'HABITAT_FEED')
-frames = []
+frames, frame_receipts, chat_receipts = [], [], []
 for line in lines:
     match = re.fullmatch(r'FRAME (' + '|'.join(anchors) + r') '
                          r'(?:(pass|no_contrast) (\d{1,5})x(\d{1,5}) low=(\d{1,3}) high=(\d{1,3})|'
@@ -191,13 +191,17 @@ for line in lines:
     if not match:
         if re.fullmatch(r'EDITOR total=\d{1,4} visible=\d{1,4} chat=(?:true|false) attach=(?:true|false) '
                         r'drawer=(?:true|false) focused=(?:true|false)|LOCAL_CHAT posts=\d{1,4} errors=\d{1,4}', line):
-            print('::notice title=POCO chat check::' + line)
+            chat_receipts.append(line)
         continue
-    print('::notice title=POCO focused frame::' + line)
+    frame_receipts.append(line)
     name, state, width, height, low, high, _ = match.groups()
     ok = (state == 'pass' and min(int(width), int(height)) >= 8
           and 0 <= int(low) < int(high) <= 255 and int(high) - int(low) >= 32)
     frames.append((name, ok))
+if frame_receipts:
+    print('::notice title=POCO contrast samples::' + '; '.join(frame_receipts[:len(anchors)]))
+if chat_receipts:
+    print('::notice title=POCO chat check::' + '; '.join(chat_receipts[:5]))
 raw = (root/'instrument').read_text(errors='replace')
 health = (root/'health').read_text(errors='replace')
 count = sum(bool(re.search(r'am_(?:anr|crash)\b|FATAL EXCEPTION|Process:', line))

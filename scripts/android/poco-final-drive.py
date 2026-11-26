@@ -17,6 +17,9 @@ from urllib.request import build_opener
 
 GENERIC = runpy.run_path(str(Path(__file__).with_name("deliver-private-drive.py")))
 API, APK, FOLDER, ID = (GENERIC[key] for key in ("DRIVE", "APK", "FOLDER", "ID"))
+# Reuse the owner-only folder authorized for the POCO evaluation, without
+# replacing its registered .8 or granting any additional permission.
+DESTINATION_ID = "1Tsl_3QFwkQARnoKQIdeDKQ3kApLJaBUx"
 BASELINE_ID = "1FEpNHNkrlmWzwed7bYCIzqmGovILrS9u"
 BASELINE_SIZE = 79_274_259
 BASELINE_SHA = "fcb8b8dc580b629e994bfd46becefe46cbde227787982a7afa204477fead23ca"
@@ -53,6 +56,24 @@ class FinalDrive(GENERIC["Drive"]):
         require(isinstance(pid, str) and hashlib.sha256(pid.encode()).hexdigest() == OWNER_SHA,
                 "unexpected Drive owner")
 
+    def require_destination(self):
+        fields = "id,ownedByMe,shared,trashed,mimeType,capabilities(canAddChildren)"
+        data = self.object(f"{API}/files/{DESTINATION_ID}?" + urlencode({"fields": fields}))
+        require(data.get("id") == DESTINATION_ID and data.get("ownedByMe") is True
+                and data.get("shared") is False and data.get("trashed") is False
+                and data.get("mimeType") == FOLDER and data.get("capabilities", {}).get("canAddChildren") is True,
+                "registered POCO folder is not an owner-only writable destination")
+        self.require_owner_only(DESTINATION_ID)
+
+    def require_unused_name(self):
+        files = self.object(API + "/files?" + urlencode({
+            "q": f"'{DESTINATION_ID}' in parents and name = '{NAME}' and trashed = false",
+            "fields": "nextPageToken,incompleteSearch,files(id)", "pageSize": 2, "spaces": "drive",
+        }))
+        # After a failed/ambiguous PUT, never overwrite or silently upload a duplicate.
+        require(files.get("files") == [] and not files.get("incompleteSearch") and not files.get("nextPageToken"),
+                "the .9 filename is already in use or could not be checked in the registered folder")
+
     def metadata(self, file_id, size, sha, *, folder=None, name=None):
         require(isinstance(file_id, str) and ID.fullmatch(file_id), "unexpected Drive ID")
         data = self.object(f"{API}/files/{file_id}?" + urlencode({"fields": FIELDS}))
@@ -87,12 +108,13 @@ class FinalDrive(GENERIC["Drive"]):
 
     def push_one(self, folder, apk, size, sha, description):
         upload_url = GENERIC["UPLOAD"] + "?" + urlencode({"uploadType": "resumable", "fields": "id"})
-        # Bound to one fresh restricted folder; use the official resumable upload directly.
+        # Bound to the registered restricted folder; use the official resumable upload directly.
+        require(folder == DESTINATION_ID, "unexpected upload destination")
         with self.call(upload_url, method="POST", body={
             "name": NAME, "parents": [folder], "mimeType": APK, "description": description,
         }, headers={"X-Upload-Content-Type": APK, "X-Upload-Content-Length": str(size)}) as response:
             session = GENERIC["validate_upload_url"](response.headers.get("Location", ""))
-        self.require_owner_only(folder)
+        self.require_destination()
         with apk.open("rb") as src, self.call(session, method="PUT", body=src,
                                              headers={"Content-Type": APK, "Content-Length": str(size)}) as response:
             result = GENERIC["_object"](response)
@@ -131,19 +153,25 @@ def clean_seal(stage):
 
 def candidate_seal(stage):
     apk, size, sha = clean_seal(stage)
-    require((stage / "functional-receipt.txt").read_text("ascii") ==
+    receipt = stage / "functional-receipt.txt"
+    require(receipt.is_file() and receipt.read_text("ascii") ==
             f"browser=5/5; editor=2/2; habitat=3/3; sha256={sha}\n", "missing or mismatched focused receipts")
     return apk, size, sha
 
 
 def main(stage, op):
     drive = connect()
+    if op == "destination":
+        drive.require_destination()
+        drive.require_unused_name()
+        print("::notice title=POCO Drive destination::registered folder=owner-only; writable=yes; .9 slot=free; writes=0")
+        return
     if op in ("baseline", "preflight"):
-        drive.metadata(BASELINE_ID, BASELINE_SIZE, BASELINE_SHA)
+        drive.metadata(BASELINE_ID, BASELINE_SIZE, BASELINE_SHA, folder=DESTINATION_ID)
         stage.mkdir(exist_ok=True, mode=0o700)
         path = stage / "upgrade-baseline.apk"
         drive.download_exact(BASELINE_ID, BASELINE_SIZE, BASELINE_SHA, path)
-        drive.metadata(BASELINE_ID, BASELINE_SIZE, BASELINE_SHA)
+        drive.metadata(BASELINE_ID, BASELINE_SIZE, BASELINE_SHA, folder=DESTINATION_ID)
         print(f"::notice title=POCO Drive original::alt=media; size={BASELINE_SIZE}; sha256={BASELINE_SHA}; ACL=owner-only")
         if op == "preflight":
             path.unlink()
@@ -161,16 +189,17 @@ def main(stage, op):
     source = os.environ["GITHUB_SHA"]
     require(re.fullmatch(r"[0-9a-f]{40}", source), "unexpected source SHA")
     require(re.fullmatch(r"[0-9]+", os.environ["GITHUB_RUN_ID"]), "unexpected run ID")
-    purpose = "upgrade-original-approved" if approved else "instalacao-limpa-apenas"
-    folder = drive.create_folder(f"TAMA V2 Test .9 POCO - {purpose} - {source[:12]} - {os.environ['GITHUB_RUN_ID']}")
-    description = f"Commit {source}. SHA-256 {sha}. " + ("Upgrade sobre .8 original aprovado em guest." if approved else WARNING)
-    file_id = drive.push_one(folder, apk, size, sha, description)
+    drive.require_destination()
+    drive.require_unused_name()
+    description = f"Commit {source}. Run {os.environ['GITHUB_RUN_ID']}. SHA-256 {sha}. " + (
+        "Upgrade sobre .8 original aprovado em guest." if approved else WARNING)
+    file_id = drive.push_one(DESTINATION_ID, apk, size, sha, description)
     # Re-open through GET alt=media. The server's checksum and PUT response alone are not enough.
     dest = stage / "drive-readback.apk"
     drive.download_exact(file_id, size, sha, dest)
-    drive.metadata(file_id, size, sha, folder=folder, name=NAME)
-    drive.require_owner_only(folder)
-    print(f"::notice title=POCO verified Drive readback::size={size}; sha256={sha}; ACL=owner-only; original_upgrade={'pass' if approved else 'not-validated'}")
+    drive.metadata(file_id, size, sha, folder=DESTINATION_ID, name=NAME)
+    drive.require_destination()
+    print(f"::notice title=POCO verified Drive readback::file_id={file_id}; size={size}; sha256={sha}; ACL=owner-only; original_upgrade={'pass' if approved else 'not-validated'}")
 
 
 def cli():
@@ -184,7 +213,7 @@ def cli():
                 and os.environ.get("GITHUB_WORKFLOW_REF") ==
                 "DaniloXPTEAM/tama-v2/.github/workflows/tama-poco-final.yml@refs/heads/arena/a4704b56-tama-v2",
                 "unexpected runner identity")
-        require(op in ("preflight", "baseline", "deliver"), "unexpected operation")
+        require(op in ("destination", "preflight", "baseline", "deliver"), "unexpected operation")
         stage = Path(os.environ["RUNNER_TEMP"]) / ("tama-poco-original" if op != "deliver" else "tama-poco-validation")
         main(stage, op)
     except HTTPError as error:

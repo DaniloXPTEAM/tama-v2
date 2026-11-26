@@ -32,15 +32,28 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: scripts/android
-      - name: Check only the authorized original .8 Drive bytes
+      - name: Check the registered owner-only destination without writing
         env:
           TAMA_TEST_DRIVE_OAUTH_JSON: ${{ secrets.TAMA_TEST_DRIVE_OAUTH_JSON }}
         run: |
           set +x
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 scripts/android/poco-final-drive.py destination
+      - name: Check only the authorized original .8 Drive bytes
+        env:
+          TAMA_TEST_DRIVE_OAUTH_JSON: ${{ secrets.TAMA_TEST_DRIVE_OAUTH_JSON }}
+        run: |
+          set +x
+          set -euo pipefail
           trap 'rm -rf -- "$RUNNER_TEMP/tama-poco-original"' EXIT
-          python3 scripts/android/poco-final-drive.py preflight
+          status=0
+          python3 scripts/android/poco-final-drive.py preflight || status=$?
+          case "$status" in
+            0) ;;
+            3) echo '::notice title=Original .8 pending::No authenticated original bytes. A future delivery may only be for a clean installation.' ;;
+            *) exit "$status" ;;
+          esac
 
   poco-final:
     if: >-
@@ -56,6 +69,7 @@ jobs:
       contents: read
       actions: read
     env:
+      TAMA_REBUILD_SOURCE: 'b0ed4a8d40dd42b4bf0c6eb4e0eb0d0b36923c53'
       TAMA_FOCUSED_RUN: '45834464197'
       TAMA_FOCUSED_SHA: '2a50d005027fcfd07de64b81c25d04459bec134d'
       TAMA_BASELINE_SOURCE: '00039bc7385dc2c580502b30c064219802ab200c'
@@ -91,6 +105,10 @@ jobs:
           [[ $(gh api "$api/artifacts" --jq .total_count) == 0 ]]
           git merge-base --is-ancestor "$TAMA_FOCUSED_SHA" HEAD
           git merge-base --is-ancestor "$TAMA_BASELINE_SOURCE" HEAD
+          # A fallback rebuild must keep the app, approved assets and full probes
+          # from the qualified Android source. Its binary still needs fresh receipts.
+          git merge-base --is-ancestor "$TAMA_REBUILD_SOURCE" HEAD
+          git diff --exit-code "$TAMA_REBUILD_SOURCE" -- android/src android/deps android/scripts scripts/android/build-natives.sh
           # Only edition metadata, the additive upgrade probe and the runner harness differ.
           git diff --exit-code "$TAMA_FOCUSED_SHA" -- android/src android/deps scripts/android/build-natives.sh \
             ':(exclude)android/src/android/app/build.gradle.kts' \
@@ -104,6 +122,13 @@ jobs:
             android/src/android/app/src/tamaTest/AndroidManifest.xml android/src/android/app/src/tamaHabitatCarePreview \
             ':(exclude,glob)android/src/android/app/src/main/res/**/nm_strings.xml'
           printf '::notice title=POCO validation source gate::Run %s passed on source %s. Same app and smoke sources.\n' "$TAMA_FOCUSED_RUN" "$TAMA_FOCUSED_SHA"
+      - name: Require the private Drive channel before signing a replacement APK
+        env:
+          TAMA_TEST_DRIVE_OAUTH_JSON: ${{ secrets.TAMA_TEST_DRIVE_OAUTH_JSON }}
+        run: |
+          set +x
+          set -euo pipefail
+          python3 scripts/android/poco-final-drive.py destination
       - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         with:
           distribution: temurin
@@ -211,11 +236,40 @@ jobs:
             v=$(for file in "$@"; do if [[ -f "$file" ]]; then cat -- "$file"; fi; done)
             [[ -z "$v" ]] || printf '::notice title=POCO focused %s::%s\n' "$kind" "${v//$'\n'/%0A}"
           }
+          groups=(poco-bootstrap browser-loopback browser-history browser-public browser-anime browser-http-error
+            reference-gallery reference-refusals pip-pack pip-pause pip-reduced)
+          # The runner forwards at most ten notices per step. Keep every verdict in
+          # one annotation, and the full sanitized details in the job summary.
+          matrix=$(for suite in "${groups[@]}"; do
+            if [[ -s "$evidence/$suite.log" ]]; then
+              head -n 1 "$evidence/$suite.log"
+            else
+              printf '%s NO RECEIPT\n' "$suite"
+            fi
+          done)
+          printf '::notice title=POCO focused verdicts::%s\n' "${matrix//$'\n'/%0A}"
           receipt guest "$evidence/device.log"
-          for suite in poco-bootstrap browser-loopback browser-history browser-public browser-anime browser-http-error reference-gallery reference-refusals pip-pack pip-pause pip-reduced; do
-            receipt "$suite" "$evidence/$suite.log" "$evidence/$suite-steps.log"
+          receipt bootstrap "$evidence/poco-bootstrap.log"
+          for family in browser reference pip; do
+            files=()
+            for suite in "${groups[@]}"; do
+              [[ "$suite" != "$family"-* ]] || files+=("$evidence/$suite.log" "$evidence/$suite-steps.log")
+            done
+            receipt "$family" "${files[@]}"
           done
-          receipt sealed "$RUNNER_TEMP/tama-poco-validation/functional-receipt.txt"
+          sealed="$RUNNER_TEMP/tama-poco-validation/functional-receipt.txt"
+          receipt sealed "$sealed"
+          {
+            printf '### POCO focused validation (sanitized)\n\n```text\n%s\n' "$matrix"
+            if [[ -f "$evidence/device.log" ]]; then cat -- "$evidence/device.log"; fi
+            for suite in "${groups[@]}"; do
+              for file in "$evidence/$suite.log" "$evidence/$suite-steps.log"; do
+                if [[ -f "$file" ]]; then cat -- "$file"; fi
+              done
+            done
+            if [[ -f "$sealed" ]]; then cat -- "$sealed"; fi
+            printf '\n```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Upgrade the original .8 in its own fresh guest; no rebuild or cleanup in the guest
         if: ${{ success() && steps.original.outputs.status == 'available' }}
         timeout-minutes: 13
@@ -234,12 +288,12 @@ jobs:
             3) echo 'status=external-access-blocked' >> "$GITHUB_OUTPUT" ;;
             *) exit "$status" ;;
           esac
-      - name: Keep the exact smoke-verified bytes sealed for a blocked handoff or focused retest
+      - name: Keep only the qualified APK sealed when private Drive readback is blocked
         id: retention
         if: >-
-          ${{ !cancelled() && steps.original.outputs.status == 'external-access-blocked'
-              && steps.clean.outcome == 'success'
-              && (steps.focused.outcome == 'failure' || steps.delivery.outputs.status == 'external-access-blocked') }}
+          ${{ success() && steps.clean.outcome == 'success' && steps.focused.outcome == 'success'
+              && steps.original.outputs.status == 'external-access-blocked'
+              && steps.delivery.outputs.status == 'external-access-blocked' }}
         run: python3 scripts/android/seal-poco-final.py
       - name: Retain ciphertext only, for two days in the private repository
         if: ${{ !cancelled() && steps.retention.outcome == 'success' }}
