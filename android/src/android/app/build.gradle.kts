@@ -44,21 +44,22 @@ check(!tamaHabitatCareDeviceQa || (!tamaHabitatCarePreview &&
     gradle.startParameter.taskNames == listOf(":app:assembleTamaTest"))) {
     "Pip device QA needs the local or isolated build check, debug-signed arm64-v8a :app:assembleTamaTest only"
 }
-// nanoMuse: the .9 opt-in is verification only. Keep the .8 workflow and default Test/Normal distinct.
+// nanoMuse: the .9 opt-in is for private qualification. Keep the .8 workflow and default Test/Normal distinct.
 val tamaPocoEvaluation = providers.gradleProperty("tamaPocoEvaluation").orNull == "true"
 val tamaPocoEdition = providers.gradleProperty("tamaPocoEdition").orNull ?: "8"
 check(tamaPocoEdition == "8" || (tamaPocoEdition == "9" && tamaPocoEvaluation)) {
     "Select an approved POCO edition only in the isolated arm64 evaluation"
 }
-val tamaPocoWorkflow = if (tamaPocoEdition == "9") "tama-poco-upgrade.yml" else "tama-poco-evaluation.yml"
+val tamaPocoWorkflows = if (tamaPocoEdition == "9") listOf("tama-poco-upgrade.yml", "tama-poco-final.yml")
+    else listOf("tama-poco-evaluation.yml")
 check(!tamaPocoEvaluation || (!tamaHabitatCarePreview && !tamaHabitatCareDeviceQa &&
     providers.gradleProperty("tamaTestInstrumentation").orNull != "true" &&
     providers.gradleProperty("nm.abi").orNull == "arm64-v8a" &&
     System.getenv("GITHUB_ACTIONS") == "true" && System.getenv("GITHUB_EVENT_NAME") == "push" &&
     System.getenv("GITHUB_REPOSITORY") == "DaniloXPTEAM/tama-v2" &&
     System.getenv("GITHUB_REF") == "refs/heads/arena/a4704b56-tama-v2" &&
-    System.getenv("GITHUB_WORKFLOW_REF") ==
-        "DaniloXPTEAM/tama-v2/.github/workflows/$tamaPocoWorkflow@refs/heads/arena/a4704b56-tama-v2" &&
+    tamaPocoWorkflows.any { System.getenv("GITHUB_WORKFLOW_REF") ==
+        "DaniloXPTEAM/tama-v2/.github/workflows/$it@refs/heads/arena/a4704b56-tama-v2" } &&
     !System.getenv("TAMA_TEST_KEYSTORE_FILE").isNullOrBlank() &&
     gradle.startParameter.taskNames == listOf(":app:assembleTamaTest", ":app:assembleTamaTestAndroidTest"))) {
     "POCO evaluation requires the isolated signed arm64 Test build and its separate smoke APK"

@@ -9,7 +9,11 @@ mode=${1:-reference}
 case "$mode" in
     reference) ;;
     poco-clean|poco-upgrade)
-        [[ ${GITHUB_WORKFLOW_REF:-} == "$GITHUB_REPOSITORY/.github/workflows/tama-poco-upgrade.yml@$GITHUB_REF" ]]
+        [[ ${GITHUB_WORKFLOW_REF:-} == "$GITHUB_REPOSITORY/.github/workflows/tama-poco-upgrade.yml@$GITHUB_REF" ||
+           ${GITHUB_WORKFLOW_REF:-} == "$GITHUB_REPOSITORY/.github/workflows/tama-poco-final.yml@$GITHUB_REF" ]]
+        ;;
+    poco-functional)
+        [[ ${GITHUB_WORKFLOW_REF:-} == "$GITHUB_REPOSITORY/.github/workflows/tama-poco-final.yml@$GITHUB_REF" ]]
         ;;
     *) exit 1 ;;
 esac
@@ -115,6 +119,7 @@ echo 'ANDROID_BOOT PASS' >> "$log"
 printf '::notice title=Reference emulator boot::Android 15 completed boot. Checking guest identity and fence.\n'
 case "$mode" in
     reference) bash scripts/android/tama-reference-emulator.sh ;;
+    poco-functional) TAMA_REFERENCE_SUITE=poco-functional APP_SOURCE="$GITHUB_SHA" bash scripts/android/tama-reference-emulator.sh ;;
     poco-clean) bash scripts/android/tama-poco-smoke.sh ;;
     poco-upgrade) bash scripts/android/tama-poco-smoke.sh upgrade ;;
 esac

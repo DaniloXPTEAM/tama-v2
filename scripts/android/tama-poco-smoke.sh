@@ -13,7 +13,7 @@ case "${GITHUB_WORKFLOW_REF:-}" in
         [[ "$mode" == clean ]]
         editor=false
         ;;
-    "$workflow_prefix/tama-poco-upgrade.yml@$GITHUB_REF")
+    "$workflow_prefix/tama-poco-upgrade.yml@$GITHUB_REF"|"$workflow_prefix/tama-poco-final.yml@$GITHUB_REF")
         [[ "$mode" == clean || "$mode" == upgrade ]]
         editor=true
         ;;
@@ -106,6 +106,9 @@ if [[ $mode == upgrade ]]; then
     delivered_sha=${TAMA_DELIVERED_8_SHA256:?}
     [[ $baseline_sha =~ ^[0-9a-f]{64}$ && $delivered_sha =~ ^[0-9a-f]{64}$ ]]
     [[ -s "$baseline" && $(sha256sum "$baseline" | cut -d' ' -f1) == "$baseline_sha" ]]
+    if [[ "$GITHUB_WORKFLOW_REF" == "$workflow_prefix/tama-poco-final.yml@$GITHUB_REF" ]]; then
+        [[ "$baseline_sha" == "$delivered_sha" ]]
+    fi
     install_app "$baseline"
     readback "$baseline_sha" "$(stat -c %s "$baseline")"
     original_user=$(package_uid)
@@ -144,6 +147,8 @@ if [[ $mode == upgrade ]]; then
     run_upgrade_probe readUpgradedVersion
     printf '::notice title=POCO upgrade complete::baseline=531; target=532; baseline_sha256=%s; matches_delivered=%s; in_place=pass; chat_media_first_run_habitat=pass; guest_egress=loopback-only; sha256=%s\n' \
         "$baseline_sha" "$matches_delivered" "$sha"
+    printf 'original_upgrade=%s; baseline_sha256=%s; candidate_sha256=%s\n' "$matches_delivered" "$baseline_sha" "$sha" \
+        > "${apk%/*}/upgrade-receipt.txt"
     exit 0
 fi
 

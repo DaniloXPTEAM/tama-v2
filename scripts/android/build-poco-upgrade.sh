@@ -5,10 +5,13 @@ set -euo pipefail
 umask 077
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_EVENT_NAME:-} == push ]]
 [[ ${GITHUB_REPOSITORY:-} == DaniloXPTEAM/tama-v2 && ${GITHUB_REF:-} == refs/heads/arena/a4704b56-tama-v2 ]]
-[[ ${GITHUB_WORKFLOW_REF:-} == "$GITHUB_REPOSITORY/.github/workflows/tama-poco-upgrade.yml@$GITHUB_REF" ]]
 [[ ${GITHUB_RUN_ATTEMPT:-} == 1 && $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
 mode=${1:?Select candidate or baseline}
-[[ "$mode" == candidate || "$mode" == baseline ]]
+case ${GITHUB_WORKFLOW_REF:-} in
+    "$GITHUB_REPOSITORY/.github/workflows/tama-poco-upgrade.yml@$GITHUB_REF") [[ "$mode" == candidate || "$mode" == baseline ]] ;;
+    "$GITHUB_REPOSITORY/.github/workflows/tama-poco-final.yml@$GITHUB_REF") [[ "$mode" == candidate ]] ;;
+    *) exit 1 ;;
+esac
 root=$(git rev-parse --show-toplevel)
 app="$root/android/src/android/app"
 stage="$RUNNER_TEMP/tama-poco-validation"

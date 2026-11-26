@@ -1,16 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.nanomuse.isolated
 
+import ai.tama.pet.HabitatAppearance
+import ai.tama.pet.HabitatLook
+import ai.tama.pet.HabitatPreferences
+import ai.tama.pet.HabitatRoom
+import ai.tama.pet.HabitatRug
 import ai.tama.pricing.ModelCostGuard
 import android.content.Context
 import android.graphics.BitmapFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.openminis.app.MinisApp
+import com.openminis.app.agent.SoulStore
 import com.openminis.app.data.model.ContentPart
 import com.openminis.app.data.model.contentPartJson
 import com.openminis.app.data.storage.MediaStore
+import io.github.nanomuse.avatar.AvatarStore
+import io.github.nanomuse.pet.PetCareAction
 import io.github.nanomuse.pet.PetStore
+import io.github.nanomuse.ui.avatar.AvatarSize
 import io.github.nanomuse.ui.onboarding.FirstRunSetup
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -36,6 +45,8 @@ class PocoUpgradeInstrumentedTest {
     private val caption = "Local photo before the upgrade"
     private val reply = "History stays in the same conversation"
     private val xp = 37L
+    private val profile = "Synthetic POCO profile"
+    private val room = HabitatAppearance(room = HabitatRoom.NIGHT, rug = HabitatRug.PLUM, look = HabitatLook.PIP)
 
     private suspend fun ready(version: Long) {
         requireIsolatedEmulator()
@@ -61,9 +72,21 @@ class PocoUpgradeInstrumentedTest {
             .put(JSONObject().put("type", "mediaRef").put("value", ref)).toString())
         chats.appendMessage(sid, "assistant", JSONArray().put(part(reply)).toString())
         FirstRunSetup.markDone(context)
-        // Persist an actual Habitat value alongside the Room rows and private image.
+        FirstRunSetup.markHandsGuideSeen(context)
+        AvatarSize.save(context, AvatarSize.LARGE)
+        val soul = checkNotNull(SoulStore.load(context))
+        SoulStore.save(context, soul.copy(metadata = soul.metadata.copy(name = profile)))
+        // A synthetic PNG, not a cloud avatar or a real person's photo.
+        AvatarStore.baseFile().writeBytes(image)
+        AvatarStore.reload()
+        assertTrue(AvatarStore.current.value != null)
+        HabitatPreferences.write(context, room)
+        val cared = PetStore.care(context, PetCareAction.FEED)
+        assertTrue(cared.memory.careCount > 0)
+        assertEquals(PetCareAction.FEED, cared.memory.lastCare)
         PetStore.restore(context, xp)
-        assertTrue(prefs.edit().putString("session", sid).commit())
+        assertTrue(prefs.edit().putString("session", sid).putInt("careCount", cared.memory.careCount)
+            .putLong("fedAt", cared.life.lastFedAt).putLong("generation", cared.life.generation).commit())
     }
 
     @Test fun readUpgradedVersion() = runBlocking {
@@ -89,7 +112,18 @@ class PocoUpgradeInstrumentedTest {
             png.recycle()
         }
         assertTrue(FirstRunSetup.isDone(context))
+        assertTrue(FirstRunSetup.handsGuideSeen(context))
+        assertEquals(AvatarSize.LARGE, AvatarSize.current(context))
+        assertEquals(profile, SoulStore.load(context)?.metadata?.name)
+        assertArrayEquals(image, AvatarStore.baseFile().readBytes())
+        assertTrue(AvatarStore.current.value != null)
+        assertEquals(room, HabitatPreferences.read(context))
         PetStore.load(context)
-        assertEquals(xp, PetStore.state.value.progress.xp)
+        val state = PetStore.state.value
+        assertEquals(xp, state.progress.xp)
+        assertEquals(PetCareAction.FEED, state.memory.lastCare)
+        assertEquals(prefs.getInt("careCount", -1), state.memory.careCount)
+        assertEquals(prefs.getLong("fedAt", -1L), state.life.lastFedAt)
+        assertEquals(prefs.getLong("generation", -1L), state.life.generation)
     }
 }

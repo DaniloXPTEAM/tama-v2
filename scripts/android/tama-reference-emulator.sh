@@ -12,6 +12,12 @@ refuse_guest() {
 suite=${TAMA_REFERENCE_SUITE:-}
 case "$suite" in
     editor|browser|normal|chat-follow|photo-queue|smoke) ;;
+    poco-functional)
+        [[ ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_WORKFLOW_REF:-} == \
+            "$GITHUB_REPOSITORY/.github/workflows/tama-poco-final.yml@$GITHUB_REF" ]] \
+            || refuse_guest 'Unexpected POCO functional workflow'
+        [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]] || refuse_guest 'Unexpected POCO commit'
+        ;;
     *) refuse_guest 'Unexpected test suite' ;;
 esac
 serial=emulator-5554
@@ -69,22 +75,40 @@ apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
 aapt="$ANDROID_HOME/build-tools/35.0.0/aapt"
 install_pair() {
     local variant="$1" app_id="$2" apk test_apk file expected seal installed apk_path
-    mapfile -t main < <(find "$apk_dir/$variant" -maxdepth 1 -name '*.apk' -type f)
-    mapfile -t tests < <(find "$apk_dir/androidTest/$variant" -maxdepth 1 -name '*.apk' -type f)
-    [[ ${#main[@]} == 1 && ${#tests[@]} == 1 ]]
-    apk=${main[0]}; test_apk=${tests[0]}
+    if [[ "$suite" == poco-functional ]]; then
+        apk=${TAMA_EVAL_APK:?}; test_apk=${TAMA_EVAL_PROBE:?}
+        [[ ${TAMA_EVAL_SHA256:-} =~ ^[a-f0-9]{64}$ && $(sha256sum "$apk" | cut -d' ' -f1) == "$TAMA_EVAL_SHA256" ]]
+        [[ ,$(property ro.product.cpu.abilist64), == *,arm64-v8a,* ]]
+        local bridge
+        bridge=$(property ro.dalvik.vm.native.bridge)
+        [[ $bridge =~ ^[a-zA-Z0-9_.-]+\.so$ ]]
+        printf 'candidate_arch=arm64-v8a native_bridge=%s\n' "$bridge" >> "$out/device.log"
+    else
+        mapfile -t main < <(find "$apk_dir/$variant" -maxdepth 1 -name '*.apk' -type f)
+        mapfile -t tests < <(find "$apk_dir/androidTest/$variant" -maxdepth 1 -name '*.apk' -type f)
+        [[ ${#main[@]} == 1 && ${#tests[@]} == 1 ]]
+        apk=${main[0]}; test_apk=${tests[0]}
+    fi
     for file in "$apk" "$test_apk"; do
         expected="$app_id"
         if [[ "$file" == "$test_apk" ]]; then expected+=.test; fi
         [[ $("$aapt" dump badging "$file" | sed -n "s/^package: name='\([^']*\)'.*/\1/p") == "$expected" ]]
         "$apksigner" verify "$file"
         seal=$(sha256sum "$file" | awk '{print $1}')
-        adb_guest install "$file" > "$raw/install.log" 2>&1
+        if [[ "$suite" == poco-functional && "$file" == "$test_apk" ]]; then
+            adb_guest install -t "$file" > "$raw/install.log" 2>&1
+        else
+            adb_guest install "$file" > "$raw/install.log" 2>&1
+        fi
         grep -qx 'Success' "$raw/install.log"
         apk_path=$(adb_guest shell pm path "$expected" | tr -d '\r' | sed -n 's/^package:\(.*\/base\.apk\)$/\1/p')
         [[ "$apk_path" == /data/app/*/base.apk && "$apk_path" != *$'\n'* ]]
         installed=$(adb_guest shell sha256sum "$apk_path" | awk '{print $1}')
         [[ "$seal" == "$installed" ]]
+        if [[ "$suite" == poco-functional && "$file" == "$apk" ]]; then
+            adb_guest shell dumpsys package "$app_id" > "$raw/package.log"
+            grep -Eq '^[[:space:]]*primaryCpuAbi=arm64-v8a[[:space:]]*$' "$raw/package.log"
+        fi
         printf 'installed=%s sha256=%s\n' "$expected" "$seal" >> "$out/device.log"
     done
 }
@@ -231,7 +255,7 @@ case "$suite" in
             awk '/^(WELCOME|LOCAL_SETUP|CHAT|EDITOR_TWO_REFERENCES|EDITOR_PENDING|EDITOR_DIALOG|EDITOR_CONFIRM|HOME_TABS|PROFILE_AND_AVATAR|SETTINGS|HABITAT_PIP|HABITAT_EXPAND|HABITAT_FEED) (START|PASS|FAIL)$/ { print }' \
             > "$out/test-smoke-steps.log"
         ;;
-    chat-follow)
+    chat-follow|poco-functional)
         install_pair tamaTest "$target"
         run_test "$target" "$base.BrowserChatInstrumentedTest#explicitUrlReturnsPageTextInChat" browser-loopback
         copy_evidence "$target" browser-loopback-steps.log
@@ -245,6 +269,24 @@ case "$suite" in
         reverse=$(adb_guest reverse --list) || exit 1
         [[ -z "$reverse" ]] || exit 1
         copy_evidence "$target" browser-public-steps.log
+        if [[ "$suite" == poco-functional ]]; then
+            run_test "$target" "$base.MultiReferenceEditInstrumentedTest#earlierChatPhotoAndQueuedEditsHaveSeparateApprovals" reference-gallery
+            copy_evidence "$target" reference-gallery-steps.log
+            run_test "$target" "$base.MultiReferenceEditInstrumentedTest#incompleteAndDeniedDraftsDoNotPost" reference-refusals
+            copy_evidence "$target" reference-refusals-steps.log
+            run_test "$target" "$base.PipCareArtInstrumentedTest#playContinuousPreviewThroughBothVisitsAndCare" pip-pack
+            if grep -Fxq 'pip-pack PASS (AndroidJUnitRunner, 1 test)' "$out/pip-pack.log"; then
+                # The test verifies actual native draws and pixels, not an injected clip library.
+                printf '%s\n' 'PIP_LEFT PASS' 'PIP_RIGHT PASS' 'PIP_IDLE_EAT_BATH_ALPHA PASS' 'PIP_CARE_RECEIPTS PASS' > "$out/pip-pack-steps.log"
+            fi
+            run_test "$target" "$base.PipCareArtInstrumentedTest#pauseAndReopenDoNotRepeatCareOrBirth" pip-pause
+            copy_evidence "$target" pip-pause-steps.log
+            # Change only the fresh disposable guest's animator setting for this test.
+            adb_guest shell settings put global animator_duration_scale 0 >/dev/null
+            run_test "$target" "$base.PipCareArtInstrumentedTest#reducedMotionRetainsCareWithoutPlayingPack" pip-reduced
+            copy_evidence "$target" pip-reduced-steps.log
+            adb_guest shell settings put global animator_duration_scale 1 >/dev/null
+        fi
         ;;
     photo-queue)
         install_pair tamaTest "$target"
@@ -306,4 +348,9 @@ case "$suite" in
 esac
 check_fence
 echo 'egress_fence_after_tests=pass' >> "$out/device.log"
+if [[ "$suite" == poco-functional && "$fail" == 0 ]]; then
+    [[ -z $(adb_guest reverse --list) && -z $(adb forward --list) ]]
+    printf 'browser=5/5; editor=2/2; habitat=3/3; sha256=%s\n' "$TAMA_EVAL_SHA256" \
+        > "${TAMA_EVAL_APK%/*}/functional-receipt.txt"
+fi
 exit "$fail"

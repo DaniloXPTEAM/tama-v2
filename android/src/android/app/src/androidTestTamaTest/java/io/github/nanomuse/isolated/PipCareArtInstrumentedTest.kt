@@ -21,6 +21,7 @@ import ai.tama.pet.PipBathExit
 import ai.tama.pet.PipWalk
 import ai.tama.pet.PipScene
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -46,12 +47,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.openminis.app.BuildConfig
 import com.openminis.app.R
 import com.openminis.app.ui.theme.MinisTheme
+import io.github.nanomuse.avatar.AvatarStore
 import io.github.nanomuse.pet.PetCareAction
 import io.github.nanomuse.pet.PetLive
 import io.github.nanomuse.pet.PetStage
@@ -60,6 +63,7 @@ import io.github.nanomuse.ui.avatar.AgentMood
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -89,6 +93,8 @@ class PipCareArtInstrumentedTest {
     private val runner = InstrumentationRegistry.getInstrumentation()
     private val target = runner.targetContext
     private val clipDrawn = AtomicReference<PetClip?>(null)
+    private val careDraws = AtomicInteger(0)
+    private val birthDraws = AtomicInteger(0)
     private val name = "tama_pip_visual_${UUID.randomUUID()}"
     private val fixture = CareArtFixture(target, name)
     private val recorded = InstrumentationRegistry.getArguments().getString("tama_profile_recorded") == "true"
@@ -96,7 +102,7 @@ class PipCareArtInstrumentedTest {
     @Before fun seed() {
         requireIsolatedEmulator()
         assertEquals("ai.tama.assistant.tamav2test", target.packageName)
-        assertTrue(BuildConfig.TAMA_HABITAT_CARE_PREVIEW)
+        assertTrue(BuildConfig.TAMA_HABITAT_CARE_PREVIEW || BuildConfig.TAMA_POCO_EVALUATION)
         runner.uiAutomation.serviceInfo = runner.uiAutomation.serviceInfo.apply {
             flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
         }
@@ -132,7 +138,11 @@ class PipCareArtInstrumentedTest {
                 CompositionLocalProvider(
                     LocalContext provides fixture, LocalActivityResultRegistryOwner provides host,
                     LocalPipClipLibrary provides if (preview) null else emptyMap(),
-                    LocalPetClipDrawProbe provides { clipDrawn.set(it) },
+                    LocalPetClipDrawProbe provides { clip ->
+                        if (clip == PetClip.EAT || clip == PetClip.BATH) careDraws.incrementAndGet()
+                        if (clip == PetClip.EGG_HATCH) birthDraws.incrementAndGet()
+                        clipDrawn.set(clip)
+                    },
                     LocalPipBathProbe provides { event, value ->
                         val block = scene.blocking(observe = false)
                         bath += BathMark(SystemClock.elapsedRealtime(), event, value, block.x, block.y)
@@ -220,6 +230,65 @@ class PipCareArtInstrumentedTest {
                 facts += "composited_alpha_and_nonblank=pass"
                 facts += "care_receipts_and_returns=pass"
             }
+        }
+    }
+
+    @Test fun pauseAndReopenDoNotRepeatCareOrBirth() {
+        val evidence = ReferenceEmulatorEvidence(target, "pip-pause-steps.log")
+        val scene = PipScene(59L)
+        val avatar = AvatarStore.current.value
+        val emoji = AvatarStore.emoji.value
+        mount(scene, true)
+        awaitClip(PetClip.IDLE)
+        tap(R.string.tama_pet_action_feed)
+        awaitClip(PetClip.EAT)
+        val fed = PetStore.state.value
+        assertEquals(PetCareAction.FEED, fed.memory.lastCare)
+        evidence.step("PIP_STOP_ON_PAUSE") {
+            activity.scenario.moveToState(Lifecycle.State.STARTED)
+            activity.scenario.awaitNoRunningPetGif()
+        }
+        evidence.step("PIP_RESUME_NO_REPLAY") {
+            val drawn = careDraws.get()
+            clipDrawn.set(null)
+            activity.scenario.moveToState(Lifecycle.State.RESUMED)
+            awaitClip(PetClip.IDLE)
+            assertEquals(drawn, careDraws.get())
+            assertEquals(0, birthDraws.get())
+        }
+        evidence.step("PIP_REOPEN_AND_STATE") {
+            val drawn = careDraws.get()
+            PetStore.forgetForTests()
+            PetStore.load(fixture)
+            clipDrawn.set(null)
+            mount(PipScene(59L), true)
+            awaitClip(PetClip.IDLE)
+            assertEquals(drawn, careDraws.get())
+            assertEquals(0, birthDraws.get())
+            val reloaded = PetStore.state.value
+            assertEquals(fed.progress, reloaded.progress)
+            assertEquals(fed.memory, reloaded.memory)
+            assertEquals(fed.world, reloaded.world)
+            assertEquals(HabitatRoom.NIGHT, HabitatPreferences.read(fixture).room)
+            assertEquals(avatar, AvatarStore.current.value)
+            assertEquals(emoji, AvatarStore.emoji.value)
+        }
+    }
+
+    @Test fun reducedMotionRetainsCareWithoutPlayingPack() {
+        val evidence = ReferenceEmulatorEvidence(target, "pip-reduced-steps.log")
+        evidence.step("PIP_REDUCED_MOTION") {
+            assertFalse(ValueAnimator.areAnimatorsEnabled())
+            mount(PipScene(59L), true)
+            bounds { it.viewIdResourceName == "habitat_scene" }
+            val before = PetStore.state.value
+            tap(R.string.tama_pet_action_feed)
+            waitUntil(8_000L, "persisted care") { PetStore.state.value.memory.careCount == before.memory.careCount + 1 }
+            assertEquals(PetCareAction.FEED, PetStore.state.value.memory.lastCare)
+            assertEquals(before.progress.xp + 5, PetStore.state.value.progress.xp)
+            activity.scenario.awaitNoRunningPetGif()
+            assertEquals(null, clipDrawn.get())
+            assertEquals(0, birthDraws.get())
         }
     }
 
