@@ -28,12 +28,15 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextInput
 import androidx.core.app.ActivityOptionsCompat
 import androidx.core.content.FileProvider
@@ -50,6 +53,7 @@ import com.openminis.app.offload.OffloadPermissionManager
 import com.openminis.app.ui.chat.ChatScreen
 import com.openminis.app.ui.chat.ChatViewModel
 import com.openminis.app.ui.chat.ChatViewModelStore
+import com.openminis.app.ui.chat.FlatChatItem
 import com.openminis.app.ui.chat.clearAttachments
 import com.openminis.app.ui.chat.resolveMdMediaFile
 import com.openminis.app.ui.theme.MinisTheme
@@ -130,10 +134,9 @@ class MultiReferenceEditInstrumentedTest {
                 gate.setLevel("image_generation", OffloadPermissionManager.PermissionLevel.ASK_ONCE)
                 val id = runBlocking { chats.createSession("", title = "Synthetic two references", memoryEnabled = false).id }
                 sid = id
-                val vm = compose.runOnUiThread {
-                    ViewModelProvider(ChatViewModelStore.ownerFor(id),
-                        ChatViewModel.factory(id, chats, providers, context.applicationContext, null, null))[ChatViewModel::class.java]
-                }
+                fun model() = ViewModelProvider(ChatViewModelStore.ownerFor(id),
+                    ChatViewModel.factory(id, chats, providers, context.applicationContext, null, null))[ChatViewModel::class.java]
+                val vm = compose.runOnUiThread { model() }
                 mounted = true
                 compose.setContent {
                     MinisTheme {
@@ -204,8 +207,17 @@ class MultiReferenceEditInstrumentedTest {
                     }
                     assertEquals(0, server.posts.size)
                 }
+                fun showUserRow(rowKey: String) {
+                    val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.IndexForKey))
+                    compose.waitUntil(10_000) {
+                        val indexForKey = list.fetchSemanticsNode().config[SemanticsProperties.IndexForKey]
+                        indexForKey(rowKey) >= 0
+                    }
+                    list.performScrollToKey(rowKey)
+                }
                 fun tryGalleryThenQueue() {
-                    val oldUri = vm.messages.value.single { it.isLocalReferenceEdit }.imageUris.single()
+                    val earlier = vm.messages.value.single { it.isLocalReferenceEdit }
+                    val oldUri = earlier.imageUris.single()
                     val mixed = "Faça uma composição usando as duas fotos"
                     val next = "Coloque a modelo da primeira foto no cenário da segunda foto"
                     val last = "duplique a modelo e faça uma identifca só lado dela"
@@ -225,6 +237,7 @@ class MultiReferenceEditInstrumentedTest {
                     }
                     // There is one earlier image attachment in the conversation, not a composer thumbnail.
                     pick(1, startAt = 1)
+                    showUserRow(FlatChatItem.UserBubble(earlier).key)
                     compose.onNodeWithContentDescription("Image attachment").assertIsDisplayed().performClick()
                     compose.onNodeWithText(context.getString(R.string.nm_reference_edit_use_chat_photo)).assertIsDisplayed().performClick()
                     compose.waitUntil(10_000) { vm.attachments.value.size == 2 }
@@ -319,6 +332,32 @@ class MultiReferenceEditInstrumentedTest {
                     assertTrue(server.errors.isEmpty())
                     assertFalse(ModelCostGuard.permits())
                     assertFalse(AutoModelStore.allowUnverifiedAutomaticCost(context))
+                }
+                evidence.step("REOPEN_TWO_REFERENCE_PREVIEWS") {
+                    val sealed = vm.messages.value.filter { it.isLocalReferenceEdit && !it.isQueued }
+                    val approvedPair = sealed.first { it.content == pair }
+                    val posts = server.imagePosts.size
+                    compose.runOnIdle { mounted = false }
+                    val reopened = compose.runOnIdle {
+                        ChatViewModelStore.release(id)
+                        model().also { mounted = true }
+                    }
+                    compose.waitUntil(20_000) { reopened.messages.value.count { it.isLocalReferenceEdit } == sealed.size }
+                    val restored = reopened.messages.value.single { it.id == approvedPair.id }
+                    assertEquals(2, restored.imageUris.size)
+                    restored.imageUris.forEachIndexed { index, uri ->
+                        assertArrayEquals(originalsInOrder[index], File(checkNotNull(uri.path)).readBytes())
+                    }
+                    showUserRow(FlatChatItem.UserBubble(restored).key)
+                    compose.waitUntil(10_000) {
+                        val screenshot = instrumentation.uiAutomation.takeScreenshot() ?: return@waitUntil false
+                        try {
+                            ReferenceEmulatorEvidence.visibleColor(screenshot, ReferenceEmulatorEvidence.redShirt) &&
+                                ReferenceEmulatorEvidence.visibleColor(screenshot, Color.rgb(122, 176, 110))
+                        } finally { screenshot.recycle() }
+                    }
+                    assertEquals(posts, server.imagePosts.size)
+                    assertEquals(0, server.posts.size)
                 }
             } finally {
                 try {

@@ -6,6 +6,8 @@ import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isDisplayed
@@ -13,6 +15,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -31,6 +34,8 @@ import com.openminis.app.data.model.ProviderType
 import com.openminis.app.ui.chat.ChatScreen
 import com.openminis.app.ui.chat.ChatViewModel
 import com.openminis.app.ui.chat.ChatViewModelStore
+import com.openminis.app.ui.chat.FlatChatItem
+import com.openminis.app.ui.chat.buildFlatChatItems
 import com.openminis.app.ui.theme.MinisTheme
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -112,7 +117,7 @@ class BrowserChatInstrumentedTest {
             val url = "https://pypi.org/simple/sampleproject/"
             LocalOpenAiFixture().use { server ->
                 exercise(server, evidence, listOf(Visit("PUBLIC_HTTPS", "Leia $url e cite o nome do arquivo wheel da versão 4.0.0",
-                    url, "sampleproject-4.0.0-py3-none-any.whl", selector = "body")))
+                    url, "sampleproject-4.0.0-py3-none-any.whl", selector = "a[href*='-4.0.0-'][href*='.whl']")))
                 assertTrue(server.requests.none { it.startsWith("GET /simple/") })
             }
         } finally {
@@ -198,7 +203,16 @@ class BrowserChatInstrumentedTest {
                         assertFalse(output.contains("Extracted page text"))
                         if (visit.outcome == Outcome.HTTP_404) assertTrue(output.contains("Page load failed (HTTP 404)"))
                         else {
-                            assertTrue(output.contains("No page text was extracted"))
+                            if (!output.contains("No page text was extracted")) {
+                                val cause = when {
+                                    "Page load timed out" in output -> "NAV_TIMEOUT"
+                                    "Page load failed (HTTP" in output -> "NAV_HTTP_ERROR"
+                                    "Page load failed (WebView error -11)" in output -> "NAV_TLS_ERROR"
+                                    "Page load failed (WebView error" in output -> "NAV_WEBVIEW_ERROR"
+                                    else -> "NAV_NO_SUCCESS_RECEIPT"
+                                }
+                                evidence.step("${visit.label}_$cause") { error(cause) }
+                            }
                             assertFalse(output.contains(visit.text))
                         }
                         output
@@ -206,8 +220,10 @@ class BrowserChatInstrumentedTest {
                     if (visit.outcome != Outcome.HTTP_404) {
                         val read = evidence.step("${visit.label}_EXTRACT") {
                             val output = awaitResult(readId, 30_000)
-                            if (visit.outcome == Outcome.READ) assertTrue(output.contains("Extracted page text") && output.contains(visit.text))
-                            else {
+                            if (visit.outcome == Outcome.READ) {
+                                assertTrue(output.contains("Extracted page text"))
+                                evidence.step("${visit.label}_TEXT_MARKER") { assertTrue(output.contains(visit.text)) }
+                            } else {
                                 assertTrue(output.contains("text extraction failed") && !output.contains(visit.text))
                                 if (visit.outcome == Outcome.STALE_TAB) assertTrue(output.contains("browser tab is unavailable"))
                             }
@@ -222,7 +238,7 @@ class BrowserChatInstrumentedTest {
                         }
                     }
                 }
-                evidence.step("${visit.label}_CHAT") {
+                val responseId = evidence.step("${visit.label}_REPLY") {
                     compose.waitUntil(30_000) { !vm.isStreaming.value && replyCount() > beforeReplies }
                     val requests = matchingRequests()
                     assertEquals(when (visit.outcome) {
@@ -233,10 +249,32 @@ class BrowserChatInstrumentedTest {
                     if (visit.outcome != Outcome.READ) {
                         assertTrue(vm.messages.value.none { it.role == "assistant" && it.content.contains(unsupportedClaim) })
                     }
-                    val answers = compose.onAllNodesWithText(reply)
-                    assertTrue(answers.fetchSemanticsNodes().indices.any { answers[it].isDisplayed() })
                     assertTrue(server.imagePosts.isEmpty())
                     assertTrue(server.errors.isEmpty())
+                    vm.messages.value.last { it.role == "assistant" && it.content == reply }.id
+                }
+                evidence.step("${visit.label}_CHAT") {
+                    val answers = compose.onAllNodesWithText(reply, substring = true, useUnmergedTree = true)
+                    fun visible() = answers.fetchSemanticsNodes().indices.any { answers[it].isDisplayed() }
+                    if (!visible()) {
+                        // The previous run got the reply in the VM but did not
+                        // find it on screen. Locate the real lazily rendered row,
+                        // rather than trusting the DB or the raw list index.
+                        val row = buildFlatChatItems(vm.messages.value, showSteps = false).last { item ->
+                            when (item) {
+                                is FlatChatItem.AssistantMarkdownBlock -> item.messageId == responseId && item.rawText == reply
+                                is FlatChatItem.AssistantLegacyContent -> item.messageId == responseId && item.content == reply
+                                else -> false
+                            }
+                        }
+                        val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.IndexForKey))
+                        compose.waitUntil(10_000) {
+                            val indexForKey = list.fetchSemanticsNode().config[SemanticsProperties.IndexForKey]
+                            indexForKey(row.key) >= 0
+                        }
+                        list.performScrollToKey(row.key)
+                    }
+                    compose.waitUntil(8_000) { visible() }
                 }
             }
         } finally {
