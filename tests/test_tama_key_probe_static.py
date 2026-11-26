@@ -30,7 +30,7 @@ class KeyProbeIntegration(unittest.TestCase):
         self.assertNotIn("Log.", probe)
         self.assertNotIn(".post(", probe)
 
-    def test_ci_compiles_parallel_instrumentation_only_on_no_delivery_runs(self):
+    def test_generic_ci_compiles_parallel_instrumentation_only_on_no_delivery_runs(self):
         workflow = (ROOT / ".github/workflows/android.yml").read_text()
         step = workflow.split("- name: Compile parallel Compose instrumentation locally", 1)[1].split("- name:", 1)[0]
         self.assertIn("if: ${{ !inputs.deliver_to_drive }}", step)
@@ -38,9 +38,13 @@ class KeyProbeIntegration(unittest.TestCase):
         self.assertNotIn("secrets.", step)
         for forbidden in ("connectedTamaTestAndroidTest", "adb ", "assemble", "upload-artifact"):
             self.assertNotIn(forbidden, step)
-        self.assertIn(
-            'if (providers.gradleProperty("tamaTestInstrumentation").orNull == "true") testBuildType = "tamaTest"',
+        # Since the original signed .8 smoke, either that separate evaluation
+        # or the generic instrumentation flag may select the Test target.
+        self.assertRegex(
             (APP / "build.gradle.kts").read_text(),
+            r'if\s*\(tamaPocoEvaluation\s*\|\|\s*'
+            r'providers\.gradleProperty\("tamaTestInstrumentation"\)\.orNull == "true"\)\s*\{\s*'
+            r'testBuildType = "tamaTest"\s*\}',
         )
 
     def test_portuguese_success_does_not_claim_the_key_is_valid(self):
