@@ -2043,7 +2043,9 @@ fun ChatScreen(
     // assistant content, so this state doesn't tick during a stream.
     val streamingNowFlag = isStreaming
     LaunchedEffect(streamingNowFlag) {
-        if (streamingNowFlag) return@LaunchedEffect  // edge fires only on streaming→idle
+        // nanoMuse: Test reveals the published response row below; do not
+        // race it with a timed snap to whatever happens to be at index 0.
+        if (streamingNowFlag || nmTestChat) return@LaunchedEffect
         // [T-android-stream-end-reflow-flicker-v18] The user-was-reading
         // branch is a HARD NO-OP. After the v18 ChatFlatItems fix (keep
         // rawFragments on the last assistant turn regardless of
@@ -3619,22 +3621,51 @@ fun ChatScreen(
                         }
                     }
                 }
-                // nanoMuse: wait for the list's published rows, not the model's
-                // completion flag. A new stable key at index 0 can otherwise
-                // leave the old key anchored and the reply outside the viewport.
+                // nanoMuse: share the bottom decorations with the list DSL. In a
+                // reverse list, index zero can be feedback/a banner, not the response.
+                val lastAssistantHasError = messages.lastOrNull { it.role == "assistant" }?.error?.isNotBlank() == true
+                val nmLastId = messages.lastOrNull()?.id
+                val nmRemoteTail = nmLastId != null && nmLastId.substringBefore('#') in nmRemoteRows
+                val hasResumeBanner = canResume && !isStreaming && error == null && !lastAssistantHasError && nmContinueAsk == null && !nmRemoteTail
+                val nmStarAsk = nmStarNudge?.takeUnless { isStreaming }
+                val nmLeadingItems = listOf(compactProgress != null, nmRemoteTail, hasResumeBanner,
+                    nmStopAskHere != null, nmStarAsk != null).count { it }
                 val nmLatestRowKey = if (nmTestChat && nmConversationVisible) flatItems.lastOrNull()?.key else null
-                var nmObservedTail by remember(listState) { mutableStateOf<String?>(null) }
-                LaunchedEffect(listState, nmLatestRowKey) {
-                    val latest = nmLatestRowKey ?: return@LaunchedEffect
+                val nmReplyRow = if (nmLatestRowKey != null && !isStreaming) {
+                    val replyId = messages.lastOrNull()?.takeIf { it.role == "assistant" && !it.isStreaming }?.id
+                    if (replyId == null) -1 else flatItems.indexOfLast { row ->
+                        when (row) {
+                            is FlatChatItem.AssistantMarkdownBlock -> row.messageId == replyId
+                            is FlatChatItem.AssistantLegacyContent -> row.messageId == replyId
+                            is FlatChatItem.AssistantError -> row.messageId == replyId
+                            else -> false
+                        }
+                    }
+                } else -1
+                val nmReplyKey = flatItems.getOrNull(nmReplyRow)?.key
+                val nmReplyIndex = nmLeadingItems + flatItems.lastIndex - nmReplyRow
+                suspend fun revealTestTail() {
+                    listState.scrollToItem(0)
+                    if (nmReplyKey == null || userScrolledAway || isUserDragging) return
+                    val layout = listState.layoutInfo
+                    if (layout.viewportSize.height <= 0) return
+                    val reply = layout.visibleItemsInfo.firstOrNull { it.key == nmReplyKey }
+                    if (reply == null || reply.size == 0 || reply.offset < layout.viewportStartOffset ||
+                        reply.offset + reply.size > layout.viewportEndOffset
+                    ) {
+                        listState.scrollToItem(nmReplyIndex)
+                    }
+                }
+                var nmObservedTail by remember(listState) { mutableStateOf<Pair<String, String?>?>(null) }
+                LaunchedEffect(listState, nmLatestRowKey, nmReplyKey) {
+                    val latest = (nmLatestRowKey ?: return@LaunchedEffect) to nmReplyKey
                     val previous = nmObservedTail
                     nmObservedTail = latest
                     // First publication is history restoration, not an arrival.
                     if (previous == null || previous == latest || userScrolledAway || isUserDragging) return@LaunchedEffect
-                    // Do not discard a new tail because a programmatic glide is
-                    // still unwinding. A real gesture always wins instead.
                     snapshotFlow { userScrolledAway || isUserDragging || !listState.isScrollInProgress }.first { it }
                     if (userScrolledAway || isUserDragging) return@LaunchedEffect
-                    listState.scrollToItem(0)
+                    revealTestTail()
                 }
 
                 // T304: when a new tool-use item appears at the trailing
@@ -3902,6 +3933,9 @@ fun ChatScreen(
                         // nanoMuse: detach on the user's first movement, before any next chunk.
                         .nestedScroll(readingScrollConnection)
                         .fillMaxWidth()
+                        // nanoMuse: the Test pane keeps a stable height even
+                        // when only one short row is ready during startup.
+                        .then(if (nmTestChat) Modifier.fillMaxHeight() else Modifier)
                         // [T-android-chat-max-content-width] Cap the reading
                         // measure on a wide window, mirroring iOS
                         // AIChatView.maxContentWidth (900pt when the horizontal
@@ -3987,10 +4021,6 @@ fun ChatScreen(
                     // covers that turn, and showing both at once is confusing
                     // (Resume on a turn that hit rate-limit would just retrace
                     // into the same failure).
-                    val lastAssistantHasError = messages
-                        .lastOrNull { it.role == "assistant" }
-                        ?.error
-                        ?.isNotBlank() == true
                     // [T-android-compact-progress] Live compaction status, so a
                     // long-running compact reads as "working" rather than
                     // "hung". Sits above the resume banner because the two are
@@ -4005,14 +4035,12 @@ fun ChatScreen(
                     }
                     // nanoMuse: the last line came from another device (C9) — never this phone's
                     // turn to resume; while that device works, say so in the banner's place.
-                    val nmLastId = messages.lastOrNull()?.id
-                    val nmRemoteTail = nmLastId != null && nmLastId.substringBefore('#') in nmRemoteRows
-                    if (nmRemoteTail) {
+                    if (nmRemoteTail && nmLastId != null) {
                         item(key = "__nm_working__", contentType = "nm_working") {
                             io.github.nanomuse.ui.chat.NmWorkingLine(viewModel.realSessionId.ifEmpty { sessionId }, nmLastId)
                         }
                     }
-                    if (canResume && !isStreaming && error == null && !lastAssistantHasError && nmContinueAsk == null && !nmRemoteTail) {
+                    if (hasResumeBanner) {
                         item(key = "__resume_banner__", contentType = "resume_banner") {
                             ResumeBanner(onResume = {
                                 viewModel.resume()
@@ -4040,8 +4068,7 @@ fun ChatScreen(
                     }
                     // nanoMuse: the ask for a star under a finished task, or on the 7th / 30th
                     // day (reverseLayout: declared first, drawn at the bottom).
-                    val nmStarAsk = nmStarNudge
-                    if (nmStarAsk != null && !isStreaming) {
+                    if (nmStarAsk != null) {
                         item(key = "__star_nudge__", contentType = "star_nudge") {
                             io.github.nanomuse.community.StarNudgeCard(
                                 text = remember(nmStarAsk) { io.github.nanomuse.community.StarPrompt.text(context, nmStarAsk) },
@@ -4879,6 +4906,10 @@ fun ChatScreen(
                             // the same in its forceScrollToBottom handler).
                             lastJumpedUserId = null
                             coroutineScope.launch {
+                                if (nmTestChat) {
+                                    revealTestTail()
+                                    return@launch
+                                }
                                 tracedScrollToItem("FAB-DOWN", 0, 0)
                                 // Second pin after a frame: the first scroll may
                                 // land short while late-measuring items shift the

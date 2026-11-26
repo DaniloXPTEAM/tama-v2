@@ -79,14 +79,20 @@ internal class RenderedChatText(
             try {
                 compose.waitUntil(8_000) { geometry().any { it.inViewport() } }
             } catch (failure: ComposeTimeoutException) {
-                val state = compose.runOnIdle {
+                val expectedIndex = list.fetchSemanticsNode().config[SemanticsProperties.IndexForKey](row.key)
+                val facts = compose.runOnIdle {
                     val listState = vm.listState
                     val info = listState.layoutInfo
-                    (info.visibleItemsInfo.any { it.key == row.key }) to
-                        (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0)
+                    buildList {
+                        add(if (info.visibleItemsInfo.any { it.key == row.key }) "ROW_MEASURED" else "ROW_OFFSCREEN")
+                        add("HEIGHT_${info.viewportSize.height}")
+                        add("AT_${listState.firstVisibleItemIndex}_OFFSET_${listState.firstVisibleItemScrollOffset}")
+                        add("REPLY_INDEX_${expectedIndex.coerceAtLeast(0)}")
+                        add("ITEMS_${info.visibleItemsInfo.size}_OF_${info.totalItemsCount}")
+                        info.visibleItemsInfo.take(3).forEach { add("ROW_${it.index}_HEIGHT_${it.size}") }
+                    }
                 }
-                evidence.observe(if (state.first) "${label}_ROW_MEASURED" else "${label}_ROW_OFFSCREEN")
-                evidence.observe(if (state.second) "${label}_AT_TAIL" else "${label}_OFF_TAIL")
+                facts.forEach { evidence.observe("${label}_$it") }
                 evidence.observe(if (geometry().isEmpty()) "${label}_NO_TEXT_LAYOUT" else "${label}_TEXT_CLIPPED")
                 throw failure
             }

@@ -169,6 +169,7 @@ jobs:
           receipt device "$evidence/device.log"
           receipt browser-loopback "$evidence/browser-loopback.log" "$evidence/browser-loopback-steps.log"
           receipt browser-anime "$evidence/browser-anime.log" "$evidence/browser-anime-steps.log"
+          receipt browser-history "$evidence/browser-history.log" "$evidence/browser-history-steps.log"
           receipt browser-negative "$evidence/"browser-{http-error,selector,tab,no-receipt}{,-steps}.log
           receipt browser-guard "$evidence/browser-guard.log" "$evidence/browser-policy.log" "$evidence/browser-policy-steps.log"
           receipt browser-public "$evidence/browser-public.log" "$evidence/browser-public-steps.log"

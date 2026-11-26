@@ -46,6 +46,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.core.app.ActivityOptionsCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModelProvider
@@ -299,10 +301,12 @@ class MultiReferenceEditInstrumentedTest {
                         photo.performClick()
                         compose.waitUntil(8_000) { dialog.isDisplayed() }
                     }
-                    evidence.step("GALLERY_USE_AS_ORDERED_REFERENCE") {
-                        val use = compose.onNode(hasText(context.getString(R.string.nm_reference_edit_use_chat_photo)) and
-                            hasClickAction() and hasAnyAncestor(isDialog()))
+                    val use = compose.onNode(hasText(context.getString(R.string.nm_reference_edit_use_chat_photo)) and
+                        hasClickAction() and hasAnyAncestor(isDialog()))
+                    evidence.step("GALLERY_REFERENCE_ACTION_VISIBLE") {
                         compose.waitUntil(5_000) { use.isDisplayed() }
+                    }
+                    evidence.step("GALLERY_USE_AS_ORDERED_REFERENCE") {
                         use.performClick()
                         compose.waitUntil(10_000) { vm.attachments.value.size == 2 && !dialog.isDisplayed() }
                         assertEquals(uris[1], vm.attachments.value.first().uri)
@@ -363,6 +367,11 @@ class MultiReferenceEditInstrumentedTest {
                         }
                         val key = FlatChatItem.UserBubble(pair).key
                         showRow(key)
+                        // Browse the restored transcript as a user would. Move
+                        // this older row off the vignette just above the footer.
+                        compose.onNode(chatTranscriptMatcher, useUnmergedTree = true).performTouchInput {
+                            swipeUp(startY = height * 0.75f, endY = height * 0.53f, durationMillis = 600)
+                        }
                         checkPreviews(mixedColors) {
                             compose.onAllNodes(hasContentDescription("Image attachment") and hasAnyAncestor(hasTestTag(key)),
                                 useUnmergedTree = true).fetchSemanticsNodes().sortedBy { it.positionInRoot.x }

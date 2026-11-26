@@ -350,7 +350,7 @@ class BrowserChatInstrumentedTest {
                 }
                 evidence.step("HISTORY_RETURN_TO_LATEST") {
                     jump.performClick()
-                    compose.waitUntil(5_000) { !jump.isDisplayed() && !vm.listState.canScrollBackward }
+                    compose.waitUntil(5_000) { !jump.isDisplayed() && !vm.listState.isScrollInProgress }
                 }
             }
             RenderedChatText(compose, instrumentation.uiAutomation, evidence).verify(label, id, vm, responseId, expected)
