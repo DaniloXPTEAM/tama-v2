@@ -29,8 +29,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
@@ -225,7 +225,7 @@ class MultiReferenceEditInstrumentedTest {
                     assertEquals(0, server.posts.size)
                 }
                 fun showRow(rowKey: String) {
-                    val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.IndexForKey))
+                    val list = compose.onNode(chatTranscriptMatcher, useUnmergedTree = true)
                     compose.waitUntil(10_000) {
                         val indexForKey = list.fetchSemanticsNode().config[SemanticsProperties.IndexForKey]
                         indexForKey(rowKey) >= 0
@@ -256,7 +256,8 @@ class MultiReferenceEditInstrumentedTest {
                     evidence.step("GALLERY_OPEN_PREVIOUS_ATTACHMENT") {
                         pick(1, startAt = 1)
                         showRow(FlatChatItem.UserBubble(earlier).key)
-                        val photo = compose.onNode(hasContentDescription("Image attachment") and hasClickAction(), useUnmergedTree = true)
+                        val photo = compose.onNode(hasContentDescription("Image attachment") and hasClickAction() and
+                            hasAnyAncestor(chatTranscriptMatcher), useUnmergedTree = true)
                         compose.waitUntil(8_000) { photo.isDisplayed() }
                         photo.performClick()
                     }

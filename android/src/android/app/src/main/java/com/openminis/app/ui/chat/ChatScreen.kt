@@ -867,6 +867,14 @@ fun ChatScreen(
     // their pending candidate back through onValueChange even after we
     // cleared inputText. Drop those late commits during a short window.
     var lastSendTimeMs by remember { mutableStateOf(0L) }
+    // nanoMuse: only follow browser replies newly sent in this mounted chat.
+    var nmBrowserReplyBaseline by remember(sessionId) { mutableStateOf<String?>(null) }
+    var nmBrowserUserSent by remember(sessionId) { mutableStateOf(false) }
+    fun nmNoteBrowserUserSend() {
+        if (BuildConfig.APPLICATION_ID != "ai.tama.assistant.tamav2test") return
+        nmBrowserReplyBaseline = viewModel.uiMessages.value.lastOrNull { it.role == "assistant" }?.id
+        nmBrowserUserSent = true
+    }
     // [T-voice-mode-memory-refine-android] True when a voice recording started
     // since the composer was last cleared. The SEND is what commits the mode:
     // mic-start no longer writes "voice" (an accidental mic tap with no send
@@ -1762,6 +1770,7 @@ fun ChatScreen(
             return@handler
         }
         lastSendTimeMs = System.currentTimeMillis()
+        nmNoteBrowserUserSend() // nanoMuse
         // [T-android-slash-send-keeps-text] A send always ends the slash session.
         //
         // Tapping the "/" button over existing text puts the composer into
@@ -3603,6 +3612,32 @@ fun ChatScreen(
                         }
                     }
                 }
+                // nanoMuse: a browser continuation can finish before the async list
+                // publishes its final rows. Pin once when the finished reply and its
+                // trailing row agree, rather than relying on a stream-end timer.
+                // Preserve the reader's position if they deliberately left the tail.
+                val nmFinishedBrowserReply = if (nmReserveHeader && nmBrowserUserSent && !isStreaming) {
+                    val tail = flatItems.lastOrNull() as? FlatChatItem.NanoMuseThumbs
+                    messages.lastOrNull()?.takeIf { message ->
+                        message.role == "assistant" && !message.isStreaming && message.error == null &&
+                            message.id != nmBrowserReplyBaseline && message.id == tail?.messageId &&
+                            message.toolBlocks.any { it.kind == "tool_use" && it.toolName == "browser_use" }
+                    }?.id
+                } else null
+                var nmPinnedBrowserReply by remember(sessionId) { mutableStateOf<String?>(null) }
+                LaunchedEffect(nmFinishedBrowserReply) {
+                    val completed = nmFinishedBrowserReply ?: return@LaunchedEffect
+                    if (completed == nmPinnedBrowserReply) return@LaunchedEffect
+                    withFrameNanos { }
+                    if (userScrolledAway || isUserDragging || listState.isScrollInProgress ||
+                        viewModel.isStreaming.value || System.currentTimeMillis() - lastInterruptMs < 1000L
+                    ) return@LaunchedEffect
+                    nmPinnedBrowserReply = completed
+                    // Schedule a measure using index 0, without letting the old
+                    // stable key keep the previous row anchored below the footer.
+                    listState.requestScrollToItem(0)
+                }
+
                 // T304: when a new tool-use item appears at the trailing
                 // edge (head of flatItems with reverseLayout=true), pin
                 // back to the bottom so the just-arrived tool card is
@@ -5893,6 +5928,7 @@ fun ChatScreen(
                             // empty inputText becomes visible.
                             val toSend = inputText
                             lastSendTimeMs = System.currentTimeMillis()
+                            nmNoteBrowserUserSend() // nanoMuse
                             viewModel.setInputText("")
                             releaseComposerAfterSend()
                             viewModel.nmMarkPersonTurn() // nanoMuse: the person started this turn (StarPrompt counts those)

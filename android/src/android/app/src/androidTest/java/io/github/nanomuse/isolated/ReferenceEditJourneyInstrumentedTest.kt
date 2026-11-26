@@ -130,7 +130,7 @@ class ReferenceEditJourneyInstrumentedTest {
                                 if (answer != null) Box(Modifier.width(120.dp).testTag("reference-result")) {
                                     StreamingMarkdownText(answer.content, isStreaming = false)
                                 }
-                                OffloadPermissionDialog()
+                                OffloadPermissionDialog(chatSessionId = session)
                             }
                         }
                     }

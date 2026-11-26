@@ -37,6 +37,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
+import org.json.JSONTokener
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -118,13 +119,14 @@ class BrowserChatInstrumentedTest {
                 }
                 assertTrue(ready.await(10, TimeUnit.SECONDS))
             }
-            // Use the public, read-only package index. Do not attempt to
-            // bypass a sign-in or an anti-bot page on the project website.
-            val url = "https://pypi.org/simple/sampleproject/"
+            // The Simple index opts into a CSP sandbox without allow-scripts.
+            // Respect it. For the positive test use PyPI's public version metadata,
+            // not a page with its CSP removed or a challenge worked around.
+            val url = "https://pypi.org/pypi/sampleproject/4.0.0/json"
             LocalOpenAiFixture().use { server ->
-                exercise(server, evidence, Visit("PUBLIC_HTTPS", "Leia $url e cite o nome do arquivo wheel da versão 4.0.0",
-                    url, "sampleproject-4.0.0-py3-none-any.whl", selector = "a[href*='-4.0.0-'][href*='.whl']"))
-                assertTrue(server.requests.none { it.startsWith("GET /simple/") })
+                exercise(server, evidence, Visit("PUBLIC_HTTPS", "Leia $url e cite o wheel da versão 4.0.0",
+                    url, "sampleproject-4.0.0-py3-none-any.whl"))
+                assertTrue(server.requests.none { it.startsWith("GET /pypi/") })
             }
         } finally {
             val cleared = CountDownLatch(1)
@@ -310,7 +312,7 @@ class BrowserChatInstrumentedTest {
         val result = AtomicReference<JSONObject?>(null)
         val evaluated = CountDownLatch(1)
         val marker = JSONObject.quote(visit.text)
-        val selector = JSONObject.quote(checkNotNull(visit.selector))
+        val selector = visit.selector?.let(JSONObject::quote) ?: "null"
         val failures = mutableListOf<Throwable>()
         fun checkStage(name: String, body: () -> Unit) {
             runCatching { evidence.step("PUBLIC_HTTPS_$name", body) }.exceptionOrNull()?.let { failures += it }
@@ -328,8 +330,9 @@ class BrowserChatInstrumentedTest {
                 webView.evaluateJavascript("""
                     (function() {
                         const nav = performance.getEntriesByType('navigation')[0];
-                        const el = document.querySelector($selector);
-                        return {
+                        const sel = $selector;
+                        const el = sel ? document.querySelector(sel) : document.body;
+                        return JSON.stringify({
                             same: location.href === ${JSONObject.quote(visit.url)},
                             ready: document.readyState === 'complete',
                             status: (nav && nav.responseStatus) || 0,
@@ -337,15 +340,19 @@ class BrowserChatInstrumentedTest {
                             selector: !!el,
                             markerInContent: !!el && (el.textContent || '').includes($marker),
                             markerInRenderedText: !!el && (el.innerText || '').includes($marker)
-                        };
+                        });
                     })()
                 """.trimIndent()) { raw ->
-                    result.set(runCatching { JSONObject(raw) }.getOrNull())
+                    result.set(runCatching { JSONObject(JSONTokener(raw).nextValue() as String) }.getOrNull())
                     evaluated.countDown()
                 }
             }
             assertTrue(evaluated.await(8, TimeUnit.SECONDS))
-            assertTrue(result.get()?.optBoolean("same") == true && result.get()?.optBoolean("ready") == true)
+            val probe = result.get()
+            if (probe == null) evidence.observe("PUBLIC_HTTPS_NO_PROBE_OBJECT")
+            else if (!probe.optBoolean("same")) evidence.observe("PUBLIC_HTTPS_OTHER_DOCUMENT")
+            else if (!probe.optBoolean("ready")) evidence.observe("PUBLIC_HTTPS_DOM_NOT_COMPLETE")
+            assertTrue(probe?.optBoolean("same") == true && probe.optBoolean("ready"))
         }
         checkStage("HTTP") {
             val status = result.get()?.optInt("status") ?: 0

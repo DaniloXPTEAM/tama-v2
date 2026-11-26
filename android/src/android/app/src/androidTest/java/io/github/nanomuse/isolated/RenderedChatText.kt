@@ -30,6 +30,10 @@ import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 
+// Attachment chips also have an IndexForKey on their horizontal LazyRow.
+internal val chatTranscriptMatcher = SemanticsMatcher.keyIsDefined(SemanticsProperties.IndexForKey) and
+    SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
+
 /** Collects only status labels. Never puts a fixture's reply on the screen or exports a screenshot. */
 internal class RenderedChatText(
     private val compose: ComposeTestRule,
@@ -49,15 +53,14 @@ internal class RenderedChatText(
                 }
             }
         }
-        val listMatcher = SemanticsMatcher.keyIsDefined(SemanticsProperties.IndexForKey)
-        val list = compose.onNode(listMatcher, useUnmergedTree = true)
+        val list = compose.onNode(chatTranscriptMatcher, useUnmergedTree = true)
         evidence.step("${label}_CHAT_ROW") {
             compose.waitUntil(10_000) {
                 val index = list.fetchSemanticsNode().config[SemanticsProperties.IndexForKey]
                 index(row.key) >= 0
             }
         }
-        val matches = compose.onAllNodesWithText(reply, useUnmergedTree = true).filter(hasAnyAncestor(listMatcher))
+        val matches = compose.onAllNodesWithText(reply, useUnmergedTree = true).filter(hasAnyAncestor(chatTranscriptMatcher))
         fun geometry(): List<PlacedText> {
             val nodes = matches.fetchSemanticsNodes()
             return compose.runOnIdle {
@@ -66,6 +69,7 @@ internal class RenderedChatText(
                     node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(layouts)
                     val layout = layouts.firstOrNull { it.layoutInput.text.text == reply } ?: return@mapNotNull null
                     val screen = node.positionOnScreen
+                    if (screen == Offset.Unspecified) return@mapNotNull null
                     val clip = node.boundsInRoot.translate(screen - node.positionInRoot)
                     PlacedText(layout, screen, clip)
                 }
@@ -80,6 +84,8 @@ internal class RenderedChatText(
             false
         }
         if (!autoFollow) {
+            val before = geometry()
+            evidence.observe(if (before.isEmpty()) "${label}_CHAT_NOT_LAID_OUT" else "${label}_CHAT_CLIPPED")
             evidence.observe("${label}_CHAT_SCROLL_DIAGNOSIS")
             list.performScrollToKey(row.key)
         }

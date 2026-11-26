@@ -201,10 +201,10 @@ run_public_browser() (
     # Independent host control after the app attempt. Never use its response
     # as evidence for the guest or add any origin to the tunnel.
     if status=$(curl -s --proto '=https' --tlsv1.2 --connect-timeout 8 --max-time 15 --max-filesize 1048576 \
-        --output "$raw/host-sampleproject.html" --write-out '%{http_code}' https://pypi.org/simple/sampleproject/); then
+        --output "$raw/host-sampleproject.json" --write-out '%{http_code}' https://pypi.org/pypi/sampleproject/4.0.0/json); then
         [[ "$status" =~ ^[1-5][0-9]{2}$ ]] && printf 'host_control_https_status=%s\n' "$status" >> "$out/device.log"
-        if grep -Fq 'sampleproject-4.0.0-py3-none-any.whl' "$raw/host-sampleproject.html"; then
-            echo 'host_control_html_marker=present' >> "$out/device.log"
+        if grep -Fq 'sampleproject-4.0.0-py3-none-any.whl' "$raw/host-sampleproject.json"; then
+            echo 'host_control_body_marker=present' >> "$out/device.log"
         fi
     else
         echo 'host_control_https_status=unconfirmed' >> "$out/device.log"
@@ -226,7 +226,9 @@ case "$suite" in
         copy_evidence "$target" browser-tab-steps.log
         run_test "$target" "$base.BrowserChatInstrumentedTest#noBrowserCallDoesNotBecomeAConsultation" browser-no-receipt
         copy_evidence "$target" browser-no-receipt-steps.log
-        run_test "$target" "$base.BrowserGuardInstrumentedTest" browser-guard
+        run_test "$target" "$base.BrowserGuardInstrumentedTest#browserClickAndTypeChecksRejectSyntheticRisks" browser-guard
+        run_test "$target" "$base.BrowserGuardInstrumentedTest#measuresTextReadWithAndWithoutThePageScriptSandbox" browser-policy
+        copy_evidence "$target" browser-policy-steps.log
         if [[ ${TAMA_PYPI_WEBVIEW_PROBE:-false} == true ]]; then
             run_public_browser || fail=1
             reverse=$(adb_guest reverse --list) || exit 1

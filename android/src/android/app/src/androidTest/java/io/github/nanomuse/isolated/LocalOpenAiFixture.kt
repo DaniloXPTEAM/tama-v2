@@ -65,6 +65,7 @@ internal class LocalOpenAiFixture : AutoCloseable {
     @Volatile var failModelList = false
     @Volatile var textChunks: List<String> = listOf(REPLY)
     @Volatile var pages: Map<String, String> = emptyMap()
+    @Volatile var scriptSandboxPages: Set<String> = emptySet()
     @Volatile var chatScript: ((JSONObject) -> ChatReply?)? = null
 
     sealed interface ChatReply {
@@ -149,7 +150,10 @@ internal class LocalOpenAiFixture : AutoCloseable {
                 requests.add("${request.firstOrNull()} $path")
                 var extraHeaders = "" // nanoMuse: controlled Retry-After for the rate-limit fixture.
                 val (status, contentType, payload) = when {
-                    request.firstOrNull() == "GET" && page != null -> Triple("200 OK", "text/html", page)
+                    request.firstOrNull() == "GET" && page != null -> {
+                        if (target in scriptSandboxPages) extraHeaders = "Content-Security-Policy: default-src 'none'; sandbox allow-top-navigation\r\n"
+                        Triple("200 OK", "text/html", page)
+                    }
                     request.firstOrNull() == "GET" && path == "/v1/models" && failModelList -> Triple(
                         "503 Service Unavailable", "application/json", "{\"error\":\"temporary fixture outage\"}",
                     )

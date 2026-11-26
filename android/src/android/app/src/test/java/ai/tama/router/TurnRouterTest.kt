@@ -126,6 +126,8 @@ class TurnRouterTest {
             assertFalse(text, ToolGroup.WEB in route.hints)
         }
         assertTrue(TurnRouter.route("Leia https://example.test/ e resuma", parallelTest = true).browserReadRequested)
+        val httpsProbe = "Leia https://pypi.org/pypi/sampleproject/4.0.0/json e cite o wheel da versão 4.0.0"
+        assertTrue(TurnRouter.route(httpsProbe, parallelTest = true).browserReadRequested)
         assertTrue(TurnRouter.route("Pesquise o horário da biblioteca", parallelTest = true).browserReadRequested)
         assertFalse(TurnRouter.route("Abra https://example.test/", parallelTest = true).browserReadRequested)
         assertFalse(TurnRouter.route("Faça login no site e consulte o extrato", parallelTest = true).browserReadRequested)

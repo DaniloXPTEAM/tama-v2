@@ -3,6 +3,7 @@
 All notable changes to nanoMuse. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/). Unreleased changes are on `main`.
 
 ## [Unreleased]
+- Kept new Android Test browser replies in view once they finish, without pulling people away from earlier messages they are reading.
 - Let Android Test edits send one or two ordered original photos after a single approval showing the references. Routed attached-subject clone, beach and pose requests to the editor, including the reported clone misspelling, instead of starting a new picture.
 - Kept the Android Test Habitat’s Hygiene button on the care action. It now says when the pet is already clean instead of opening the needs panel.
 - Routed requests to duplicate the subject beside itself in an attached photo to the Android Test reference editor, not to image reading.
