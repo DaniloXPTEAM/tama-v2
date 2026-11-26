@@ -242,6 +242,12 @@ def main() -> None:
         tree = run(aapt, "dump", "xmltree", str(args.apk), "AndroidManifest.xml")
         PARALLEL["validate_test_identity"](badging, tree)
         need(
+            all(PARALLEL["string_attribute"](PARALLEL["direct_attributes"](activity), "name")
+                != "androidx.activity.ComponentActivity"
+                for activity in PARALLEL["element_blocks"](tree, "activity")),
+            "The personal APK must not include the Compose test-only host Activity",
+        )
+        need(
             all(auth.startswith(TEST_ID + ".") for auth in PARALLEL["authorities"](tree)),
             "APK has a provider authority outside its own namespace",
         )

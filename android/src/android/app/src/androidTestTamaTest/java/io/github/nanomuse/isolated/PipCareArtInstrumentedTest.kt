@@ -89,7 +89,9 @@ private class CareArtFixture(context: Context, key: String) : WorldPrefs(context
 class PipCareArtInstrumentedTest {
     // This is a wall-clock capture. A Compose test clock does not advance LaunchedEffect delays
     // during sleep/screenshot sampling (the previous gait test never consumed the left invite).
-    @get:Rule val activity = ActivityScenarioRule(ComponentActivity::class.java)
+    @get:Rule val activity = if (BuildConfig.TAMA_POCO_EVALUATION) {
+        ActivityScenarioRule<ComponentActivity>(pocoFocusedActivityIntent())
+    } else ActivityScenarioRule(ComponentActivity::class.java)
     private val runner = InstrumentationRegistry.getInstrumentation()
     private val target = runner.targetContext
     private val clipDrawn = AtomicReference<PetClip?>(null)

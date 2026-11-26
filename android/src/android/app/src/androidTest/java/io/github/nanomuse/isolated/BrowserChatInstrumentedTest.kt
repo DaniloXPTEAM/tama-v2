@@ -11,7 +11,6 @@ import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isDisplayed
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
@@ -53,7 +52,7 @@ import org.junit.runner.RunWith
 /** The model is scripted, the real composer, tool dispatch, WebView and continuation are not. */
 @RunWith(AndroidJUnit4::class)
 class BrowserChatInstrumentedTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = referenceComposeHost()
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
 

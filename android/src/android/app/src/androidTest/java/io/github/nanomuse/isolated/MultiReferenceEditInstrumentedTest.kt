@@ -40,7 +40,6 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isDisplayed
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -87,7 +86,7 @@ import org.junit.runner.RunWith
 /** Real composer, picker result contract, local editor and wire; Agnes replies are synthetic. */
 @RunWith(AndroidJUnit4::class)
 class MultiReferenceEditInstrumentedTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = referenceComposeHost()
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
 

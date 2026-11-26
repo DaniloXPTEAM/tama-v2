@@ -95,7 +95,10 @@ jobs:
           git diff --exit-code "$TAMA_FOCUSED_SHA" -- android/src android/deps scripts/android/build-natives.sh \
             ':(exclude)android/src/android/app/build.gradle.kts' \
             ':(exclude)android/src/android/app/src/androidTestTamaTest/java/io/github/nanomuse/isolated/PocoUpgradeInstrumentedTest.kt' \
-            ':(exclude)android/src/android/app/src/androidTestTamaTest/java/io/github/nanomuse/isolated/PipCareArtInstrumentedTest.kt'
+            ':(exclude)android/src/android/app/src/androidTestTamaTest/java/io/github/nanomuse/isolated/PipCareArtInstrumentedTest.kt' \
+            ':(exclude)android/src/android/app/src/androidTest/java/io/github/nanomuse/isolated/ReferenceComposeHost.kt' \
+            ':(exclude)android/src/android/app/src/androidTest/java/io/github/nanomuse/isolated/BrowserChatInstrumentedTest.kt' \
+            ':(exclude)android/src/android/app/src/androidTest/java/io/github/nanomuse/isolated/MultiReferenceEditInstrumentedTest.kt'
           git diff --exit-code "$TAMA_BASELINE_SOURCE" -- android/deps scripts/android/build-natives.sh \
             android/src/android/app/src/main/{cpp,jniLibs,assets,res,AndroidManifest.xml} \
             android/src/android/app/src/tamaTest/AndroidManifest.xml android/src/android/app/src/tamaHabitatCarePreview \
