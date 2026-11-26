@@ -30,6 +30,7 @@ class PypiOnly(socketserver.StreamRequestHandler):
             else:
                 return
             with socket.create_connection((ORIGIN, 443), timeout=8) as remote:
+                CONNECTED.touch()
                 self.wfile.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
                 self.relay(remote)
         except (OSError, ValueError):
@@ -61,7 +62,7 @@ class PrivateRelay(socketserver.ThreadingTCPServer):
 
 
 if __name__ == "__main__":
-    ready_file, TRANSFERRED = map(Path, sys.argv[1:])
+    ready_file, CONNECTED, TRANSFERRED = map(Path, sys.argv[1:])
     with PrivateRelay(("127.0.0.1", 0), PypiOnly) as server:
         ready_file.write_text(str(server.server_address[1]), encoding="ascii")
         server.serve_forever()

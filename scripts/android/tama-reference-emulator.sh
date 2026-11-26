@@ -149,7 +149,7 @@ if output.suffix == ".png":
     if not data.endswith(b"\x00\x00\x00\x00IEND\xaeB`\x82"):
         raise SystemExit(1)
 elif output.suffix == ".log":
-    if len(data) > 2048 or not all(re.fullmatch(rb"[A-Z0-9_]{2,40} (?:START|PASS|FAIL)", line) for line in data.splitlines()):
+    if len(data) > 2048 or not all(re.fullmatch(rb"[A-Z0-9_]{2,40} (?:START|PASS|FAIL|OBSERVED)", line) for line in data.splitlines()):
         raise SystemExit(1)
 else:
     raise SystemExit(1)
@@ -173,7 +173,7 @@ run_public_browser() (
     check_fence || exit 1
     reverse=$(adb_guest reverse --list) || exit 1
     [[ -z "$reverse" ]] || exit 1
-    timeout 210 python3 scripts/android/pypi-webview-probe.py "$raw/pypi.port" "$raw/pypi.transferred" &
+    timeout 255 python3 scripts/android/pypi-webview-probe.py "$raw/pypi.port" "$raw/pypi.connected" "$raw/pypi.transferred" &
     relay=$!
     proxy=''
     trap 'if [[ -n "$proxy" ]]; then adb_guest reverse --remove "tcp:$proxy" >/dev/null 2>&1; fi; kill "$relay" 2>/dev/null || true' EXIT
@@ -186,18 +186,46 @@ run_public_browser() (
     [[ $proxy =~ ^[0-9]{4,5}$ && $proxy -ge 1024 && $proxy -le 65535 ]] || exit 1
     adb_guest reverse --no-rebind "tcp:$proxy" "tcp:$proxy" >/dev/null 2>&1 || exit 1
     run_test "$target" "$base.BrowserChatInstrumentedTest#publicHttpsReadsPyPiThroughOneOriginTunnel" browser-public -e tama_pypi_proxy "$proxy"
-    if [[ ! -f "$raw/pypi.transferred" ]]; then
-        echo 'public_tunnel=pypi.org_no_bytes_received' >> "$out/device.log"
-        exit 1
+    if [[ -f "$raw/pypi.connected" ]]; then
+        echo 'public_tunnel_upstream_tcp=connected' >> "$out/device.log"
+    else
+        echo 'public_tunnel_upstream_tcp=unconfirmed' >> "$out/device.log"
+        fail=1
     fi
-    echo 'public_tunnel=pypi.org_received_bytes' >> "$out/device.log"
+    if [[ -f "$raw/pypi.transferred" ]]; then
+        echo 'public_tunnel_upstream_bytes=received' >> "$out/device.log"
+    else
+        echo 'public_tunnel_upstream_bytes=unconfirmed' >> "$out/device.log"
+        fail=1
+    fi
+    # Independent host control after the app attempt. Never use its response
+    # as evidence for the guest or add any origin to the tunnel.
+    if status=$(curl -s --proto '=https' --tlsv1.2 --connect-timeout 8 --max-time 15 --max-filesize 1048576 \
+        --output "$raw/host-sampleproject.html" --write-out '%{http_code}' https://pypi.org/simple/sampleproject/); then
+        [[ "$status" =~ ^[1-5][0-9]{2}$ ]] && printf 'host_control_https_status=%s\n' "$status" >> "$out/device.log"
+        if grep -Fq 'sampleproject-4.0.0-py3-none-any.whl' "$raw/host-sampleproject.html"; then
+            echo 'host_control_html_marker=present' >> "$out/device.log"
+        fi
+    else
+        echo 'host_control_https_status=unconfirmed' >> "$out/device.log"
+    fi
     exit "$fail"
 )
 case "$suite" in
     browser)
         install_pair tamaTest "$target"
-        run_test "$target" "$base.BrowserChatInstrumentedTest#urlAndSearchUseTheInternalBrowserAndReadActualLoopbackPages" browser-loopback
+        run_test "$target" "$base.BrowserChatInstrumentedTest#explicitUrlReturnsPageTextInChat" browser-loopback
         copy_evidence "$target" browser-loopback-steps.log
+        run_test "$target" "$base.BrowserChatInstrumentedTest#currentYearAnimeLookupUsesTheBrowser" browser-anime
+        copy_evidence "$target" browser-anime-steps.log
+        run_test "$target" "$base.BrowserChatInstrumentedTest#http404DoesNotBecomeARead" browser-http-error
+        copy_evidence "$target" browser-http-error-steps.log
+        run_test "$target" "$base.BrowserChatInstrumentedTest#aMissingSelectorDoesNotBecomeARead" browser-selector
+        copy_evidence "$target" browser-selector-steps.log
+        run_test "$target" "$base.BrowserChatInstrumentedTest#aMissingTabDoesNotReadTheSelectedTab" browser-tab
+        copy_evidence "$target" browser-tab-steps.log
+        run_test "$target" "$base.BrowserChatInstrumentedTest#noBrowserCallDoesNotBecomeAConsultation" browser-no-receipt
+        copy_evidence "$target" browser-no-receipt-steps.log
         run_test "$target" "$base.BrowserGuardInstrumentedTest" browser-guard
         if [[ ${TAMA_PYPI_WEBVIEW_PROBE:-false} == true ]]; then
             run_public_browser || fail=1

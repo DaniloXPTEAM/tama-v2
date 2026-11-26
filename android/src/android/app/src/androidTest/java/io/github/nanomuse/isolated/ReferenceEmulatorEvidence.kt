@@ -27,6 +27,11 @@ internal class ReferenceEmulatorEvidence(context: Context, phaseFile: String = "
         }
     }
 
+    fun observe(name: String) {
+        require(name.matches(Regex("[A-Z0-9_]{2,40}")))
+        phases.appendText("$name OBSERVED\n")
+    }
+
     fun capture(name: String, image: Bitmap) {
         try {
             dir.resolve("$name.png").outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
