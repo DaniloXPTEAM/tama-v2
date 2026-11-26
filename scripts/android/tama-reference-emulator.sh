@@ -11,7 +11,7 @@ refuse_guest() {
 [[ ${GITHUB_REF:-} == refs/heads/arena/a4704b56-tama-v2 ]] || refuse_guest 'Unexpected branch'
 suite=${TAMA_REFERENCE_SUITE:-}
 case "$suite" in
-    editor|browser|normal|chat-follow|photo-queue) ;;
+    editor|browser|normal|chat-follow|photo-queue|smoke) ;;
     *) refuse_guest 'Unexpected test suite' ;;
 esac
 serial=emulator-5554
@@ -217,6 +217,14 @@ run_public_browser() (
     exit "$fail"
 )
 case "$suite" in
+    smoke)
+        install_pair tamaTest "$target"
+        run_test "$target" "$base.PocoEvaluationSmokeInstrumentedTest" test-smoke \
+            -e tama_poco_fenced true -e tama_pre_delivery_smoke true
+        adb_guest logcat -d -b main -s -v raw TamaPocoSmoke:I | \
+            awk '/^(WELCOME|LOCAL_SETUP|CHAT|EDITOR_TWO_REFERENCES|HOME_TABS|PROFILE_AND_AVATAR|SETTINGS|HABITAT_PIP|HABITAT_EXPAND|HABITAT_FEED) (START|PASS|FAIL)$/ { print }' \
+            > "$out/test-smoke-steps.log"
+        ;;
     chat-follow)
         install_pair tamaTest "$target"
         run_test "$target" "$base.BrowserChatInstrumentedTest#explicitUrlReturnsPageTextInChat" browser-loopback

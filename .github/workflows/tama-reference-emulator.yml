@@ -10,6 +10,7 @@ on:
       - scripts/android/pypi-webview-probe.py
       - android/src/android/app/src/main/java/com/openminis/app/browser/**
       - android/src/android/app/src/androidTest/**
+      - android/src/android/app/src/androidTestTamaTest/java/io/github/nanomuse/isolated/PocoEvaluationSmokeInstrumentedTest.kt
       - android/src/android/app/src/main/java/ai/tama/media/**
       - android/src/android/app/src/main/java/ai/tama/router/**
       - android/src/android/app/src/main/java/ai/tama/tools/BrowserFollowThrough.kt
@@ -32,7 +33,8 @@ jobs:
       fail-fast: false
       matrix:
         suite: >-
-          ${{ fromJSON(contains(github.event.head_commit.message, '[tama-chat-follow-only]') && '["chat-follow"]'
+          ${{ fromJSON(contains(github.event.head_commit.message, '[tama-test-smoke]') && '["smoke"]'
+              || contains(github.event.head_commit.message, '[tama-chat-follow-only]') && '["chat-follow"]'
               || contains(github.event.head_commit.message, '[tama-photo-queue-only]') && '["photo-queue"]'
               || contains(github.event.head_commit.message, '[tama-chat-gallery]') && '["chat-follow","photo-queue"]'
               || contains(github.event.head_commit.message, '[tama-reference-editor-only]') && '["editor"]'
@@ -108,6 +110,8 @@ jobs:
           }
           if [[ "$TAMA_REFERENCE_SUITE" == normal ]]; then
             build Normal :app:assembleDebug :app:assembleDebugAndroidTest
+          elif [[ "$TAMA_REFERENCE_SUITE" == smoke ]]; then
+            build Test -PtamaTestInstrumentation=true -PtamaHabitatCarePreview=true :app:assembleTamaTest :app:assembleTamaTestAndroidTest
           else
             build Test -PtamaTestInstrumentation=true :app:assembleTamaTest :app:assembleTamaTestAndroidTest
           fi
@@ -170,6 +174,7 @@ jobs:
           receipt browser-loopback "$evidence/browser-loopback.log" "$evidence/browser-loopback-steps.log"
           receipt browser-anime "$evidence/browser-anime.log" "$evidence/browser-anime-steps.log"
           receipt browser-history "$evidence/browser-history.log" "$evidence/browser-history-steps.log"
+          receipt smoke "$evidence/test-smoke.log" "$evidence/test-smoke-steps.log"
           receipt browser-negative "$evidence/"browser-{http-error,selector,tab,no-receipt}{,-steps}.log
           receipt browser-guard "$evidence/browser-guard.log" "$evidence/browser-policy.log" "$evidence/browser-policy-steps.log"
           receipt browser-public "$evidence/browser-public.log" "$evidence/browser-public-steps.log"

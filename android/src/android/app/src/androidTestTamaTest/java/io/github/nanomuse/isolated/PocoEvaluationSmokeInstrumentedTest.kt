@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.nanomuse.isolated
 
+import ai.tama.diagnostics.DiagnosticReport
+import ai.tama.media.AgnesImages
 import ai.tama.pet.PetClip
 import ai.tama.pet.PetClipVisibleKey
 import ai.tama.pricing.ModelCostGuard
+import ai.tama.providers.ProviderEndpoints
+import ai.tama.router.AutoModelStore
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
 import androidx.compose.ui.semantics.Role
@@ -23,6 +28,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.openminis.app.BuildConfig
@@ -35,14 +41,22 @@ import com.openminis.app.data.model.ModelGroup
 import com.openminis.app.data.model.ProviderCredential
 import com.openminis.app.data.model.ProviderInstance
 import com.openminis.app.data.model.ProviderType
+import com.openminis.app.offload.OffloadPermissionManager
+import com.openminis.app.ui.chat.ChatViewModel
+import com.openminis.app.ui.chat.ChatViewModelStore
+import com.openminis.app.ui.chat.InputAttachment
+import com.openminis.app.ui.chat.addAttachment
+import io.github.nanomuse.avatar.ImageGen
 import io.github.nanomuse.pet.PetCareAction
 import io.github.nanomuse.pet.PetStore
 import io.github.nanomuse.ui.onboarding.FirstRunSetup
+import java.io.File
 import java.net.ConnectException
 import java.net.InetSocketAddress
 import java.net.Socket
 import kotlin.math.ceil
 import kotlin.math.floor
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -55,11 +69,13 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class PocoEvaluationSmokeInstrumentedTest {
     companion object {
+        private fun preDeliveryGuest() = InstrumentationRegistry.getArguments().getString("tama_pre_delivery_smoke") == "true"
+
         @BeforeClass @JvmStatic fun preflight() {
             requireIsolatedEmulator()
             assertEquals("true", InstrumentationRegistry.getArguments().getString("tama_poco_fenced"))
-            assertTrue(BuildConfig.TAMA_POCO_EVALUATION)
-            assertFalse(BuildConfig.TAMA_HABITAT_CARE_PREVIEW)
+            assertEquals(!preDeliveryGuest(), BuildConfig.TAMA_POCO_EVALUATION)
+            assertEquals(preDeliveryGuest(), BuildConfig.TAMA_HABITAT_CARE_PREVIEW)
         }
     }
 
@@ -176,6 +192,79 @@ class PocoEvaluationSmokeInstrumentedTest {
         assertTrue("Expected pixels were not visible on the focused display at $name", result.startsWith("pass "))
     }
 
+    private fun smokeEditor(fixture: LocalOpenAiFixture) {
+        val providers = app.providerRepository
+        val sid = checkNotNull(ChatViewModelStore.activeSessionId)
+        val vm = compose.runOnIdle {
+            ViewModelProvider(ChatViewModelStore.ownerFor(sid),
+                ChatViewModel.factory(sid, app.chatRepository, providers, target.applicationContext, null, null))[ChatViewModel::class.java]
+        }
+        compose.waitUntil(20_000) { !vm.isStreaming.value && vm.displayedSessionId.value == sid }
+        val gate = OffloadPermissionManager
+        val previousLevel = gate.getLevel("image_generation")
+        val previousAuto = AutoModelStore.enabled(target)
+        val instance = ProviderInstance("poco-smoke-editor", "Synthetic editor", ProviderType.openAI,
+            ProviderCredential.apiKey, customBaseURL = ProviderEndpoints.AGNES_BASE)
+        val originals = listOf(ReferenceEmulatorEvidence.portrait(ReferenceEmulatorEvidence.redShirt),
+            ReferenceEmulatorEvidence.portrait(ReferenceEmulatorEvidence.redShirt, wall = android.graphics.Color.GREEN))
+        val files = originals.map { bytes ->
+            File.createTempFile("smoke-original-", ".png", target.cacheDir).apply { writeBytes(bytes) }
+        }
+        val caption = "Use a modelo da primeira imagem no cenário da segunda imagem"
+        try {
+            assertFalse(ModelCostGuard.permits())
+            ImageGen.nmAgnesWireFixture = fixture.agnesClient()
+            fixture.replyImage(ReferenceEmulatorEvidence.portrait(ReferenceEmulatorEvidence.blueShirt))
+            assertTrue(providers.addApiKeyInstanceChecked(instance, "fixture-editor-key"))
+            val editor = providers.entriesFor(instance.id).single { it.model.id == AgnesImages.DEFAULT }
+            val live = checkNotNull(providers.instance(instance.id))
+            val review = checkNotNull(providers.nmBeginAutoReview(AutoModelStore.identity(editor, live)))
+            assertTrue(providers.nmSaveAutoReview(review, chat = false, image = true, edits = emptyMap()))
+            AutoModelStore.setEnabled(target, true)
+            gate.setLevel("image_generation", OffloadPermissionManager.PermissionLevel.ASK_ONCE)
+            compose.runOnIdle {
+                files.forEach { file ->
+                    vm.addAttachment(InputAttachment(fileName = file.name, uri = Uri.fromFile(file),
+                        mimeType = "image/png", kind = InputAttachment.Kind.IMAGE))
+                }
+            }
+            displayed(hasText("#1"))
+            displayed(hasText("#2"))
+            chatEditor().performTextInput(caption)
+            tap(hasContentDescription("Send"))
+            compose.waitUntil(20_000) { gate.pendingRequest.value?.sessionId == sid }
+            val request = checkNotNull(gate.pendingRequest.value)
+            assertTrue(request.oneTimeOnly)
+            assertEquals(2, request.referencePreviews.size)
+            assertTrue(fixture.imagePosts.isEmpty())
+            tap(text(R.string.offload_perm_allow_once))
+            compose.waitUntil(25_000) {
+                vm.nmImageDiagnostic.value?.dispatch == DiagnosticReport.ImageDispatch.IMAGE_SAVED && !vm.isStreaming.value
+            }
+            compose.waitUntil(10_000) {
+                val screenshot = runner.uiAutomation.takeScreenshot() ?: return@waitUntil false
+                try { ReferenceEmulatorEvidence.visibleColor(screenshot, ReferenceEmulatorEvidence.blueShirt) }
+                finally { screenshot.recycle() }
+            }
+            val posted = fixture.imagePosts.single().body
+            assertEquals(caption, posted.getString("prompt"))
+            val sent = posted.getJSONArray("image")
+            assertEquals(2, sent.length())
+            files.zip(originals).forEachIndexed { index, (file, original) ->
+                assertArrayEquals(original, java.util.Base64.getDecoder().decode(sent.getString(index).substringAfter(',')))
+                assertArrayEquals(original, file.readBytes())
+            }
+        } finally {
+            compose.runOnIdle { if (vm.isStreaming.value) vm.cancelStream() }
+            gate.clearSessionGrants(sid)
+            gate.setLevel("image_generation", previousLevel)
+            AutoModelStore.setEnabled(target, previousAuto)
+            ImageGen.nmAgnesWireFixture = null
+            providers.removeInstance(instance.id)
+            files.forEach(File::delete)
+        }
+    }
+
     @Test fun openChatProfileAvatarSettingsAndHabitat() {
         assertEquals("ai.tama.assistant.tamav2test", target.packageName)
         step("WELCOME") {
@@ -184,7 +273,8 @@ class PocoEvaluationSmokeInstrumentedTest {
             assertFalse(FirstRunSetup.isDone(target))
             visibleFrame("WELCOME", text(R.string.nm_setup_title))
         }
-        step("DEBUG_RPC_OFF") {
+        // The no-signing preflight includes Pip but doesn't claim the signed edition's RPC policy.
+        if (!preDeliveryGuest()) step("DEBUG_RPC_OFF") {
             val listening = try {
                 Socket().use { it.connect(InetSocketAddress("127.0.0.1", 5321), 1_000) }
                 true
@@ -244,6 +334,10 @@ class PocoEvaluationSmokeInstrumentedTest {
                     val errors = synchronized(fixture.errors) { fixture.errors.size }
                     Log.i("TamaPocoSmoke", "LOCAL_CHAT posts=$posts errors=$errors")
                 }
+            }
+            // Preserve the historical .8 smoke receipt; the new suite opts into the editor.
+            if (preDeliveryGuest() || InstrumentationRegistry.getArguments().getString("tama_editor_smoke") == "true") {
+                step("EDITOR_TWO_REFERENCES") { smokeEditor(fixture) }
             }
             // Switching tabs clears keyboard focus before checking profile and drawer buttons.
             step("HOME_TABS") {
