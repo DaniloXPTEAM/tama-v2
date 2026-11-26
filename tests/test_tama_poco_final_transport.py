@@ -70,6 +70,45 @@ class DriveHTTP:
         raise AssertionError("unexpected simulated operation")
 
 
+class ProbeHTTP(DriveHTTP):
+    def __init__(self, *, id_override=None, readback=None, cleanup_ok=True, **kwargs):
+        super().__init__(**kwargs)
+        self.metadata = None
+        self.id_override = id_override
+        self.readback = readback
+        self.cleanup_ok = cleanup_ok
+        self.synthetic_id = "only-this-run-temp-file"
+
+    def open(self, request, timeout):
+        url, verb = request.full_url, request.method
+        assert request.get_header("Authorization") == "Bearer synthetic-test-token"
+        upload = GATE["GENERIC"]["UPLOAD"]
+        file_url = GATE["API"] + f"/files/{self.synthetic_id}"
+        if verb == "POST" and url.startswith(upload + "?"):
+            self.events.append((verb, url))
+            self.metadata = json.loads(request.data)
+            assert self.metadata["mimeType"] == "text/plain"
+            assert self.metadata["parents"] == [FOLDER_ID]
+            nonce = self.metadata["appProperties"]["tamaPocoProbe"]
+            assert self.metadata["name"] == f"tama-poco-transport-probe-{nonce}.txt"
+            return Response({}, headers={"Location": upload + "?upload_id=probe-fixture"})
+        if verb == "PUT" and url == upload + "?upload_id=probe-fixture":
+            self.events.append((verb, url))
+            self.saved = request.data
+            nonce = self.metadata["appProperties"]["tamaPocoProbe"]
+            assert self.saved == f"TAMA POCO transport probe {nonce}\n".encode("ascii")
+            return Response({**self.metadata, "id": self.id_override or self.synthetic_id, "ownedByMe": True,
+                             "shared": False, "trashed": False, "capabilities": {"canDownload": True}})
+        if verb == "GET" and url == file_url + "?alt=media":
+            self.events.append((verb, url))
+            return Response(self.saved if self.readback is None else self.readback, status=self.status)
+        if verb == "PATCH" and url == file_url + "?fields=id,trashed":
+            self.events.append((verb, url))
+            assert json.loads(request.data) == {"trashed": True}
+            return Response({"id": self.synthetic_id, "trashed": self.cleanup_ok})
+        return super().open(request, timeout)
+
+
 class PocoFinalTransport(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -110,6 +149,37 @@ class PocoFinalTransport(unittest.TestCase):
                 with self.assertRaisesRegex(GATE["Stop"], "filename is already in use"):
                     self.run_operation(http, op)
                 self.assertTrue(all(verb == "GET" for verb, _ in http.events))
+
+    def test_probe_writes_and_reads_only_synthetic_private_file_then_trashes_it(self):
+        http = ProbeHTTP()
+        with redirect_stdout(StringIO()) as output:
+            self.run_operation(http, "probe")
+        self.assertIn("byte_readback=pass; cleanup=trashed", output.getvalue())
+        self.assertNotIn(http.synthetic_id, output.getvalue())
+        self.assertNotIn("probe-fixture", output.getvalue())
+        self.assertEqual(["POST", "PUT", "PATCH"], [m for m, _ in http.events if m != "GET"])
+        self.assertEqual(1, sum(url.endswith("?alt=media") for _, url in http.events))
+        self.assertFalse(any(GATE["BASELINE_ID"] in url for _, url in http.events))
+
+    def test_probe_refuses_missing_or_partial_bytes_but_trashes_only_its_own_file(self):
+        for opts in ({"readback": b"other bytes"}, {"status": 206}):
+            with self.subTest(opts=opts):
+                http = ProbeHTTP(**opts)
+                with self.assertRaisesRegex(GATE["Stop"], "temporary file byte readback did not match"):
+                    self.run_operation(http, "probe")
+                self.assertEqual(1, sum(verb == "PATCH" and http.synthetic_id in url for verb, url in http.events))
+
+    def test_probe_will_not_patch_folder_or_original_if_create_returns_wrong_id(self):
+        for existing_id in (FOLDER_ID, GATE["BASELINE_ID"]):
+            with self.subTest(existing_id=existing_id):
+                http = ProbeHTTP(id_override=existing_id)
+                with self.assertRaisesRegex(GATE["Stop"], "temporary file identity not verified"):
+                    self.run_operation(http, "probe")
+                self.assertFalse(any(verb == "PATCH" for verb, _ in http.events))
+
+    def test_probe_cannot_pass_if_cleanup_unconfirmed(self):
+        with self.assertRaisesRegex(GATE["Stop"], "temporary file cleanup not confirmed"):
+            self.run_operation(ProbeHTTP(cleanup_ok=False), "probe")
 
     def test_preflight_blocks_readonly_folder(self):
         with self.assertRaisesRegex(GATE["Stop"], "not an owner-only writable destination"):

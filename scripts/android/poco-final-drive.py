@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import build_opener
+from uuid import uuid4
 
 GENERIC = runpy.run_path(str(Path(__file__).with_name("deliver-private-drive.py")))
 API, APK, FOLDER, ID = (GENERIC[key] for key in ("DRIVE", "APK", "FOLDER", "ID"))
@@ -106,23 +107,56 @@ class FinalDrive(GENERIC["Drive"]):
             dest.unlink(missing_ok=True)
             raise
 
-    def push_one(self, folder, apk, size, sha, description):
-        upload_url = GENERIC["UPLOAD"] + "?" + urlencode({"uploadType": "resumable", "fields": "id"})
-        # Bound to the registered restricted folder; use the official resumable upload directly.
-        require(folder == DESTINATION_ID, "unexpected upload destination")
-        with self.call(upload_url, method="POST", body={
-            "name": NAME, "parents": [folder], "mimeType": APK, "description": description,
-        }, headers={"X-Upload-Content-Type": APK, "X-Upload-Content-Length": str(size)}) as response:
+    def put_new_file(self, metadata, size, content, fields="id"):
+        require(metadata.get("parents") == [DESTINATION_ID], "unexpected upload destination")
+        mime = metadata["mimeType"]
+        upload_url = GENERIC["UPLOAD"] + "?" + urlencode({"uploadType": "resumable", "fields": fields})
+        with self.call(upload_url, method="POST", body=metadata, headers={
+            "X-Upload-Content-Type": mime, "X-Upload-Content-Length": str(size),
+        }) as response:
             session = GENERIC["validate_upload_url"](response.headers.get("Location", ""))
         self.require_destination()
-        with apk.open("rb") as src, self.call(session, method="PUT", body=src,
-                                             headers={"Content-Type": APK, "Content-Length": str(size)}) as response:
-            result = GENERIC["_object"](response)
+        return self.object(session, method="PUT", body=content,
+                           headers={"Content-Type": mime, "Content-Length": str(size)})
+
+    def probe_round_trip(self):
+        self.require_destination()
+        self.require_unused_name()
+        nonce = uuid4().hex
+        content = f"TAMA POCO transport probe {nonce}\n".encode("ascii")
+        metadata = {"name": f"tama-poco-transport-probe-{nonce}.txt", "parents": [DESTINATION_ID],
+                    "mimeType": "text/plain", "appProperties": {"tamaPocoProbe": nonce}}
+        result = self.put_new_file(metadata, len(content), content, fields=FIELDS + ",appProperties")
+        file_id = result.get("id")
+        require(isinstance(file_id, str) and ID.fullmatch(file_id) and file_id not in (BASELINE_ID, DESTINATION_ID)
+                and all(result.get(key) == value for key, value in metadata.items())
+                and result.get("ownedByMe") is True and result.get("trashed") is False,
+                "temporary file identity not verified; no cleanup of an unknown file")
+        url = f"{API}/files/{file_id}"
+        try:
+            require(result.get("shared") is False and result.get("capabilities", {}).get("canDownload") is True,
+                    "temporary file is not private and downloadable")
+            self.require_owner_only(file_id)
+            with self.call(url + "?alt=media", headers={"Accept-Encoding": "identity"}) as response:
+                require(response.status == 200 and response.read(len(content) + 1) == content,
+                        "temporary file byte readback did not match")
+            self.require_owner_only(file_id)
+            self.require_destination()
+        finally:
+            # Only the new synthetic file whose unique marker, name, parent and
+            # owner were verified above. Never delete or work on existing files.
+            cleanup = self.object(url + "?fields=id,trashed", method="PATCH", body={"trashed": True})
+            require(cleanup.get("id") == file_id and cleanup.get("trashed") is True,
+                    "temporary file cleanup not confirmed")
+
+    def push_one(self, folder, apk, size, sha, description):
+        with apk.open("rb") as src:
+            result = self.put_new_file({"name": NAME, "parents": [folder], "mimeType": APK,
+                                        "description": description}, size, src)
         file_id = result.get("id", "")
         self.metadata(file_id, size, sha, folder=folder, name=NAME)
         self.require_owner_only(folder)
         return file_id
-
 
 def connect():
     raw = os.environ.get("TAMA_TEST_DRIVE_OAUTH_JSON")
@@ -165,6 +199,10 @@ def main(stage, op):
         drive.require_destination()
         drive.require_unused_name()
         print("::notice title=POCO Drive destination::registered folder=owner-only; writable=yes; .9 slot=free; writes=0")
+        return
+    if op == "probe":
+        drive.probe_round_trip()
+        print("::notice title=POCO Drive round trip::owner-only; synthetic text; create=pass; byte_readback=pass; cleanup=trashed")
         return
     if op in ("baseline", "preflight"):
         drive.metadata(BASELINE_ID, BASELINE_SIZE, BASELINE_SHA, folder=DESTINATION_ID)
@@ -213,7 +251,7 @@ def cli():
                 and os.environ.get("GITHUB_WORKFLOW_REF") ==
                 "DaniloXPTEAM/tama-v2/.github/workflows/tama-poco-final.yml@refs/heads/arena/a4704b56-tama-v2",
                 "unexpected runner identity")
-        require(op in ("destination", "preflight", "baseline", "deliver"), "unexpected operation")
+        require(op in ("destination", "probe", "preflight", "baseline", "deliver"), "unexpected operation")
         stage = Path(os.environ["RUNNER_TEMP"]) / ("tama-poco-original" if op != "deliver" else "tama-poco-validation")
         main(stage, op)
     except HTTPError as error:

@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 jobs:
-  drive-readonly:
+  drive-preflight:
     if: >-
       ${{ github.event_name == 'push' && github.event.repository.private
           && github.repository == 'DaniloXPTEAM/tama-v2'
@@ -54,6 +54,13 @@ jobs:
             3) echo '::notice title=Original .8 pending::No authenticated original bytes. A future delivery may only be for a clean installation.' ;;
             *) exit "$status" ;;
           esac
+      - name: Create and read back one disposable file in the registered folder
+        env:
+          TAMA_TEST_DRIVE_OAUTH_JSON: ${{ secrets.TAMA_TEST_DRIVE_OAUTH_JSON }}
+        run: |
+          set +x
+          set -euo pipefail
+          python3 scripts/android/poco-final-drive.py probe
 
   poco-final:
     if: >-
@@ -122,13 +129,13 @@ jobs:
             android/src/android/app/src/tamaTest/AndroidManifest.xml android/src/android/app/src/tamaHabitatCarePreview \
             ':(exclude,glob)android/src/android/app/src/main/res/**/nm_strings.xml'
           printf '::notice title=POCO validation source gate::Run %s passed on source %s. Same app and smoke sources.\n' "$TAMA_FOCUSED_RUN" "$TAMA_FOCUSED_SHA"
-      - name: Require the private Drive channel before signing a replacement APK
+      - name: Require private Drive create and byte readback before building an APK
         env:
           TAMA_TEST_DRIVE_OAUTH_JSON: ${{ secrets.TAMA_TEST_DRIVE_OAUTH_JSON }}
         run: |
           set +x
           set -euo pipefail
-          python3 scripts/android/poco-final-drive.py destination
+          python3 scripts/android/poco-final-drive.py probe
       - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         with:
           distribution: temurin
