@@ -129,9 +129,13 @@ class PipCareArtInstrumentedTest {
     private data class BathMark(val time: Long, val event: PipBathEvent, val value: Int, val x: Float, val y: Float)
 
     @OptIn(ExperimentalComposeUiApi::class)
-    private fun mount(scene: PipScene, preview: Boolean, bath: MutableList<BathMark> = mutableListOf()) {
-        val room = if (preview) HabitatRoom.NIGHT else HabitatRoom.ATELIER
-        HabitatPreferences.write(fixture, HabitatAppearance(room = room, look = HabitatLook.PIP))
+    private fun mount(
+        scene: PipScene, preview: Boolean, bath: MutableList<BathMark> = mutableListOf(), configureRoom: Boolean = true,
+    ) {
+        if (configureRoom) {
+            val room = if (preview) HabitatRoom.NIGHT else HabitatRoom.ATELIER
+            HabitatPreferences.write(fixture, HabitatAppearance(room = room, look = HabitatLook.PIP))
+        }
         activity.scenario.onActivity { host ->
             host.setContent {
                 val state by PetStore.state.collectAsState()
@@ -260,8 +264,11 @@ class PipCareArtInstrumentedTest {
             val drawn = careDraws.get()
             PetStore.forgetForTests()
             PetStore.load(fixture)
+            // A second setContent on the same Activity may retain a running IDLE
+            // token, which does not emit another first-draw callback. Recreate the Activity.
+            activity.scenario.recreate()
             clipDrawn.set(null)
-            mount(PipScene(59L), true)
+            mount(PipScene(59L), true, configureRoom = false)
             awaitClip(PetClip.IDLE)
             assertEquals(drawn, careDraws.get())
             assertEquals(0, birthDraws.get())

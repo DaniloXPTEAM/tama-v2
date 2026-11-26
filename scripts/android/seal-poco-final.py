@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Retain a qualified candidate only as short-lived authenticated ciphertext."""
+"""Retain audited clean-smoke bytes only as short-lived authenticated ciphertext."""
 
 import os
 import re
@@ -22,7 +22,10 @@ def main():
     assert re.fullmatch(r"[0-9a-f]{40}", os.environ.get("GITHUB_SHA", ""))
     stage = Path(os.environ["RUNNER_TEMP"]) / "tama-poco-validation"
     attest = runpy.run_path(str(HERE / "poco-final-drive.py"))
-    apk, size, sha = attest["candidate_seal"](stage)
+    apk, size, sha = attest["clean_seal"](stage)
+    focused = (stage / "functional-receipt.txt").exists()
+    if focused:
+        attest["candidate_seal"](stage)
     assert (stage / "baseline-status.txt").read_text("ascii") == "external-access-blocked\n"
     assert not (stage / "upgrade-receipt.txt").exists()
     cert = HERE / "poco-transport-recipient.pem"  # Public one-time certificate; private key stays off CI.
@@ -34,16 +37,17 @@ def main():
                   "-out", str(envelope), str(cert)]):
         subprocess.run(["openssl", *args], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     assert size < envelope.stat().st_size <= size + 16384
-    receipt = (f"status=awaiting-private-Drive-readback\nsource={os.environ['GITHUB_SHA']}\n"
+    status = "awaiting-private-Drive-readback" if focused else "unqualified-focused-checks-incomplete"
+    receipt = (f"status={status}\nsource={os.environ['GITHUB_SHA']}\n"
                f"size={size}\nsha256={sha}\ncms_sha256={attest['digest'](envelope)}\n"
                f"{attest['WARNING']}\n")
     (sealed / "receipt.txt").write_text(receipt, encoding="utf-8")
-    print(f"::notice title=POCO sealed retention::size={size}; sha256={sha}; ciphertext_sha256={attest['digest'](envelope)}; NOT DELIVERED")
+    print(f"::notice title=POCO sealed retention::status={status}; size={size}; sha256={sha}; ciphertext_sha256={attest['digest'](envelope)}; NOT DELIVERED")
 
 
 if __name__ == "__main__":
     try:
         main()
     except Exception:
-        print("::error title=POCO sealed retention::Cannot retain an unqualified candidate.", file=sys.stderr)
+        print("::error title=POCO sealed retention::Cannot verify the clean-smoke seal for retention.", file=sys.stderr)
         raise SystemExit(1) from None

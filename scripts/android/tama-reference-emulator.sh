@@ -118,7 +118,9 @@ run_test() {
     shift 3
     check_fence || exit 1
     wake_guest || { printf '::error title=Emulator display::Could not wake the disposable guest before %s.\n' "$label"; exit 1; }
-    timeout 275 adb -s "$serial" shell am instrument -w -r -e tama_isolated true -e class "$clazz" "$@" \
+    local extra=()
+    if [[ "$suite" == poco-functional ]]; then extra=(-e tama_poco_fenced true); fi
+    timeout 275 adb -s "$serial" shell am instrument -w -r -e tama_isolated true "${extra[@]}" -e class "$clazz" "$@" \
         "$target.test/androidx.test.runner.AndroidJUnitRunner" > "$raw/$label.log" 2>&1 || run_status=$?
     python3 - "$raw/$label.log" "$label" "$run_status" "$out/$label.log" <<'PY' || fail=1
 import re
@@ -134,7 +136,18 @@ if passed:
 else:
     lines = [f"{label} FAIL (AndroidJUnitRunner, command exit {status})"]
     # Do not publish device logs, exception messages, arbitrary status values or payloads.
-    exceptions = re.findall(r"^(?:INSTRUMENTATION_STATUS: stack=|Caused by: )([\w.$]{1,120})(?::|$)", text, re.M)
+    exceptions = re.findall(r"^(?:INSTRUMENTATION_STATUS: stack=|\s*Caused by: )([\w.$]{1,120})(?::|$)", text, re.M)
+    for marker, pattern in {
+        "APP_CREATE": r"Unable to (?:create|instantiate) application",
+        "RUNNER_CREATE": r"Unable to instantiate instrumentation",
+        "CLASS_LOAD": r"(?:ClassNotFoundException|NoClassDefFoundError)",
+        "NATIVE_LOAD": r"(?:UnsatisfiedLinkError|dlopen failed)",
+        "PROCESS_CRASH": r"INSTRUMENTATION_RESULT: shortMsg=Process crashed",
+        "SIGNATURE": r"Permission Denial:.*(?i:signature)",
+        "EMPTY_SELECTION": r"(?:No tests found|Tests run: 0|OK \(0 tests\))",
+    }.items():
+        if re.search(pattern, text):
+            lines.append("bootstrap_hint=" + marker)
     frames = re.findall(r"^\s*at (io\.github\.nanomuse\.isolated\.[\w.$]{1,140}\([\w]+\.kt:\d{1,5}\))$", text, re.M)
     lines += [f"exception={e}" for e in dict.fromkeys(exceptions[:6])]
     lines += [f"frame={frame}" for frame in dict.fromkeys(frames[:12])]
@@ -257,6 +270,18 @@ case "$suite" in
         ;;
     chat-follow|poco-functional)
         install_pair tamaTest "$target"
+        if [[ "$suite" == poco-functional ]]; then
+            # Match the known-good translated-APK startup in the clean smoke. Test
+            # initializers on a cold first process are not a usable UI outcome.
+            adb_guest shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
+                -n "$target/com.openminis.app.MainActivityIconAuto" > "$raw/start.log" 2>&1
+            grep -qx 'Status: ok' "$raw/start.log"
+            adb_guest shell pidof "$target" > "$raw/pid.log"
+            [[ $(<"$raw/pid.log") =~ ^[0-9]+$ ]]
+            echo 'translated_launcher=pass' >> "$out/device.log"
+            run_test "$target" "$base.PocoUpgradeInstrumentedTest#qualificationBootstrap" poco-bootstrap
+            [[ "$fail" == 0 ]] || exit 1
+        fi
         run_test "$target" "$base.BrowserChatInstrumentedTest#explicitUrlReturnsPageTextInChat" browser-loopback
         copy_evidence "$target" browser-loopback-steps.log
         run_test "$target" "$base.BrowserChatInstrumentedTest#currentYearAnimeLookupUsesTheBrowser" browser-anime

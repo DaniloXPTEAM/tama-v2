@@ -115,7 +115,7 @@ def connect():
     return drive
 
 
-def candidate_seal(stage):
+def clean_seal(stage):
     sha = os.environ["TAMA_EVAL_SHA256"]
     require(re.fullmatch(r"[0-9a-f]{64}", sha), "unexpected candidate SHA")
     apk = stage / "candidate.apk"
@@ -126,6 +126,11 @@ def candidate_seal(stage):
         "launch=pass; junit=1/1; checkpoints=11/11; screen_samples=pass; app_crash_anr_markers=0; "
         f"guest_egress=loopback-only; sha256={sha}",
     ], "missing or mismatched clean smoke receipt")
+    return apk, size, sha
+
+
+def candidate_seal(stage):
+    apk, size, sha = clean_seal(stage)
     require((stage / "functional-receipt.txt").read_text("ascii") ==
             f"browser=5/5; editor=2/2; habitat=3/3; sha256={sha}\n", "missing or mismatched focused receipts")
     return apk, size, sha

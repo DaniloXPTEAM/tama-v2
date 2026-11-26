@@ -60,6 +60,12 @@ class PocoUpgradeInstrumentedTest {
 
     private fun part(value: String) = JSONObject().put("type", "text").put("value", value)
 
+    @Test fun qualificationBootstrap() = runBlocking {
+        ready(532)
+        assertFalse(FirstRunSetup.isDone(context))
+        assertTrue(app.providerRepository.config.value.instances.isEmpty())
+    }
+
     @Test fun seedOldVersion() = runBlocking {
         ready(531)
         assertFalse(FirstRunSetup.isDone(context))

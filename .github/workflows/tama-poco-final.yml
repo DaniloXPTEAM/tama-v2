@@ -190,6 +190,7 @@ jobs:
           printf '::notice title=POCO guest disk::available_bytes=%s required_bytes=%s\n' "$free" "$floor"
           (( free >= floor ))
       - name: Boot fresh guest and confirm all 11 clean checkpoints
+        id: clean
         timeout-minutes: 13
         run: bash scripts/android/start-reference-guest.sh poco-clean
       - name: Verify focused chat, browser, photo consent and Pip on the same sealed APK
@@ -208,7 +209,7 @@ jobs:
             [[ -z "$v" ]] || printf '::notice title=POCO focused %s::%s\n' "$kind" "${v//$'\n'/%0A}"
           }
           receipt guest "$evidence/device.log"
-          for suite in browser-loopback browser-history browser-public browser-anime browser-http-error reference-gallery reference-refusals pip-pack pip-pause pip-reduced; do
+          for suite in poco-bootstrap browser-loopback browser-history browser-public browser-anime browser-http-error reference-gallery reference-refusals pip-pack pip-pause pip-reduced; do
             receipt "$suite" "$evidence/$suite.log" "$evidence/$suite-steps.log"
           done
           receipt sealed "$RUNNER_TEMP/tama-poco-validation/functional-receipt.txt"
@@ -230,11 +231,15 @@ jobs:
             3) echo 'status=external-access-blocked' >> "$GITHUB_OUTPUT" ;;
             *) exit "$status" ;;
           esac
-      - name: Keep the exact tested candidate sealed if Drive authentication is missing
-        if: ${{ success() && steps.delivery.outputs.status == 'external-access-blocked' && steps.original.outputs.status == 'external-access-blocked' }}
+      - name: Keep the exact smoke-verified bytes sealed for a blocked handoff or focused retest
+        id: retention
+        if: >-
+          ${{ !cancelled() && steps.original.outputs.status == 'external-access-blocked'
+              && steps.clean.outcome == 'success'
+              && (steps.focused.outcome == 'failure' || steps.delivery.outputs.status == 'external-access-blocked') }}
         run: python3 scripts/android/seal-poco-final.py
       - name: Retain ciphertext only, for two days in the private repository
-        if: ${{ success() && steps.delivery.outputs.status == 'external-access-blocked' && steps.original.outputs.status == 'external-access-blocked' }}
+        if: ${{ !cancelled() && steps.retention.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tama-poco-pending-${{ github.run_id }}
