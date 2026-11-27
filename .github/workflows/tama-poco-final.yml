@@ -8,7 +8,6 @@ on:
       - .github/workflows/tama-poco-final.yml
       - scripts/android/poco-final-drive.py
       - scripts/android/seal-poco-final.py
-      - scripts/android/recover-poco-envelope.py
       - scripts/android/tama-reference-emulator.sh
       - scripts/android/tama-poco-smoke.sh
       - scripts/android/start-reference-guest.sh
@@ -63,39 +62,6 @@ jobs:
           set -euo pipefail
           python3 scripts/android/poco-final-drive.py probe
 
-  private-envelope-recovery:
-    if: >-
-      ${{ github.event_name == 'push' && github.event.repository.private
-          && github.repository == 'DaniloXPTEAM/tama-v2'
-          && github.ref == 'refs/heads/arena/a4704b56-tama-v2'
-          && contains(github.event.head_commit.message, '[tama-poco-recover]')
-          && github.run_attempt == '1' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 6
-    permissions:
-      contents: read
-      actions: read
-      statuses: write # Publish only the hash of a one-use proof while the job is live.
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-          sparse-checkout: scripts/android
-      - name: Register one ephemeral recovery proof without logging the credential
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAMA_POCO_RECOVERY_REQUEST: ${{ github.event.head_commit.message }}
-        run: python3 scripts/android/recover-poco-envelope.py prepare
-      - name: Authenticate and recover only the pinned sealed POCO ZIP
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAMA_POCO_RECOVERY_REQUEST: ${{ github.event.head_commit.message }}
-        run: python3 scripts/android/recover-poco-envelope.py
-      - name: Remove the ephemeral proof and sealed staging files
-        if: ${{ always() }}
-        run: rm -f -- "$RUNNER_TEMP/tama-poco-recovery-proof" && rm -rf -- "$RUNNER_TEMP"/tama-poco-recovery-*/
-
   poco-final:
     if: >-
       ${{ github.event_name == 'push' && github.event.repository.private
@@ -103,7 +69,6 @@ jobs:
           && github.ref == 'refs/heads/arena/a4704b56-tama-v2'
           && contains(github.event.head_commit.message, '[tama-poco-final]')
           && !contains(github.event.head_commit.message, '[tama-poco-drive-preflight]')
-          && !contains(github.event.head_commit.message, '[tama-poco-recover]')
           && github.run_attempt == '1' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 115
