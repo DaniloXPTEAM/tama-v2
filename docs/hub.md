@@ -293,8 +293,8 @@ The relay translates `stop {call}` from the sending socket's original task ID
 to that dispatch's target ID. An unknown or ambiguous reference is answered
 with `{stopped: false}` and is not forwarded. Exact Stop never falls back to
 `conversation`. A timeout can retain the exact Stop route while both sockets
-remain live, without keeping the response route. A terminal task ends that
-route. Task IDs used on one socket cannot be reused there; the limit is 4,096,
+remain live, without keeping the response route. A terminal reply received
+before the deadline closes both routes. Task IDs used on one socket cannot be reused there; the limit is 4,096,
 after which a new task requires reconnection. Reconnecting does not recover
 an exact Stop route or guarantee that work already started has ended.
 `task.status` and `stop {conversation, turn_id}` still use the existing durable

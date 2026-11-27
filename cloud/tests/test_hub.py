@@ -499,6 +499,42 @@ def test_completed_task_id_is_not_reused_for_a_new_exact_stop_on_the_same_socket
         assert target.receive_json()["action"] == "info"
 
 
+def test_two_accounts_can_use_the_same_local_ids_independently(client):
+    a = sign_up(client, "account-one@example.test")
+    a_target = sign_up(client, "account-one@example.test")
+    b = sign_up(client, "account-two@example.test")
+    b_target = sign_up(client, "account-two@example.test")
+    with (
+        connect(client, a) as first,
+        connect(client, a_target) as phone_a,
+        connect(client, b) as second,
+        connect(client, b_target) as phone_b,
+    ):
+        for caller, target in ((first, phone_a), (second, phone_b)):
+            _arrive(caller, "computer", "qa-caller")
+            _arrive(target, "phone", "qa-phone")
+            assert caller.receive_json()["type"] == "devices"
+            request = {**_task_frame("shared-id"), "action": "info", "args": {}}
+            caller.send_json(request)
+        one = phone_a.receive_json()
+        two = phone_b.receive_json()
+        assert one["id"] != two["id"] and one["action"] == two["action"] == "info"
+        for target, call, label in ((phone_b, two, "fixture-two"), (phone_a, one, "fixture-one")):
+            target.send_json({"type": "result", "id": call["id"], "ok": True, "body": {"label": label}})
+        for caller, expected in ((first, "fixture-one"), (second, "fixture-two")):
+            reply = caller.receive_json()
+            assert reply["id"] == "shared-id" and reply["body"] == {"label": expected}
+
+
+def test_overlong_call_id_is_not_accepted_or_echoed(client):
+    key = sign_up(client, "hub-qa@example.test")
+    with connect(client, key) as caller:
+        _arrive(caller, "computer", "qa-caller")
+        caller.send_json(_task_frame("a" * 129))
+        rejected = caller.receive_json()
+        assert rejected["code"] == "bad_frame" and "id" not in rejected
+
+
 def test_device_credentials_are_bound_and_older_keys_cannot_claim_them(client):
     """A new client binds at sign-in. Its key cannot announce another installation or
     kind, and an unbound key from an earlier sign-in (a leaked old key, say) cannot take

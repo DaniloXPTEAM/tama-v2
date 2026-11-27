@@ -681,9 +681,10 @@ class Hub:
         to = str(frame.get("to") or "")
         action = str(frame.get("action") or "")
         if not call_id or len(call_id) > 128 or not to or not action:
-            await conn.send(
-                {"type": "error", "id": call_id, "code": "bad_frame", "message": "call needs an id (1 to 128 characters), to and action"}
-            )
+            error = {"type": "error", "code": "bad_frame", "message": "call needs an id (1 to 128 characters), to and action"}
+            if 0 < len(call_id) <= 128:
+                error["id"] = call_id
+            await conn.send(error)
             return
         target = self.online.get(conn.account_id, {}).get(to)
         if target is None or target.closed:
