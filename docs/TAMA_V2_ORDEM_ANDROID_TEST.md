@@ -1,5 +1,11 @@
 # TAMA V2 Test: integração Android e recibo da PR #7
 
+## Retomada atual: execução independente do Actions
+
+A ordem ativa está no [handoff de QA Android](TAMA_V2_HANDOFF_ANDROID_QA.md): validar a fonte exata e o `proot` pinado, montar uma vez, rodar `clean35` e `focus35` em dois guests novos com o mesmo par, cruzar os recibos, corrigir e repetir as etapas afetadas. A entrada `tama-local-qa.sh` não aguarda a liberação do Actions e não envia APK. A VM e os insumos locais continuam necessários para rodar Android.
+
+**Situação:** a rotina local tem prova no host com recibos sintéticos. Montagem, instalação e jornadas Android da revisão atual continuam `NOT_RUN`; o diagnóstico `provider-403` sozinho não fecha os oito focos. A [matriz P01–P38](TAMA_V2_MATRIZ_ANDROID_QA.md) separa o que foi verificado no host, o histórico de outras fontes e o que pede Android, hardware ou autorização. Sem novo APK, sem POCO, sem promoção de P38 ou de `SECURITY_RELEASE`. As seções seguintes registram a trilha hospedada histórica, não uma instrução para disparar outro run.
+
 ## Qual código está sendo validado
 
 A linha de trabalho é `arena/a4704b56-tama-v2` na [PR #7](https://github.com/DaniloXPTEAM/tama-v2/pull/7). Cada prova está vinculada ao commit e ao hash do APK que a produziu. Não tratamos a candidata Java do Drive, a PR #1 do outro repositório ou a `.9` de `b0ed4a8` como prova desta fonte. Base imediata desta revisão: `caf0d5d29dbf21267f6e336e20b19417f94c9551`. A QA usa o pacote `ai.tama.assistant.tamav2test`, versão esperada `1.0.9-tama.1-teste.9-poco-qa` (532, arm64-v8a, API 26–35), separada da `.9` histórica pelo nome e pelo hash. O auditor de entrega normal não aceita o sufixo `-qa`.

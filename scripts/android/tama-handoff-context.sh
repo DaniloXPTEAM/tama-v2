@@ -35,6 +35,38 @@ tama_handoff_context() {
     done
 }
 
+# QA builds require an already prepared submodule. In particular the local
+# runner must not fall through to build-natives.sh's automatic remote checkout.
+tama_handoff_build_inputs() {
+    local proot=android/deps/proot gradle=android/src/android mode type pin name changes path
+    if ! read -r mode type pin name < <(git ls-tree HEAD -- "$proot") ||
+        [[ $mode != 160000 || $type != commit || $name != "$proot" ||
+           $(git -C "$proot" rev-parse --verify HEAD 2>/dev/null) != "$pin" ]] ||
+        [[ ! -f $proot/GNUmakefile && ! -f $proot/src/GNUmakefile ]]; then
+        echo 'blocked=prepare_pinned_proot_before_build' >&2
+        return 3
+    fi
+    # A clean tracked tree alone does not exclude ignored old object files or
+    # native inputs that build-natives.sh would reuse. Refuse, never delete.
+    changes=$(git -C "$proot" status --porcelain --untracked-files=all --ignored --ignore-submodules=none) || return 3
+    if [[ -n $changes ]]; then
+        echo 'blocked=proot_build_input_not_fresh' >&2
+        return 3
+    fi
+    changes=$(git ls-files --others --ignored --exclude-standard -- "$gradle/app/src" "$gradle/app/libs") || return 3
+    for path in android/deps/{talloc,build/proot-android,build/rclone} \
+        "$gradle"/{local.properties,app/build,app/.cxx}; do
+        if [[ -e $path || -L $path ]]; then
+            echo 'blocked=preexisting_build_payload_use_fresh_checkout' >&2
+            return 3
+        fi
+    done
+    if [[ -n $changes ]]; then
+        echo 'blocked=preexisting_build_payload_use_fresh_checkout' >&2
+        return 3
+    fi
+}
+
 tama_handoff_guest_context() {
     tama_handoff_context || return $?
     [[ ${TAMA_LOCAL_QA_SOURCE:-} =~ ^[a-f0-9]{40}$ && $(git rev-parse HEAD) == "$TAMA_LOCAL_QA_SOURCE" ]] || return 3

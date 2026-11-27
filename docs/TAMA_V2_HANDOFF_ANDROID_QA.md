@@ -12,12 +12,61 @@ A saída de cada fase fica no log e no resumo do job, sem logcat ou Gradle bruto
 
 ## 1. Entrada e ambiente para o executor
 
-- Use o `README_EXECUTOR.md` e `ORIGEM.txt` no kit. No ZIP extraído, `sha256sum -c SHA256SUMS.txt` valida todos os itens. Clone por acesso já autorizado, fixe o commit exato, confira o pai e a árvore. Verifique o delta `HANDOFF.patch` a partir do pai; o kit foi conferido aplicando o patch a um índice separado. Use o commit publicado para a execução: uma árvore reconstruída em outro commit não equivale ao SHA requerido. Não copie credenciais para a VM de QA.
-- Use **uma VM Linux descartável** sem conta do proprietário, sem hardware conectado, sem ADB remoto ou outro emulador e sem chaves de assinatura/serviço. JDK completo 21, Go 1.26 (como no workflow), Python 3.11+, Git, GNU coreutils, Make, cURL, `tar`. Gradle 8.11.1 via wrapper, AGP 8.7.3 e Kotlin 2.1.0 vêm pinados na fonte. SDK oficial: `platform-tools`, `cmdline-tools;latest`, `platforms;android-36`, `build-tools;35.0.0`, `cmake;3.22.1`, `ndk;27.2.12479018`, `emulator`. A VM precisa de `/dev/kvm` acessível ao seu usuário, sem mudar as permissões de um host compartilhado. Recomendados 8 GiB de RAM ou mais; reserve pelo menos 25 GiB de espaço livre no checkout/scratch no build e 10 GiB no scratch para cada guest. A VM hospeda no máximo um guest por vez.
+### Rota local, sem Actions e com fontes preparadas
+
+O comando local agora cruza os recibos de `clean35` e `focus35` com o **mesmo par selado**. Não usa variáveis do Actions para simular elegibilidade nem envia arquivo. A tentativa hospedada de `1d6c804` ([job `140672982690`](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/46048304229/job/140672982690)) terminou antes de qualquer etapa, sem APK ou artefato. Não é pré-requisito da rota local e não precisa ser repetida.
+
+O kit `dbe9b53` e o delta `1d6c804` continuam vinculados aos próprios commits, sem a nova entrada local. No kit, valide o ZIP e `SHA256SUMS.txt`, confira `ORIGEM.txt` e use o bundle incremental apenas onde o pai já estiver disponível. O patch sozinho não recupera o objeto commit. Para usar a nova entrada, a VM precisa de uma **cópia autorizada** do checkout que a contém, e do repositório local de `proot` contendo o gitlink dessa fonte. Uma cópia Git local também pode vir de um checkout raso, sem precisar expandir o histórico pelo GitHub. Não transfira `.git/config`, credenciais, rascunhos, dados do usuário ou uma árvore com saídas de build.
+
+Com as duas fontes já disponíveis por caminhos **locais e absolutos**, prepare uma cópia nova na VM. `SOURCE` e `TREE` devem vir do recibo confiável da revisão autorizada, não do nome do ZIP. Use os comandos no executor, nunca sobre o checkout de trabalho:
+
+```bash
+(
+  set -euo pipefail
+  [[ $CHECKOUT_AUTORIZADO == /* && -d $CHECKOUT_AUTORIZADO ]]
+  [[ $PROOT_AUTORIZADO == /* && -d $PROOT_AUTORIZADO ]]
+  [[ $SOURCE =~ ^[0-9a-f]{40}$ && $TREE =~ ^[0-9a-f]{40}$ ]]
+  git clone --no-hardlinks --single-branch --no-tags --branch arena/a4704b56-tama-v2 \
+    "$CHECKOUT_AUTORIZADO" tama-qa
+  cd tama-qa
+  git remote remove origin
+  git checkout --detach "$SOURCE"
+  test "$(git rev-parse --verify HEAD)" = "$SOURCE"
+  test "$(git rev-parse --verify 'HEAD^{tree}')" = "$TREE"
+  PIN=$(git ls-tree HEAD -- android/deps/proot | awk '$1 == "160000" {print $3}')
+  test -n "$PIN"
+  git -C "$PROOT_AUTORIZADO" cat-file -e "$PIN^{commit}"
+  git -c protocol.file.allow=always -c "submodule.android/deps/proot.url=$PROOT_AUTORIZADO" \
+    submodule update --init --checkout --no-fetch android/deps/proot
+  test "$(git -C android/deps/proot rev-parse --verify HEAD)" = "$PIN"
+  changes=$(git status --porcelain --untracked-files=normal --ignore-submodules=none)
+  test -z "$changes"
+)
+```
+
+Se a fonte ou o `proot` pinado faltar, a entrada ainda está bloqueada: o runner não substitui o submódulo por outro commit e não o busca no GitHub no meio do build. Isso separa **acesso às fontes** de **uso do Actions**. A rota também não é um build sem rede por padrão. SDK, distribuição Gradle, dependências JVM/Go e insumos nativos precisam estar disponíveis ou ser obtidos de origens oficiais no host. O foco público requer HTTPS para uma única origem PyPI, depois dos focos sem rede externa do provedor. Não substitua esse controle por uma rede geral do guest.
+
+### Requisitos da VM
+
+- Se estiver conferindo o kit anterior, siga `README_EXECUTOR.md` e valide o pacote com `sha256sum -c SHA256SUMS.txt`. O `HANDOFF.patch` foi conferido a partir do pai em índice separado. A fonte em uso deve preservar o commit e a árvore do recibo correspondente; não precisa estar publicada. Não copie credenciais para a VM de QA.
+- Use **uma VM Linux x86_64 descartável para montar**, sem conta do proprietário, sem hardware conectado, sem ADB remoto ou outro emulador e sem chaves de assinatura/serviço. JDK completo 21, Go 1.26, Python 3.11+, Git, GNU coreutils, Make, cURL, `shasum`, `tar`. Gradle 8.11.1 via wrapper, AGP 8.7.3 e Kotlin 2.1.0 vêm pinados na fonte. SDK oficial: `platform-tools`, `cmdline-tools;latest`, `platforms;android-36`, `build-tools;35.0.0`, `cmake;3.22.1`, `ndk;27.2.12479018`, `emulator`. A VM precisa de `/dev/kvm` acessível ao seu usuário, sem mudar as permissões de um host compartilhado. Recomendados 8 GiB de RAM ou mais; reserve pelo menos 25 GiB de espaço livre no checkout/scratch no build e 10 GiB no scratch para cada guest. A VM hospeda no máximo um guest por vez.
 - A imagem oficial do caminho exercitado antes é `system-images;android-35;google_apis;x86_64` (não Play Store), com arm64 no `abilist64` e `libndk_translation.so`. Opcionalmente verifique `system-images;android-26;google_apis;x86_64` com `sdkmanager --list`; ela pode não oferecer arm64. Em Linux aarch64 com **emulador e imagens oficiais compatíveis disponíveis**, o script seleciona `google_apis;arm64-v8a` da API correspondente; esse caminho nativo ainda não foi exercitado. Não use imagem desconhecida, não use cópia x86 do app, não force o ABI. `minSdk=26` permite tentar, não promete compatibilidade em execução.
-- Ajuste `JAVA_HOME` e `ANDROID_HOME` para instalações confiáveis. O `preflight` não baixa nem inicia nada. Build-natives pode baixar dependências de build/nativos com a rede **do host**, incluindo Alpine e módulos Go; use só fontes oficiais e a configuração de dependências do repositório. Prepare o submódulo `android/deps/proot` no gitlink pinado se necessário (`git submodule update --init android/deps/proot`). A receita não altera outras superfícies do produto. Nem o backup do app nem materiais do usuário servem de fixture.
+- Ajuste `JAVA_HOME` e `ANDROID_HOME` para instalações confiáveis. O `preflight` não baixa nem inicia nada. `build-natives.sh` pode baixar dependências de build/nativos com a rede **do host**, incluindo Alpine e módulos Go; use só fontes oficiais e a configuração de dependências do repositório. O `proot` deve estar no gitlink pinado antes da montagem. Nem o backup do app nem materiais do usuário servem de fixture.
 
 ## 2. Comandos e critérios de parar
+
+No checkout `tama-qa` da VM, rode a sequência consolidada em vez de remontar entre fases:
+
+```bash
+cd tama-qa
+bash scripts/android/tama-local-qa.sh run "$SOURCE"
+```
+
+A entrada exige `HEAD` igual ao SHA informado, checkout limpo e ausência de ADB/configuração particular. Roda `preflight all`, um `build`, `clean35` e `focus35` completo, sem misturar recibos. `private_result_dir` contém `resultado.txt` (fonte, árvore e saídas por fase), `recibos.md` e logs locais por etapa. O portão exige o manifesto revalidado nas duas fases, hashes instalados do app e da sonda, SSE/403/reabertura na MainActivity, todos os focos e etapas específicas de cartão/Room, Stop, retry e custo. Exit zero do comando filho sem esses recibos não conta. API 26 é separada: falta de imagem oficial ou de arm64 não resulta em PASS, e uma falha inesperada nessa fase não apaga os recibos API 35.
+
+Para repetir as duas fases sem montar, use `bash scripts/android/tama-local-qa.sh run "$SOURCE" "$QA_BUILD_DIR"` no checkout original da montagem, com seus insumos nativos preservados. Não copie só o APK; a auditoria também exige a sonda e o Alpine de entrada. Cada tentativa ganha um diretório privado. `apk_delivery=NOT_PERFORMED` continua mesmo com aprovação. Não há publicação, upload ou cópia da chave.
+
+Os comandos abaixo são a alternativa por etapa e servem para triagem, não para somar recibos de pares diferentes:
 
 ```bash
 qa=scripts/android/tama-integration-handoff.sh
@@ -33,7 +82,7 @@ bash "$qa" run "$QA_BUILD_DIR" api26
 bash "$qa" run "$QA_BUILD_DIR" focus35 provider-429-stop
 ```
 
-- `build` reutiliza `build-natives.sh` e monta `:app:assembleTamaTest :app:assembleTamaTestAndroidTest`. O perfil local `-PtamaLocalIntegrationQa=true` só admite a dupla de tarefas arm64, fora de CI e sem configuração privada. Usa um certificado efêmero descartado após a montagem. Pacote `ai.tama.assistant.tamav2test`, versão `1.0.9-tama.1-teste.9-poco-qa-local` (532), `minSdk=26`, `targetSdk=35`, Pip 8/8, nativos e Alpine completos. O artefato **não é instalável como atualização sobre a assinatura histórica**. As auditorias assinadas e o gate de entrega não aceitam esse sufixo/certificado; o CI normal continua sem ele. O app não inclui o APK de prova ou a Activity de fixture. A primeira jornada tem checkpoint `DEBUG_RPC_OFF`.
+- `build` chama `build-natives.sh` e monta `:app:assembleTamaTest :app:assembleTamaTestAndroidTest`. Recusa `proot` ausente/divergente ou com saídas ignoradas, configuração local de SDK e insumos ignorados que poderiam reaproveitar outra montagem. Use um checkout novo para recompilar; o script não limpa o anterior. O perfil local `-PtamaLocalIntegrationQa=true` só admite a dupla de tarefas arm64, fora de CI e sem configuração privada. Usa um certificado efêmero descartado após a montagem. Pacote `ai.tama.assistant.tamav2test`, versão `1.0.9-tama.1-teste.9-poco-qa-local` (532), `minSdk=26`, `targetSdk=35`, Pip 8/8, nativos e Alpine completos. O artefato **não é instalável como atualização sobre a assinatura histórica**. As auditorias assinadas e o gate de entrega não aceitam esse sufixo/certificado; o CI normal continua sem ele. O app não inclui o APK de prova ou a Activity de fixture. A primeira jornada tem checkpoint `DEBUG_RPC_OFF`.
 - `candidate.txt` é o selo emitido por `aapt`, `apksigner` v2, CRC, payload, manifesto e permissões; inclui tamanho, cert, SHA dos dois APKs e SHA da fonte. `source.sha`, `cert.sha` e `native-source.txt` separam a revisão, o certificado efêmero e os insumos nativos. Os digests registram os bytes testados; a receita não promete produzir um APK byte a byte idêntico em outra VM. **Exit 0 no build não significa que o app abriu.** Não reutilize o selo de outra pasta. Se build/auditoria falhar, pare, corrija a causa e monte novamente. `build.private.log` fica local; não envie esse arquivo ao Drive/PR.
 - `run` recusa manifestos divergentes, APK alterado, checkout sujo, ADB pré-existente, dispositivo diferente do AVD recém-criado, pacote já instalado ou cerca ausente. Uma pasta `run.*` privada conserva o resultado de cada tentativa sem sobrescrever outra. Encerra os guests criados. Os comandos de ADB e a cerca operam **somente** no guest novo; sem desinstalar, limpar dados, conceder permissões amplas ou usar `-r` no smoke. Somente o APK de instrumentação usa `-t`. A leitura do app instalado e os digests dos dois APKs têm que coincidir com o selo. Se qualquer elo falhar, não instalar no aparelho e não entregar.
 - `focus35` usa um segundo AVD novo. O teste HTTPS é somente PyPI JSON na origem já permitida pelo `pypi-webview-probe.py`, com TLS normal e a única ponte removida ao terminar. Não afrouxe cerca IPv4/IPv6, trust store ou CSP para fazer passar. Não há login, upload, rede para modelos ou testes pagos. Se `translated_launcher` não tiver PASS, não atribua falha aos focos; identifique `adb_timeout`, falha ADB, Activity, PID, display ou fence no recibo. Infra corrigida, repita só a fase afetada com os mesmos bytes. Alterou fonte/sonda? Monte e sele um novo par, registrando os dois SHAs e relendo os APKs instalados. Nunca conte o cartão, título ou CONNECT como leitura do DOM.
@@ -89,9 +138,10 @@ rotação, morte no meio de commit de ferramentas ou confirmação de efeitos re
 
 ### Verificações reproduzíveis fora do guest
 
-No host Python 3.11 com `pytest`, `bash` e Git, o teste abaixo exercita pré-requisitos, seleção do perfil, cancelamento antes do adb, readback da sonda e os recibos por ADB simulado. Não marca instalação real:
+No host Linux x86_64, com Python 3.11, `pytest`, Bash e Git, os testes da entrada local e do portão compartilhado usam recibos sintéticos. Os outros testes abaixo incluem ADB simulado e SQLite. Nenhum marca instalação real:
 
 ```bash
+python3 -m pytest --noconftest -q tests/test_tama_local_qa.py tests/test_tama_hosted_qa.py
 python3 -m pytest --noconftest -q tests/test_tama_android_handoff.py tests/test_tama_poco_apk.py tests/test_tama_provider_turn.py
 node --test tests/host_android/tool_continuation/BrowserDom.test.cjs
 # Com Kotlin JVM, TAMA_JARS_DIR (JUnit, Hamcrest e org.json) e coroutines instalados:

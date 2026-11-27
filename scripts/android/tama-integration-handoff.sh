@@ -141,8 +141,9 @@ audit_candidate() {
 }
 
 if [[ $1 == build ]]; then
-    preflight build
     require_pinned_tree
+    tama_handoff_build_inputs
+    preflight build
     stage=$(mktemp -d "${TMPDIR:-/tmp}/tama-handoff-qa.XXXXXX")
     printf 'private_build_dir=%s\nsource=%s\n' "$stage" "$TAMA_LOCAL_QA_SOURCE"
     key_dir=$(mktemp -d "$stage/key.XXXXXX")
@@ -168,7 +169,8 @@ if [[ $1 == build ]]; then
             '-Dorg.gradle.jvmargs=-Xmx4608m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8' \
             -Pkotlin.compiler.execution.strategy=in-process -Pkotlin.incremental=false
     ) >> "$stage/build.private.log" 2>&1 || { echo 'result=gradle_failed; see build.private.log locally' >&2; exit 1; }
-    [[ $(git rev-parse HEAD) == "$TAMA_LOCAL_QA_SOURCE" && -z $(git status --porcelain --ignore-submodules=none) ]] || blocked tree_changed_during_build
+    changes=$(git status --porcelain --untracked-files=normal --ignore-submodules=none) || blocked unreadable_checkout_after_build
+    [[ $(git rev-parse HEAD) == "$TAMA_LOCAL_QA_SOURCE" && -z $changes ]] || blocked tree_changed_during_build
     out=android/src/android/app/build/outputs/apk
     shopt -s nullglob
     probes=("$out"/androidTest/tamaTest/*.apk)

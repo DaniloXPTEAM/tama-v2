@@ -3,6 +3,7 @@
 All notable changes to nanoMuse. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/). Unreleased changes are on `main`.
 
 ## [Unreleased]
+- Added a local command to check the same Android Test APK pair in two disposable guests, without GitHub Actions or upload.
 - Kept Android Test chat errors with the turn that produced them. A failed request without a saved reply no longer marks an earlier answer.
 - Blocked retries that use a revoked cost grant in Android Test, even after a later opt-in. Kept a reply attributed to the model that received its request.
 - Required a confirmed document before Android Test can use extracted browser text. A stopped or failed load no longer reuses the previous page as evidence.
