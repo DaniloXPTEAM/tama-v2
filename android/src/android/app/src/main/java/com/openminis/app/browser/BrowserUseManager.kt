@@ -1411,7 +1411,20 @@ class BrowserUseManager(
     fun goBack() { if (webView.canGoBack()) webView.goBack() }
     fun goForward() { if (webView.canGoForward()) webView.goForward() }
     fun reload() { webView.reload() }
-    fun stopLoading() { webView.stopLoading(); _isLoading.value = false }
+    fun stopLoading() {
+        if (nmParallel && (_isLoading.value || navigationDeferred != null)) {
+            // nanoMuse: a user stop invalidates both an in-flight receipt and
+            // any simultaneous text read. A late finish cannot revive it.
+            val waiting = navigationDeferred
+            navigationDeferred = null
+            nmNavigation = null
+            nmNavigationFailed = true
+            nmPageRevision++
+            waiting?.complete(Navigation.Failed("Stopped by the user"))
+        }
+        webView.stopLoading()
+        _isLoading.value = false
+    }
 
     /**
      * Reload the current page and suspend until `onPageFinished` fires (or

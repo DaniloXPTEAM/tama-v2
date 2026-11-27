@@ -215,8 +215,11 @@ def verify_probe(badging: str, tree: str) -> None:
     )
 
 
-def verify_edition(badging: str, edition: int) -> tuple[int, str]:
+def verify_edition(badging: str, edition: int, *, qa: bool = False) -> tuple[int, str]:
     version_code, version_name = EDITIONS[edition]
+    if qa:
+        need(edition == 9, "Only the current integration workflow has a QA build")
+        version_name += "-qa"
     package_line = next((line for line in badging.splitlines() if line.startswith("package: ")), "")
     need(
         f"versionCode='{version_code}'" in package_line and f"versionName='{version_name}'" in package_line,
@@ -230,6 +233,7 @@ def main() -> None:
     parser.add_argument("--build-tools", type=Path, required=True)
     parser.add_argument("--source", required=True)
     parser.add_argument("--edition", type=int, choices=EDITIONS, default=8)
+    parser.add_argument("--qa", action="store_true", help="Require the distinct integration QA version name")
     parser.add_argument("apk", type=Path)
     parser.add_argument("probe", type=Path)
     args = parser.parse_args()
@@ -251,7 +255,7 @@ def main() -> None:
             all(auth.startswith(TEST_ID + ".") for auth in PARALLEL["authorities"](tree)),
             "APK has a provider authority outside its own namespace",
         )
-        version_code, version_name = verify_edition(badging, args.edition)
+        version_code, version_name = verify_edition(badging, args.edition, qa=args.qa)
         need(
             "sdkVersion:'26'" in badging.splitlines()
             and "targetSdkVersion:'35'" in badging.splitlines(),

@@ -13,7 +13,10 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import org.json.JSONArray
 import org.json.JSONObject
@@ -65,11 +68,14 @@ internal class LocalOpenAiFixture : AutoCloseable {
     @Volatile var failModelList = false
     @Volatile var textChunks: List<String> = listOf(REPLY)
     @Volatile var pages: Map<String, String> = emptyMap()
+    @Volatile var redirects: Map<String, String> = emptyMap()
+    @Volatile var stalledPages: Set<String> = emptySet()
     @Volatile var scriptSandboxPages: Set<String> = emptySet()
     @Volatile var chatScript: ((JSONObject) -> ChatReply?)? = null
 
     sealed interface ChatReply {
         data class Text(val chunks: List<String>) : ChatReply
+        data class PacedText(val chunks: List<String>, val finish: CountDownLatch) : ChatReply
         data class Browser(val id: String, val arguments: JSONObject) : ChatReply
     }
 
@@ -82,7 +88,10 @@ internal class LocalOpenAiFixture : AutoCloseable {
             return "data: $frame\n\n"
         }
         val (deltas, reason) = when (reply) {
-            is ChatReply.Text -> reply.chunks.joinToString("") { event(JSONObject().put("role", "assistant").put("content", it)) } to "stop"
+            is ChatReply.Text, is ChatReply.PacedText -> {
+                val chunks = if (reply is ChatReply.PacedText) reply.chunks else (reply as ChatReply.Text).chunks
+                chunks.joinToString("") { event(JSONObject().put("role", "assistant").put("content", it)) } to "stop"
+            }
             is ChatReply.Browser -> {
                 val function = JSONObject().put("name", "browser_use").put("arguments", reply.arguments.toString())
                 val use = JSONObject().put("index", 0).put("id", reply.id).put("type", "function").put("function", function)
@@ -149,7 +158,21 @@ internal class LocalOpenAiFixture : AutoCloseable {
                 val page = target?.let(pages::get)
                 requests.add("${request.firstOrNull()} $path")
                 var extraHeaders = "" // nanoMuse: controlled Retry-After for the rate-limit fixture.
+                val redirect = path?.let(redirects::get)
+                var finish: CountDownLatch? = null
+                if (request.firstOrNull() == "GET" && path in stalledPages) {
+                    // Accept the request but never produce a document. Bound the
+                    // wait even if a client neglects to close the connection.
+                    socket.soTimeout = 45_000
+                    try { input.read() } catch (_: SocketTimeoutException) { } catch (_: SocketException) { }
+                    return
+                }
                 val (status, contentType, payload) = when {
+                    request.firstOrNull() == "GET" && redirect != null -> {
+                        require(redirect.startsWith("/tama-") && redirect.none { it == '\r' || it == '\n' })
+                        extraHeaders = "Location: $redirect\r\n"
+                        Triple("302 Found", "text/plain", "")
+                    }
                     request.firstOrNull() == "GET" && page != null -> {
                         if (target in scriptSandboxPages) extraHeaders = "Content-Security-Policy: default-src 'none'; sandbox allow-top-navigation\r\n"
                         Triple("200 OK", "text/html", page)
@@ -192,7 +215,11 @@ internal class LocalOpenAiFixture : AutoCloseable {
                                 Triple("429 Too Many Requests", "application/json",
                                     """{"error":{"message":"Rate limit reached"}}""")
                             }
-                            else -> Triple("200 OK", "text/event-stream", stream(chatScript?.invoke(post) ?: ChatReply.Text(textChunks)))
+                            else -> {
+                                val reply = chatScript?.invoke(post) ?: ChatReply.Text(textChunks)
+                                if (reply is ChatReply.PacedText) finish = reply.finish
+                                Triple("200 OK", "text/event-stream", stream(reply))
+                            }
                         }
                     }
                     else -> Triple("404 Not Found", "application/json", "{\"error\":\"fixture route not found\"}")
@@ -200,7 +227,14 @@ internal class LocalOpenAiFixture : AutoCloseable {
                 val bytes = payload.toByteArray(Charsets.UTF_8)
                 socket.getOutputStream().use { output ->
                     output.write("HTTP/1.1 $status\r\nContent-Type: $contentType; charset=utf-8\r\nContent-Length: ${bytes.size}\r\n${extraHeaders}Connection: close\r\n\r\n".toByteArray(Charsets.US_ASCII)) // nanoMuse: fixture header
-                    output.write(bytes)
+                    finish?.let { gate ->
+                        val first = payload.indexOf("\n\n").let { check(it >= 0); it + 2 }
+                        val offsetInBytes = payload.substring(0, first).toByteArray(Charsets.UTF_8).size
+                        output.write(bytes, 0, offsetInBytes)
+                        output.flush()
+                        check(gate.await(30, TimeUnit.SECONDS)) { "fixture stream was not released" }
+                        output.write(bytes, offsetInBytes, bytes.size - offsetInBytes)
+                    } ?: output.write(bytes)
                     output.flush()
                 }
             }

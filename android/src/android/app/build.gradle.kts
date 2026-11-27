@@ -50,7 +50,10 @@ val tamaPocoEdition = providers.gradleProperty("tamaPocoEdition").orNull ?: "8"
 check(tamaPocoEdition == "8" || (tamaPocoEdition == "9" && tamaPocoEvaluation)) {
     "Select an approved POCO edition only in the isolated arm64 evaluation"
 }
-val tamaPocoWorkflows = if (tamaPocoEdition == "9") listOf("tama-poco-upgrade.yml", "tama-poco-final.yml")
+val integrationWorkflow = "tama-android-integration.yml"
+val tamaPocoIntegration = tamaPocoEvaluation && System.getenv("GITHUB_WORKFLOW_REF") ==
+    "DaniloXPTEAM/tama-v2/.github/workflows/$integrationWorkflow@refs/heads/arena/a4704b56-tama-v2"
+val tamaPocoWorkflows = if (tamaPocoEdition == "9") listOf("tama-poco-upgrade.yml", "tama-poco-final.yml", integrationWorkflow)
     else listOf("tama-poco-evaluation.yml")
 check(!tamaPocoEvaluation || (!tamaHabitatCarePreview && !tamaHabitatCareDeviceQa &&
     providers.gradleProperty("tamaTestInstrumentation").orNull != "true" &&
@@ -158,7 +161,11 @@ android {
         create("tamaTest") {
             initWith(getByName("debug"))
             applicationIdSuffix = ".tamav2test"
-            versionNameSuffix = if (tamaPocoEvaluation) "-teste.$tamaPocoEdition-poco" else "-teste.7"
+            versionNameSuffix = when {
+                tamaPocoIntegration -> "-teste.$tamaPocoEdition-poco-qa"
+                tamaPocoEvaluation -> "-teste.$tamaPocoEdition-poco"
+                else -> "-teste.7"
+            }
             signingConfig = signingConfigs.findByName("tamaPrivateTest") ?: signingConfigs.getByName("debug")
             matchingFallbacks += listOf("debug")
             buildConfigField("boolean", "TAMA_HABITAT_CARE_PREVIEW", includePipCarePreview.toString())

@@ -6,14 +6,28 @@ umask 077
 [[ ${GITHUB_REF:-} == refs/heads/arena/a4704b56-tama-v2 && $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
 
 mode=${1:-reference}
+workflow="$GITHUB_REPOSITORY/.github/workflows"
+integration="$workflow/tama-android-integration.yml@$GITHUB_REF"
+api=35
+image='system-images;android-35;google_apis;x86_64'
 case "$mode" in
     reference) ;;
     poco-clean|poco-upgrade)
-        [[ ${GITHUB_WORKFLOW_REF:-} == "$GITHUB_REPOSITORY/.github/workflows/tama-poco-upgrade.yml@$GITHUB_REF" ||
-           ${GITHUB_WORKFLOW_REF:-} == "$GITHUB_REPOSITORY/.github/workflows/tama-poco-final.yml@$GITHUB_REF" ]]
+        case ${GITHUB_WORKFLOW_REF:-} in
+            "$workflow/tama-poco-upgrade.yml@$GITHUB_REF"|"$workflow/tama-poco-final.yml@$GITHUB_REF") ;;
+            "$integration") [[ "$mode" == poco-clean ]] ;;
+            *) exit 1 ;;
+        esac
         ;;
     poco-functional)
-        [[ ${GITHUB_WORKFLOW_REF:-} == "$GITHUB_REPOSITORY/.github/workflows/tama-poco-final.yml@$GITHUB_REF" ]]
+        [[ ${GITHUB_WORKFLOW_REF:-} == "$workflow/tama-poco-final.yml@$GITHUB_REF" ||
+           ${GITHUB_WORKFLOW_REF:-} == "$integration" ]]
+        ;;
+    poco-api26)
+        [[ ${GITHUB_WORKFLOW_REF:-} == "$integration" ]]
+        api=26
+        image=${TAMA_API26_IMAGE:?}
+        [[ $image == 'system-images;android-26;google_apis;x86_64' || $image == 'system-images;android-26;google_apis;x86' ]]
         ;;
     *) exit 1 ;;
 esac
@@ -25,6 +39,7 @@ work=$(mktemp -d "$RUNNER_TEMP/tama-reference-guest.XXXXXX")
 export ANDROID_AVD_HOME="$work/avd"
 mkdir -- "$ANDROID_AVD_HOME"
 log="$RUNNER_TEMP/tama-reference-boot.log"
+[[ $api != 26 ]] || log="$RUNNER_TEMP/tama-android-26-boot.log"
 phase=KVM
 owns_adb=false
 cleanup() {
@@ -60,7 +75,7 @@ devices=$(timeout 6 adb devices 2>>"$work/adb.log") || boot_fail
 owns_adb=true
 echo 'ADB_EMPTY PASS' >> "$log"
 phase=AVD_CREATE
-timeout 30 avdmanager create avd --force --name "$avd" --package 'system-images;android-35;google_apis;x86_64' \
+timeout 30 avdmanager create avd --force --name "$avd" --package "$image" \
     --device pixel_2 --path "$ANDROID_AVD_HOME/$avd.avd" <<< no > "$work/avd.log" 2>&1 || boot_fail
 config="$ANDROID_AVD_HOME/$avd.avd/config.ini"
 sed -i '/^hw.ramSize[ =]/d; /^vm.heapSize[ =]/d; /^disk.dataPartition.size[ =]/d' "$config" || boot_fail
@@ -116,10 +131,34 @@ PY
     boot_fail
 fi
 echo 'ANDROID_BOOT PASS' >> "$log"
-printf '::notice title=Reference emulator boot::Android 15 completed boot. Checking guest identity and fence.\n'
+printf '::notice title=Reference emulator boot::API %s completed boot. Checking guest identity and fence.\n' "$api"
 case "$mode" in
     reference) bash scripts/android/tama-reference-emulator.sh ;;
     poco-functional) TAMA_REFERENCE_SUITE=poco-functional APP_SOURCE="$GITHUB_SHA" bash scripts/android/tama-reference-emulator.sh ;;
     poco-clean) bash scripts/android/tama-poco-smoke.sh ;;
+    poco-api26)
+        [[ $(timeout 8 adb -s "$serial" shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
+        [[ $(timeout 8 adb -s "$serial" shell getprop ro.build.version.sdk | tr -d '\r') == 26 ]]
+        host_abi=$(timeout 8 adb -s "$serial" shell getprop ro.product.cpu.abi | tr -d '\r')
+        abi64=$(timeout 8 adb -s "$serial" shell getprop ro.product.cpu.abilist64 | tr -d '\r')
+        bridge=$(timeout 8 adb -s "$serial" shell getprop ro.dalvik.vm.native.bridge | tr -d '\r')
+        [[ $host_abi == x86 || $host_abi == x86_64 ]]
+        [[ $abi64 =~ ^[a-zA-Z0-9_,.-]*$ && $bridge =~ ^[a-zA-Z0-9_.-]*$ ]]
+        receipt="$RUNNER_TEMP/tama-integration-evidence/api26.txt"
+        printf 'android_api=26\ncpu_abi=%s\nabi64=%s\nbridge=%s\ncandidate_sha256=%s\n' \
+            "$host_abi" "${abi64:-none}" "${bridge:-none}" "$TAMA_EVAL_SHA256" > "$receipt"
+        if [[ ,$abi64, != *,arm64-v8a,* || ! $bridge =~ ^[a-zA-Z0-9_.-]+\.so$ ]]; then
+            echo 'result=blocked_no_arm64_translation_install_not_attempted' >> "$receipt"
+            echo '::notice title=API 26 compatibility::No arm64-v8a native bridge on the booted image. No substitute APK or forced installation.'
+            exit 3
+        fi
+        if TAMA_QA_API=26 bash scripts/android/tama-poco-smoke.sh; then
+            echo 'result=clean_pass' >> "$receipt"
+        else
+            status=$?
+            printf 'result=clean_failed\nexit=%s\n' "$status" >> "$receipt"
+            exit "$status"
+        fi
+        ;;
     poco-upgrade) bash scripts/android/tama-poco-smoke.sh upgrade ;;
 esac

@@ -10,12 +10,16 @@ refuse_guest() {
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REPOSITORY:-} == DaniloXPTEAM/tama-v2 ]] || refuse_guest 'Unexpected runner'
 [[ ${GITHUB_REF:-} == refs/heads/arena/a4704b56-tama-v2 ]] || refuse_guest 'Unexpected branch'
 suite=${TAMA_REFERENCE_SUITE:-}
+integration=false
 case "$suite" in
     editor|browser|normal|chat-follow|photo-queue|smoke) ;;
     poco-functional)
-        [[ ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_WORKFLOW_REF:-} == \
-            "$GITHUB_REPOSITORY/.github/workflows/tama-poco-final.yml@$GITHUB_REF" ]] \
-            || refuse_guest 'Unexpected POCO functional workflow'
+        [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]] || refuse_guest 'Unexpected POCO runner'
+        case ${GITHUB_WORKFLOW_REF:-} in
+            "$GITHUB_REPOSITORY/.github/workflows/tama-poco-final.yml@$GITHUB_REF") ;;
+            "$GITHUB_REPOSITORY/.github/workflows/tama-android-integration.yml@$GITHUB_REF") integration=true ;;
+            *) refuse_guest 'Unexpected POCO functional workflow' ;;
+        esac
         [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]] || refuse_guest 'Unexpected POCO commit'
         ;;
     *) refuse_guest 'Unexpected test suite' ;;
@@ -262,7 +266,7 @@ run_public_browser() (
 case "$suite" in
     smoke)
         install_pair tamaTest "$target"
-        run_test "$target" "$base.PocoEvaluationSmokeInstrumentedTest" test-smoke \
+        run_test "$target" "$base.PocoEvaluationSmokeInstrumentedTest#openChatProfileAvatarSettingsAndHabitat" test-smoke \
             -e tama_poco_fenced true -e tama_pre_delivery_smoke true
         adb_guest logcat -d -b main -s -v raw TamaPocoSmoke:I | \
             awk '/^(WELCOME|LOCAL_SETUP|CHAT|EDITOR_TWO_REFERENCES|EDITOR_PENDING|EDITOR_DIALOG|EDITOR_CONFIRM|HOME_TABS|PROFILE_AND_AVATAR|SETTINGS|HABITAT_PIP|HABITAT_EXPAND|HABITAT_FEED) (START|PASS|FAIL)$/ { print }' \
@@ -294,6 +298,16 @@ case "$suite" in
         reverse=$(adb_guest reverse --list) || exit 1
         [[ -z "$reverse" ]] || exit 1
         copy_evidence "$target" browser-public-steps.log
+        if [[ "$integration" == true ]]; then
+            for entry in 'browser-empty:emptyDocumentDoesNotUseItsTitleAsEvidence' \
+                'browser-redirect:sameOriginRedirectUsesTheFinalDocument' 'browser-timeout:stalledDocumentDoesNotBecomeARead' \
+                'browser-stop:browserStopFinishesWithoutWaitingForTheNavigationTimeout' \
+                'browser-tab:aMissingTabDoesNotReadTheSelectedTab'; do
+                name=${entry%%:*}
+                run_test "$target" "$base.BrowserChatInstrumentedTest#${entry#*:}" "$name"
+                copy_evidence "$target" "$name-steps.log"
+            done
+        fi
         if [[ "$suite" == poco-functional ]]; then
             run_test "$target" "$base.MultiReferenceEditInstrumentedTest#earlierChatPhotoAndQueuedEditsHaveSeparateApprovals" reference-gallery
             copy_evidence "$target" reference-gallery-steps.log
@@ -375,7 +389,9 @@ check_fence
 echo 'egress_fence_after_tests=pass' >> "$out/device.log"
 if [[ "$suite" == poco-functional && "$fail" == 0 ]]; then
     [[ -z $(adb_guest reverse --list) && -z $(adb forward --list) ]]
-    printf 'browser=5/5; editor=2/2; habitat=3/3; sha256=%s\n' "$TAMA_EVAL_SHA256" \
+    browser=5
+    [[ "$integration" != true ]] || browser=10
+    printf 'browser=%s/%s; editor=2/2; habitat=3/3; sha256=%s\n' "$browser" "$browser" "$TAMA_EVAL_SHA256" \
         > "${TAMA_EVAL_APK%/*}/functional-receipt.txt"
 fi
 exit "$fail"

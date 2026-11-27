@@ -27,6 +27,7 @@ jobs:
       ${{ !contains(github.event.head_commit.message, '[reference-previews-only]')
           && !contains(github.event.head_commit.message, '[tama-poco-upgrade]')
           && !contains(github.event.head_commit.message, '[tama-poco-final]')
+          && !contains(github.event.head_commit.message, '[tama-android-integration]')
           && !contains(github.event.head_commit.message, '[tama-pip-p1]')
           && !contains(github.event.head_commit.message, '[tama-world-f1]') }}
     runs-on: ubuntu-24.04

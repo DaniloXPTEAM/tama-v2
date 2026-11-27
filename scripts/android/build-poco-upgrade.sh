@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the two arm64 packages only in the private, no-upload validation job.
+# Build the signed arm64 package(s) only in an authorized private runner.
 set +x
 set -euo pipefail
 umask 077
@@ -9,7 +9,8 @@ umask 077
 mode=${1:?Select candidate or baseline}
 case ${GITHUB_WORKFLOW_REF:-} in
     "$GITHUB_REPOSITORY/.github/workflows/tama-poco-upgrade.yml@$GITHUB_REF") [[ "$mode" == candidate || "$mode" == baseline ]] ;;
-    "$GITHUB_REPOSITORY/.github/workflows/tama-poco-final.yml@$GITHUB_REF") [[ "$mode" == candidate ]] ;;
+    "$GITHUB_REPOSITORY/.github/workflows/tama-poco-final.yml@$GITHUB_REF"|\
+    "$GITHUB_REPOSITORY/.github/workflows/tama-android-integration.yml@$GITHUB_REF") [[ "$mode" == candidate ]] ;;
     *) exit 1 ;;
 esac
 root=$(git rev-parse --show-toplevel)

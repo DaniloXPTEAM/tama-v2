@@ -93,7 +93,11 @@ def test_edition_requires_the_matching_code_and_name():
 
     assert AUDIT["verify_edition"](badging(531, 8), 8) == (531, "1.0.9-tama.1-teste.8-poco")
     assert AUDIT["verify_edition"](badging(532, 9), 9) == (532, "1.0.9-tama.1-teste.9-poco")
-    for wrong in (badging(531, 8), badging(531, 9), badging(532, 8), badging(530, 9)):
+    qa = badging(532, 9).replace("-poco'", "-poco-qa'")
+    assert AUDIT["verify_edition"](qa, 9, qa=True) == (532, "1.0.9-tama.1-teste.9-poco-qa")
+    with pytest.raises(ValueError, match="Unexpected personal evaluation version"):
+        AUDIT["verify_edition"](badging(532, 9), 9, qa=True)
+    for wrong in (badging(531, 8), badging(531, 9), badging(532, 8), badging(530, 9), qa):
         with pytest.raises(ValueError, match="Unexpected personal evaluation version"):
             AUDIT["verify_edition"](wrong, 9)
 

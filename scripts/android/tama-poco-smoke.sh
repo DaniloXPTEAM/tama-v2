@@ -8,6 +8,8 @@ trap 'printf "::error title=POCO smoke::Interrupted at %s (line %s). No upload.\
 [[ ${GITHUB_REPOSITORY:-} == DaniloXPTEAM/tama-v2 && ${GITHUB_REF:-} == refs/heads/arena/a4704b56-tama-v2 ]]
 mode=${1:-clean}
 workflow_prefix="$GITHUB_REPOSITORY/.github/workflows"
+integration=false
+api=35
 case "${GITHUB_WORKFLOW_REF:-}" in
     "$workflow_prefix/tama-poco-evaluation.yml@$GITHUB_REF")
         [[ "$mode" == clean ]]
@@ -16,6 +18,13 @@ case "${GITHUB_WORKFLOW_REF:-}" in
     "$workflow_prefix/tama-poco-upgrade.yml@$GITHUB_REF"|"$workflow_prefix/tama-poco-final.yml@$GITHUB_REF")
         [[ "$mode" == clean || "$mode" == upgrade ]]
         editor=true
+        ;;
+    "$workflow_prefix/tama-android-integration.yml@$GITHUB_REF")
+        [[ "$mode" == clean ]]
+        integration=true
+        editor=true
+        api=${TAMA_QA_API:-35}
+        [[ $api == 35 || $api == 26 ]]
         ;;
     *) exit 1 ;;
 esac
@@ -32,8 +41,9 @@ trap 'rm -rf -- "$raw"' EXIT
 adb_guest() { timeout 45 adb -s "$serial" "$@"; }
 property() { adb_guest shell getprop "$1" | tr -d '\r'; }
 [[ $(adb devices | awk 'NR > 1 && NF {print $1, $2}') == "$serial device" ]]
-[[ $(property ro.kernel.qemu) == 1 && $(property ro.build.version.sdk) == 35 ]]
-[[ $(property ro.product.cpu.abi) == x86_64 ]]
+[[ $(property ro.kernel.qemu) == 1 && $(property ro.build.version.sdk) == "$api" ]]
+arch=$(property ro.product.cpu.abi)
+[[ $arch == x86_64 || ( $api == 26 && $arch == x86 ) ]]
 abi64=$(property ro.product.cpu.abilist64)
 bridge=$(property ro.dalvik.vm.native.bridge)
 [[ ,$abi64, == *,arm64-v8a,* && $abi64 =~ ^[a-zA-Z0-9_,.-]+$ ]]
@@ -58,7 +68,7 @@ fence
 packages=$(adb_guest shell pm list packages -u | tr -d '\r')
 ! grep -Eq '^package:ai\.tama\.assistant(\.|$)' <<< "$packages" || { echo '::error::Guest is not clean.'; exit 1; }
 adb_guest shell 'settings put system screen_off_timeout 2147483647 && svc power stayon true && input keyevent 224 && wm dismiss-keyguard' > "$raw/display.log" 2>&1
-printf '::notice title=POCO test guest::API=35 arch=x86_64 abi64=%s bridge=%s clean=true IPv4/IPv6=loopback-only\n' "$abi64" "$bridge"
+printf '::notice title=POCO test guest::API=%s arch=%s abi64=%s bridge=%s clean=true IPv4/IPv6=loopback-only\n' "$api" "$arch" "$abi64" "$bridge"
 
 run_upgrade_probe() {
     local method="$1" status=0
@@ -161,14 +171,20 @@ adb_guest shell pidof "$pkg" > "$raw/pid"
 [[ $(<"$raw/pid") =~ ^[0-9]+$ ]]
 fence
 
+run_smoke() {
+    local method="$1" result="$2" status=0
+    timeout 400 adb -s "$serial" shell am instrument -w -r -e tama_isolated true -e tama_poco_fenced true \
+        -e tama_editor_smoke "$editor" -e tama_integration_qa "$integration" \
+        -e class "io.github.nanomuse.isolated.PocoEvaluationSmokeInstrumentedTest#$method" \
+        "$test_pkg/androidx.test.runner.AndroidJUnitRunner" > "$raw/$result" 2>&1 || status=$?
+    printf '%s\n' "$status" > "$raw/$result.exit"
+}
+
 stage=instrumentation
-status=0
-timeout 400 adb -s "$serial" shell am instrument -w -r -e tama_isolated true -e tama_poco_fenced true -e tama_editor_smoke "$editor" \
-    -e class io.github.nanomuse.isolated.PocoEvaluationSmokeInstrumentedTest \
-    "$test_pkg/androidx.test.runner.AndroidJUnitRunner" > "$raw/instrument" 2>&1 || status=$?
+run_smoke openChatProfileAvatarSettingsAndHabitat instrument
 adb_guest logcat -d -b main -s -v raw TamaPocoSmoke:I > "$raw/steps"
 adb_guest logcat -d -b events -b crash -v brief > "$raw/health"
-python3 - "$raw" "$status" "$pkg" "$editor" <<'PY'
+python3 - "$raw" "$(<"$raw/instrument.exit")" "$pkg" "$editor" "$integration" <<'PY'
 import re
 import sys
 from pathlib import Path
@@ -178,11 +194,15 @@ steps = ('WELCOME', 'DEBUG_RPC_OFF', 'LOCAL_SETUP', 'CHAT')
 if sys.argv[4] == 'true':
     steps += ('EDITOR_TWO_REFERENCES',)
 steps += ('HOME_TABS', 'PROFILE_AND_AVATAR', 'SETTINGS', 'HABITAT_PIP', 'HABITAT_EXPAND', 'HABITAT_FEED')
+if sys.argv[5] == 'true':
+    steps += ('CHAT_STREAM_STORE',)
 expected = [f'{step} {phase}' for step in steps for phase in ('START', 'PASS')]
 lines = (root/'steps').read_text(errors='replace').splitlines()
 records = [line for line in lines if line in expected]
 print('::notice title=POCO smoke steps::' + '; '.join(records))
 anchors = ('WELCOME', 'CHAT', 'PROFILE', 'AVATAR', 'SETTINGS', 'HABITAT_PIP', 'HABITAT_FEED')
+if sys.argv[5] == 'true':
+    anchors += ('CHAT_STREAM_STORE',)
 frames, frame_receipts, chat_receipts = [], [], []
 for line in lines:
     match = re.fullmatch(r'FRAME (' + '|'.join(anchors) + r') '
@@ -210,6 +230,9 @@ passed = (status == '0' and len(re.findall(r'^OK \(1 test\)\s*$', raw, re.M)) ==
           and not re.search(r'^INSTRUMENTATION_FAILED|^INSTRUMENTATION_RESULT: shortMsg=|'
                             r'^INSTRUMENTATION_STATUS_CODE: -[1-4]\b', raw, re.M)
           and records == expected and frames == [(anchor, True) for anchor in anchors] and count == 0)
+if passed and sys.argv[5] == 'true':
+    assert lines.count('LOOPBACK_STREAM_PARTIAL PASS') == 1
+    (root/'clean-steps.txt').write_text('\n'.join(records + frame_receipts + chat_receipts + ['LOOPBACK_STREAM_PARTIAL PASS']) + '\n')
 if not passed:
     causes = re.findall(r'^(?:INSTRUMENTATION_STATUS: stack=|Caused by: )([\w.$]{1,120})(?::|$)', raw, re.M)
     frames = re.findall(r'^\s*at (io\.github\.nanomuse\.isolated\.PocoEvaluationSmoke[\w.$]*'
@@ -221,6 +244,65 @@ PY
 fence
 checkpoints=10
 [[ "$editor" != true ]] || checkpoints=11
+receipt_name=smoke-receipt.txt
+if [[ "$integration" == true ]]; then
+    checkpoints=$((checkpoints+1))
+    out="$RUNNER_TEMP/tama-integration-evidence"
+    stage=process-stop-reopen
+    adb_guest shell am force-stop "$pkg" > "$raw/force-stop" 2>&1
+    # Do not clear, uninstall or install a replacement. The next probe checks
+    # its PID against the writer, data loaded through Room and the rendered UI.
+    [[ -z $(adb_guest shell "pidof $pkg || true" | tr -d '\r') ]]
+    fence
+    adb_guest logcat -b main -c >/dev/null
+    run_smoke integrationReopensThePersistedStreamAndCareAfterProcessStop restore
+    adb_guest logcat -d -b main -s -v raw TamaPocoSmoke:I > "$raw/reopen-steps"
+    adb_guest logcat -d -b events -b crash -v brief > "$raw/health"
+    python3 - "$raw" "$pkg" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+root, package = Path(sys.argv[1]), sys.argv[2]
+raw = (root/'restore').read_text(errors='replace')
+health = (root/'health').read_text(errors='replace')
+steps = (root/'reopen-steps').read_text(errors='replace')
+if ((root/'restore.exit').read_text().strip() != '0' or len(re.findall(r'^OK \(1 test\)\s*$', raw, re.M)) != 1
+    or re.search(r'^INSTRUMENTATION_FAILED|^INSTRUMENTATION_RESULT: shortMsg=|^INSTRUMENTATION_STATUS_CODE: -[1-4]\b', raw, re.M)
+    or not re.search(r'^FRAME REOPENED pass \d{1,5}x\d{1,5} low=\d{1,3} high=\d{1,3}$', steps, re.M)
+    or any(re.search(r'am_(?:anr|crash)\b|FATAL EXCEPTION|Process:', line) and package in line
+           for line in health.splitlines())):
+    for line in dict.fromkeys(re.findall(r'PocoEvaluationSmokeInstrumentedTest\.kt:\d{1,5}', raw)[:8]):
+        print('::notice title=QA reopen failure frame::' + line)
+    raise SystemExit('The persisted stream and care were not proved after process stop.')
+PY
+    fence
+    [[ -z $(adb_guest reverse --list) && -z $(adb forward --list) ]]
+    printf -v process 'api=%s; process_stop=pass; room_stream_reopened=pass; habitat_care_reopened=pass; sha256=%s' "$api" "$sha"
+    echo "::notice title=TAMA QA restart::$process"
+    printf '%s\n' "$process" > "$out/reopen-api$api.txt"
+    cp -- "$raw/clean-steps.txt" "$out/clean-api$api.txt"
+    stage=screenshot-receipts
+    for name in habitat stream reopened; do
+        path="$raw/$name.png"
+        if adb_guest shell -T run-as "$pkg" cat "cache/qa-$name.png" > "$path" 2>/dev/null; then
+            python3 - "$path" "$out/api$api-$name.png" <<'PY'
+import struct
+import sys
+from pathlib import Path
+
+source, destination = map(Path, sys.argv[1:])
+if 45 <= source.stat().st_size <= 4_000_000:
+    data = source.read_bytes()
+    if (data.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+        and all(1 <= n <= 4096 for n in struct.unpack(">II", data[16:24]))
+        and data.endswith(b"\x00\x00\x00\x00IEND\xaeB`\x82")):
+        destination.write_bytes(data)
+PY
+        fi
+    done
+    receipt_name="smoke-api$api.txt"
+fi
 printf -v complete 'launch=pass; junit=1/1; checkpoints=%s/%s; screen_samples=pass; app_crash_anr_markers=0; guest_egress=loopback-only; sha256=%s' "$checkpoints" "$checkpoints" "$sha"
-printf '%s\n%s\n' "$installed" "$complete" > "${apk%/*}/smoke-receipt.txt"
+printf '%s\n%s\n' "$installed" "$complete" > "${apk%/*}/$receipt_name"
 printf '::notice title=POCO smoke complete::%s\n' "$complete"

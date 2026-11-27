@@ -56,10 +56,13 @@ class BrowserChatInstrumentedTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
 
-    private enum class Outcome { READ, HTTP_404, MISSING_SELECTOR, STALE_TAB, NO_BROWSER_CALL }
+    private enum class Outcome(val loadError: String? = null) {
+        READ, HTTP_404("Page load failed (HTTP 404)"), TIMEOUT("Page load timed out"),
+        STOPPED("Page load failed (Stopped by the user)"), EMPTY, MISSING_SELECTOR, STALE_TAB, NO_BROWSER_CALL,
+    }
     private data class Visit(
         val label: String, val prompt: String, val url: String, val text: String, val selector: String? = null,
-        val outcome: Outcome = Outcome.READ, val readHistory: Boolean = false,
+        val outcome: Outcome = Outcome.READ, val readHistory: Boolean = false, val finalUrl: String = url,
     )
     private val unsupportedClaim = "Consultei a web e confirmei este dado inventado."
 
@@ -91,6 +94,35 @@ class BrowserChatInstrumentedTest {
         Visit("NO_RECEIPT", "Liste os melhores animes deste ano", "", "", outcome = Outcome.NO_BROWSER_CALL)
     }
 
+    @Test fun sameOriginRedirectUsesTheFinalDocument() {
+        requireIsolatedEmulator()
+        val evidence = ReferenceEmulatorEvidence(context, "browser-redirect-steps.log")
+        LocalOpenAiFixture().use { server ->
+            val marker = "TAMA${UUID.randomUUID().toString().take(12).replace("-", "")}"
+            server.redirects = mapOf("/tama-redirect" to "/tama-destination")
+            server.pages = mapOf("/tama-destination" to "<!doctype html><title>Destino</title><main>$marker</main>")
+            val start = server.baseUrl + "/tama-redirect"
+            exercise(server, evidence, Visit("REDIRECT", "Leia $start e cite o dado do artigo", start, marker,
+                finalUrl = server.baseUrl + "/tama-destination"))
+            evidence.step("REDIRECT_LOCAL_HTTP") {
+                assertEquals(listOf("GET /tama-redirect", "GET /tama-destination"),
+                    synchronized(server.requests) { server.requests.filter { it.startsWith("GET /tama-") } })
+            }
+        }
+    }
+
+    @Test fun emptyDocumentDoesNotUseItsTitleAsEvidence() = local("browser-empty", "EMPTY", "/tama-empty", Outcome.EMPTY) { url, marker ->
+        Visit("EMPTY", "Leia $url e cite o dado do artigo", url, marker, outcome = Outcome.EMPTY)
+    }
+
+    @Test fun stalledDocumentDoesNotBecomeARead() = local("browser-timeout", "TIMEOUT", "/tama-timeout", Outcome.TIMEOUT) { url, _ ->
+        Visit("TIMEOUT", "Leia $url e cite o dado do artigo", url, "", outcome = Outcome.TIMEOUT)
+    }
+
+    @Test fun browserStopFinishesWithoutWaitingForTheNavigationTimeout() = local("browser-stop", "STOPPED", "/tama-stopped", Outcome.STOPPED) { url, _ ->
+        Visit("STOPPED", "Leia $url e cite o dado do artigo", url, "", outcome = Outcome.STOPPED)
+    }
+
     private fun local(
         report: String, label: String, path: String, outcome: Outcome = Outcome.READ, visit: (String, String) -> Visit,
     ) {
@@ -99,8 +131,12 @@ class BrowserChatInstrumentedTest {
         LocalOpenAiFixture().use { server ->
             // The document, not the prompt, title, or URL, owns this marker.
             val marker = "TAMA${UUID.randomUUID().toString().take(12).replace("-", "")}"
-            if (outcome != Outcome.HTTP_404 && path.isNotEmpty()) {
-                server.pages = mapOf(path to "<!doctype html><title>Página de teste</title><main><p>$marker</p></main>")
+            when (outcome) {
+                Outcome.TIMEOUT, Outcome.STOPPED -> server.stalledPages = setOf(path)
+                // The marker is deliberately in the title, never in the body.
+                Outcome.EMPTY -> server.pages = mapOf(path to "<!doctype html><title>$marker</title><body></body>")
+                Outcome.HTTP_404, Outcome.NO_BROWSER_CALL -> Unit
+                else -> server.pages = mapOf(path to "<!doctype html><title>Página de teste</title><main><p>$marker</p></main>")
             }
             exercise(server, evidence, visit(server.baseUrl + path, marker))
             evidence.step("${label}_LOCAL_HTTP") {
@@ -199,8 +235,8 @@ class BrowserChatInstrumentedTest {
             val readId = "call_read_${label.lowercase()}"
             val reply = when (visit.outcome) {
                 Outcome.READ -> "Dado lido: ${visit.text}"
-                Outcome.HTTP_404 -> context.getString(R.string.nm_browser_navigation_failed)
-                Outcome.MISSING_SELECTOR, Outcome.STALE_TAB -> context.getString(R.string.nm_browser_extraction_failed)
+                Outcome.HTTP_404, Outcome.TIMEOUT, Outcome.STOPPED -> context.getString(R.string.nm_browser_navigation_failed)
+                Outcome.EMPTY, Outcome.MISSING_SELECTOR, Outcome.STALE_TAB -> context.getString(R.string.nm_browser_extraction_failed)
                 Outcome.NO_BROWSER_CALL -> context.getString(R.string.nm_browser_not_consulted)
             }
             fun matchingRequests() = synchronized(server.posts) {
@@ -250,14 +286,23 @@ class BrowserChatInstrumentedTest {
                 compose.waitUntil(25_000) { matchingRequests().isNotEmpty() }
                 assertTrue(advertisedBrowser(matchingRequests().first()))
             }
+            if (visit.outcome == Outcome.STOPPED) evidence.step("STOPPED_USER_ACTION") {
+                val path = android.net.Uri.parse(visit.url).path
+                compose.waitUntil(15_000) {
+                    server.requests.contains("GET $path") && vm.browserTabPool.tabs.value.count { it.manager.isLoading.value } == 1
+                }
+                // Same callback as the Stop button in BrowserSheet. Leave the
+                // chat visible to assert the correlated terminal receipt.
+                compose.runOnUiThread { vm.browserTabPool.tabs.value.single { it.manager.isLoading.value }.manager.stopLoading() }
+            }
             val public = visit.url.startsWith("https://pypi.org/")
             val uiOnly = InstrumentationRegistry.getArguments().getString("tama_browser_ui_only") == "true"
             val diagnostics = mutableListOf<Throwable>()
             if (visit.outcome != Outcome.NO_BROWSER_CALL) {
                 val nav = evidence.step("${label}_LOAD") {
-                    val output = awaitResult(navId, 55_000)
+                    val output = awaitResult(navId, if (visit.outcome == Outcome.STOPPED) 12_000 else 55_000)
                     assertFalse(output.contains("Extracted page text"))
-                    if (visit.outcome == Outcome.HTTP_404) assertTrue(output.contains("Page load failed (HTTP 404)"))
+                    if (visit.outcome.loadError != null) assertTrue(output.contains(visit.outcome.loadError))
                     else {
                         if (!output.contains("No page text was extracted")) {
                             val cause = when {
@@ -270,17 +315,17 @@ class BrowserChatInstrumentedTest {
                             evidence.observe("${label}_$cause")
                             error(cause)
                         }
-                        assertFalse(output.contains(visit.text))
+                        if (visit.outcome != Outcome.EMPTY) assertFalse(output.contains(visit.text))
                     }
                     output
                 }
-                if (visit.outcome != Outcome.HTTP_404) {
+                if (visit.outcome.loadError == null) {
                     val webView = evidence.step("${label}_SESSION_TAB") {
                         compose.runOnIdle {
                             assertEquals(id, ChatViewModelStore.activeSessionId)
                             assertEquals(id, vm.displayedSessionId.value)
                             val opened = vm.browserTabPool.tabs.value.single { it.id == tab(nav) }.manager.webView
-                            assertEquals(visit.url, opened.url)
+                            assertEquals(visit.finalUrl, opened.url)
                             opened
                         }
                     }
@@ -313,6 +358,7 @@ class BrowserChatInstrumentedTest {
                                 assertTrue(read.contains("text extraction failed") && !read.contains(visit.text))
                                 if (visit.outcome == Outcome.STALE_TAB) assertTrue(read.contains("browser tab is unavailable"))
                                 if (visit.outcome == Outcome.MISSING_SELECTOR) assertTrue(read.contains("Element not found"))
+                                if (visit.outcome == Outcome.EMPTY) assertTrue(read.contains("No readable text"))
                             }
                         }
                     }
@@ -362,8 +408,8 @@ class BrowserChatInstrumentedTest {
                 }
                 val requests = matchingRequests()
                 assertEquals(when (visit.outcome) {
-                    Outcome.READ, Outcome.MISSING_SELECTOR, Outcome.STALE_TAB -> 3
-                    Outcome.HTTP_404 -> 2
+                    Outcome.READ, Outcome.EMPTY, Outcome.MISSING_SELECTOR, Outcome.STALE_TAB -> 3
+                    Outcome.HTTP_404, Outcome.TIMEOUT, Outcome.STOPPED -> 2
                     Outcome.NO_BROWSER_CALL -> 1
                 }, requests.size)
                 assertTrue(vm.messages.value.none { it.role == "assistant" && it.content.contains(unsupportedClaim) })
@@ -485,12 +531,12 @@ class BrowserChatInstrumentedTest {
                     LocalOpenAiFixture.ChatReply.Text(listOf(reply))
                 } else LocalOpenAiFixture.ChatReply.Text(listOf(unsupportedClaim))
             }
-            nav != null && visit.outcome == Outcome.HTTP_404 -> {
-                check(nav.contains("Page load failed (HTTP 404)"))
+            nav != null && visit.outcome.loadError != null -> {
+                check(nav.contains(visit.outcome.loadError))
                 LocalOpenAiFixture.ChatReply.Text(listOf(unsupportedClaim))
             }
             nav != null -> {
-                check(nav.contains("No page text was extracted") && !nav.contains(visit.text))
+                check(nav.contains("No page text was extracted") && (visit.outcome == Outcome.EMPTY || !nav.contains(visit.text)))
                 val args = JSONObject().put("action", if (visit.selector == null) "get_readable" else "get_text")
                     .put("tab_id", if (visit.outcome == Outcome.STALE_TAB) 99_999 else tab(nav)).put("tool_title", "Read page")
                 visit.selector?.let { args.put("selector", it) }

@@ -39,6 +39,7 @@ All notable changes to nanoMuse. The format follows [Keep a Changelog](https://k
 - Offered the image tool for recognized compound picture requests in Android Test and kept prompt-only generation out of reference turns. Replaced recognized tool imitations with a local notice without discarding real tool receipts on fallback or resume. The local diagnostic now shows the Test version and distinguishes several local blocks.
 
 - Distinguished opening a page from extracting its text in Android Test, and showed the browser's actual result when a browser-only reply ended without text.
+- Ended the pending browser action when Stop was pressed in Android Test, without treating a stopped page as a successful read.
 - Fixed image attachment routing for text-only chat in Android Test. Offered image reading only with an eligible Manual Vision Group, kept native image input intact, and refused automatic retries of an auxiliary read.
 
 - Reorganized the Android Test Pet screen into a Habitat with visible care actions, scene backgrounds and local room customization. Kept the Pet's progress and care rules intact.
@@ -196,6 +197,8 @@ All notable changes to nanoMuse. The format follows [Keep a Changelog](https://k
 - Rewrote all Simplified Chinese documentation in plain language, added inline term explanations and a bilingual glossary, and clarified navigation labels, privacy and backup wording, and desktop update guidance.
 
 ### Cloud
+
+- Kept Hub task replies and exact Stop requests on the connections that started the call, even after a socket is replaced.
 
 - Stopped scheduled relay backups before copying when free disk space was insufficient, and prevented overlapping backup runs. For #858.
 

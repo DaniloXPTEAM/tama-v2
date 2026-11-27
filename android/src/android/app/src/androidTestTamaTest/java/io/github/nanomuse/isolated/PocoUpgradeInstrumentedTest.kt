@@ -9,6 +9,7 @@ import ai.tama.pet.HabitatRug
 import ai.tama.pricing.ModelCostGuard
 import android.content.Context
 import android.graphics.BitmapFactory
+import androidx.core.content.pm.PackageInfoCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.openminis.app.MinisApp
@@ -53,7 +54,7 @@ class PocoUpgradeInstrumentedTest {
         assertEquals("true", InstrumentationRegistry.getArguments().getString("tama_poco_fenced"))
         assertEquals("ai.tama.assistant.tamav2test", context.packageName)
         @Suppress("DEPRECATION")
-        assertEquals(version, context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode)
+        assertEquals(version, PackageInfoCompat.getLongVersionCode(context.packageManager.getPackageInfo(context.packageName, 0)))
         assertFalse(ModelCostGuard.permits())
         withTimeout(45_000) { while (!app.subsystemsReady()) delay(50) }
     }

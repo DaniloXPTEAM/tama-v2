@@ -8,8 +8,10 @@ import ai.tama.pet.PetClipVisibleKey
 import ai.tama.pricing.ModelCostGuard
 import ai.tama.providers.ProviderEndpoints
 import ai.tama.router.AutoModelStore
+import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import androidx.compose.ui.semantics.Role
@@ -53,6 +55,7 @@ import com.openminis.app.ui.chat.InputAttachment
 import com.openminis.app.ui.chat.TEST_REFERENCE_ALLOW_ONCE
 import com.openminis.app.ui.chat.addAttachment
 import io.github.nanomuse.avatar.ImageGen
+import io.github.nanomuse.home.MainChat
 import io.github.nanomuse.pet.PetCareAction
 import io.github.nanomuse.pet.PetStore
 import io.github.nanomuse.ui.onboarding.FirstRunSetup
@@ -60,12 +63,16 @@ import java.io.File
 import java.net.ConnectException
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.CountDownLatch
+import kotlinx.coroutines.runBlocking
 import kotlin.math.ceil
 import kotlin.math.floor
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.BeforeClass
 import org.junit.Rule
 import org.junit.Test
@@ -76,6 +83,12 @@ import org.junit.runner.RunWith
 class PocoEvaluationSmokeInstrumentedTest {
     companion object {
         private fun preDeliveryGuest() = InstrumentationRegistry.getArguments().getString("tama_pre_delivery_smoke") == "true"
+        private fun integrationGuest() = InstrumentationRegistry.getArguments().getString("tama_integration_qa") == "true"
+        private const val QA_PROMPT = "Conversa local de verificação: FOLHA AZUL."
+        private const val QA_PARTIAL = "Recebi a folha"
+        private const val QA_REST = " azul, número "
+        private const val QA_END = "37."
+        private const val QA_REPLY = QA_PARTIAL + QA_REST + QA_END
 
         @BeforeClass @JvmStatic fun preflight() {
             requireIsolatedEmulator()
@@ -150,7 +163,7 @@ class PocoEvaluationSmokeInstrumentedTest {
         Log.i("TamaPocoSmoke", "$name PASS")
     }
 
-    private fun visibleFrame(name: String, anchor: SemanticsMatcher, unmerged: Boolean = false) {
+    private fun visibleFrame(name: String, anchor: SemanticsMatcher, unmerged: Boolean = false, screenshot: String? = null) {
         displayed(anchor, unmerged)
         val activity = compose.activity
         val deadline = SystemClock.uptimeMillis() + 12_000
@@ -188,6 +201,22 @@ class PocoEvaluationSmokeInstrumentedTest {
                     else {
                         val contrast = pocoFrameContrast(width, height) { col, row -> image.getPixel(left + col, top + row) }
                         val status = if (contrast.visible) "pass" else "no_contrast"
+                        if (contrast.visible && screenshot != null && integrationGuest()) {
+                            // Capture the app window only, excluding system surfaces.
+                            val x0 = x.coerceIn(0, image.width - 1)
+                            val y0 = y.coerceIn(0, image.height - 1)
+                            val (rightEdge, bottomEdge) = compose.runOnUiThread {
+                                (x + activity.window.decorView.width) to (y + activity.window.decorView.height)
+                            }
+                            val cropped = Bitmap.createBitmap(image, x0, y0,
+                                rightEdge.coerceIn(x0 + 1, image.width) - x0,
+                                bottomEdge.coerceIn(y0 + 1, image.height) - y0)
+                            try {
+                                File(target.cacheDir, "qa-$screenshot.png").outputStream().use {
+                                    check(cropped.compress(Bitmap.CompressFormat.PNG, 100, it))
+                                }
+                            } finally { if (cropped !== image) cropped.recycle() }
+                        }
                         "$status ${width}x$height low=${contrast.low} high=${contrast.high}"
                     }
                 } finally {
@@ -421,10 +450,79 @@ class PocoEvaluationSmokeInstrumentedTest {
                 // Return to the actor after the button's scroll. The receipt above is distinct
                 // from a presentation claim: this smoke is not a timing measurement.
                 compose.onNodeWithTag("habitat_scene").performScrollTo().assertIsDisplayed()
-                visibleFrame("HABITAT_FEED", idlePip, unmerged = true)
+                visibleFrame("HABITAT_FEED", idlePip, unmerged = true, screenshot = "habitat")
                 back()
                 displayed(icon(R.string.nm_tab_chat))
             }
+            if (integrationGuest()) step("CHAT_STREAM_STORE") { streamAndStore(fixture) }
         }
+    }
+
+    private val receipt get() = target.getSharedPreferences("tama-integration-restart", Context.MODE_PRIVATE)
+
+    private fun streamAndStore(fixture: LocalOpenAiFixture) {
+        val focusedChat = checkNotNull(MainChat.persisted(target))
+        assertEquals(focusedChat, ChatViewModelStore.activeSessionId)
+        assertFalse(ModelCostGuard.permits())
+        val gate = CountDownLatch(1)
+        fun isTurn(post: org.json.JSONObject): Boolean {
+            val messages = post.optJSONArray("messages") ?: return false
+            val latest = (0 until messages.length()).mapNotNull { messages.optJSONObject(it) }
+                .lastOrNull { it.optString("role") == "user" }
+            return post.optBoolean("stream") && latest?.optString("content") == QA_PROMPT
+        }
+        fixture.chatScript = { post ->
+            if (isTurn(post)) LocalOpenAiFixture.ChatReply.PacedText(listOf(QA_PARTIAL, QA_REST, QA_END), gate) else null
+        }
+        ModelCostGuard.setAllowedForCurrentProcess(true)
+        try {
+            chatEditor().performTextInput(QA_PROMPT)
+            tap(hasContentDescription("Send"))
+            try {
+                displayed(hasText(QA_PARTIAL))
+                Log.i("TamaPocoSmoke", "LOOPBACK_STREAM_PARTIAL PASS")
+            } finally { gate.countDown() }
+            visibleFrame("CHAT_STREAM_STORE", hasText(QA_REPLY), screenshot = "stream")
+            compose.waitUntil(10_000) { runBlocking {
+                app.chatRepository.loadMessages(focusedChat).count {
+                    it.role == "assistant" && it.errorInfo == null && QA_REPLY in it.partsJson
+                } == 1
+            } }
+            val posts = synchronized(fixture.posts) { fixture.posts.filter(::isTurn) }
+            assertEquals(1, posts.size)
+            assertEquals(LocalOpenAiFixture.MODEL_ID, posts.single().optString("model"))
+            val history = posts.single().getJSONArray("messages")
+            assertTrue((0 until history.length()).any { index ->
+                val message = history.getJSONObject(index)
+                message.optString("role") == "assistant" && message.optString("content") == LocalOpenAiFixture.REPLY
+            })
+            assertTrue(fixture.errors.isEmpty())
+            val pet = PetStore.state.value
+            assertTrue(receipt.edit().putInt("writer_pid", Process.myPid()).putString("session", focusedChat)
+                .putLong("xp", pet.progress.xp).putInt("care_count", pet.memory.careCount).commit())
+        } finally {
+            gate.countDown()
+            ModelCostGuard.setAllowedForCurrentProcess(false)
+            fixture.chatScript = null
+        }
+    }
+
+    @Test fun integrationReopensThePersistedStreamAndCareAfterProcessStop() {
+        assumeTrue("Only run the restart probe after the QA smoke", integrationGuest())
+        val session = checkNotNull(receipt.getString("session", null))
+        val oldPid = receipt.getInt("writer_pid", 0)
+        assertTrue(oldPid > 0)
+        assertNotEquals(oldPid, Process.myPid())
+        compose.waitUntil(45_000) { app.subsystemsReady() && app.providerRepositoryOrNull?.configLoaded?.value == true }
+        assertEquals(session, MainChat.persisted(target))
+        assertFalse(ModelCostGuard.permits())
+        val messages = runBlocking { app.chatRepository.loadMessages(session) }
+        assertEquals(1, messages.count { it.role == "user" && QA_PROMPT in it.partsJson })
+        assertEquals(1, messages.count { it.role == "assistant" && it.errorInfo == null && QA_REPLY in it.partsJson })
+        visibleFrame("REOPENED", hasText(QA_REPLY), screenshot = "reopened")
+        PetStore.load(target)
+        assertEquals(receipt.getLong("xp", -1L), PetStore.state.value.progress.xp)
+        assertEquals(receipt.getInt("care_count", -1), PetStore.state.value.memory.careCount)
+        assertEquals(PetCareAction.FEED, PetStore.state.value.memory.lastCare)
     }
 }
