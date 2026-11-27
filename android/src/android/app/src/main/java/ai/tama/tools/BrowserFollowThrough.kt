@@ -70,6 +70,57 @@ internal object BrowserFollowThrough {
             sameDocument(url, requested) || sameDocument(original, requested)
     }
 
+    /** Main-thread state for one WebView. A URL alone is not a receipt: WebView can
+     * still report it after a reload fails or while it shows the old document. */
+    class Documents {
+        class Receipt(val url: String)
+
+        private var pending: Navigation? = null
+        private var committed: Receipt? = null
+        private var retired = false
+
+        fun begin(requested: String? = null) {
+            pending = requested?.takeIf { it.isNotBlank() }?.let(::Navigation)
+            committed = null
+            retired = false
+        }
+
+        fun started(url: String?, original: String?): Boolean {
+            if (retired || url.isNullOrBlank()) return false
+            val navigation = pending ?: Navigation(url)
+            if (!navigation.started(url, original)) return false
+            pending = navigation
+            committed = null
+            return true
+        }
+
+        fun finished(url: String?, original: String?, visible: String?): Boolean {
+            if (retired || url == null || pending?.finished(url, original, visible) != true) return false
+            pending = null
+            committed = Receipt(url)
+            return true
+        }
+
+        fun failed(url: String?, original: String?, visible: String?): Boolean {
+            if (retired || pending?.failed(url, original, visible) == false) return false
+            if (pending == null && committed != null && !sameDocument(url, committed?.url)) return false
+            invalidate()
+            return true
+        }
+
+        fun invalidate() {
+            pending = null
+            committed = null
+            // A late start/finish after a terminal failure is not another load.
+            // Explicit navigation can start again, including a retry of the same URL.
+            retired = true
+        }
+
+        fun current(visible: String?): Receipt? = committed?.takeIf { sameDocument(it.url, visible) }
+
+        fun isCurrent(receipt: Receipt?, visible: String?): Boolean = receipt != null && current(visible) === receipt
+    }
+
     enum class Kind { NOT_CONSULTED, OPENED_WITHOUT_TEXT, NAVIGATION_FAILED, EXTRACTION_FAILED, EXTRACTED }
     data class Report(val kind: Kind, val detail: String = "")
 

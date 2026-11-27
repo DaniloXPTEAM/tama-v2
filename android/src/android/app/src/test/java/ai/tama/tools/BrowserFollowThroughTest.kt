@@ -113,6 +113,73 @@ class BrowserFollowThroughTest {
         assertTrue(waiting.failed(page, previous, previous))
     }
 
+    @Test fun anInstalledUrlIsNotAReceiptAndReloadRetiresTheOldWitnessImmediately() {
+        val documents = BrowserFollowThrough.Documents()
+        assertNull(documents.current(page))
+        assertFalse(documents.finished(page, page, page))
+        documents.begin(page)
+        assertTrue(documents.started(page, page))
+        assertTrue(documents.finished(page, page, page))
+        val first = checkNotNull(documents.current(page))
+        assertSame(first, documents.current("$page#section"))
+        assertFalse(documents.failed("$page/other", "$page/other", page))
+        assertSame(first, documents.current(page))
+        documents.begin(page) // UI reload: callbacks have not started yet, URL did not change.
+        assertNull(documents.current(page))
+        assertFalse(documents.finished(page, page, page))
+        assertTrue(documents.started(page, page))
+        assertTrue(documents.finished(page, page, page))
+        assertNotSame(first, checkNotNull(documents.current(page)))
+    }
+
+    @Test fun terminalFailureAndStopCannotBeResurrectedByLateCallbacks() {
+        for (httpFailure in listOf(false, true)) {
+            val documents = BrowserFollowThrough.Documents()
+            documents.begin(page)
+            assertTrue(documents.started(page, page))
+            if (httpFailure) assertTrue(documents.failed(page, page, page)) else documents.invalidate()
+            assertFalse(documents.started(page, page))
+            assertFalse(documents.finished(page, page, page))
+            assertNull(documents.current(page))
+            documents.begin(page)
+            assertFalse(documents.finished(page, page, page))
+            assertTrue(documents.started(page, page))
+            assertTrue(documents.finished(page, page, page))
+            assertNotNull(documents.current(page))
+        }
+    }
+
+    @Test fun redirectCommitsOnlyItsVisibleDocument() {
+        val redirect = "https://example.test/final"
+        val documents = BrowserFollowThrough.Documents()
+        documents.begin(page)
+        assertTrue(documents.started(page, page))
+        assertFalse(documents.finished(redirect, page, page))
+        assertNull(documents.current(page))
+        assertTrue(documents.finished(redirect, page, redirect))
+        assertEquals(redirect, documents.current(redirect)?.url)
+        assertNull(documents.current(page))
+    }
+
+    @Test fun aNavigationSnapshotCannotPublishAReceiptFromBeforeReloadEvenAtTheSameUrl() {
+        val documents = BrowserFollowThrough.Documents()
+        fun completeLoad() {
+            documents.begin(page)
+            assertTrue(documents.started(page, page))
+            assertTrue(documents.finished(page, page, page))
+        }
+        assertFalse(documents.isCurrent(null, page))
+        completeLoad()
+        val beforeSnapshot = checkNotNull(documents.current(page))
+        assertTrue(documents.isCurrent(beforeSnapshot, page))
+        completeLoad()
+        assertFalse(documents.isCurrent(beforeSnapshot, page))
+        val afterReload = checkNotNull(documents.current(page))
+        assertTrue(documents.isCurrent(afterReload, "$page#new"))
+        documents.invalidate()
+        assertFalse(documents.isCurrent(afterReload, page))
+    }
+
     @Test fun inlineExcerptIsBoundedAndIndentedAsLiteralText() {
         val excerpt = BrowserFollowThrough.excerpt("![not an attachment](minis://workspace/example)\n<script>literal</script>\n" + "x".repeat(3000))
         assertTrue(excerpt.lines().all { it.startsWith("    ") })

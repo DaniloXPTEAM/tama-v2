@@ -3,6 +3,7 @@
 All notable changes to nanoMuse. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/). Unreleased changes are on `main`.
 
 ## [Unreleased]
+- Required a confirmed document before Android Test can use extracted browser text. A stopped or failed load no longer reuses the previous page as evidence.
 - Closed the on-screen keyboard after sending in the Android Test chat and deferred scrolling until layout could measure the reply or the queued edit safely.
 - Reserved visible space above the Android Test chat composer and followed newly laid-out messages without resetting someone reading older messages. Kept the photo gallery open independently of the message row so its reference action can add a second photo.
 - Let Android Test edits send one or two ordered original photos after a single approval showing the references. Routed attached-subject clone, beach and pose requests to the editor, including the reported clone misspelling, instead of starting a new picture.
