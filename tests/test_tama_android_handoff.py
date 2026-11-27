@@ -33,24 +33,29 @@ if args == ['emu','avd','name']:
 elif args == ['devices']:
     print('List of devices attached\nemulator-5554\tdevice')
 elif args in (['root'], ['reverse','--list'], ['forward','--list']):
-    pass
+    if args[1:] == ['--list'] and (state/'stopped').exists() and os.environ.get('FAKE_ADB_LIST_FAIL') == '1':
+        sys.exit(1)
 elif args[:2] == ['shell','getprop']:
     print(props[args[2]])
 elif args == ['shell','id','-u']:
     print('0')
-elif args == ['shell','pm','list','packages','-u']:
+elif args in (['shell','pm','list','packages','-u'], ['shell','pm','list','packages']):
     assert not (state/'app').exists()
 elif args[:3] == ['shell','pm','path']:
     print('package:/data/app/~~fixture/' + args[-1] + '-fixture/base.apk')
 elif args[:2] == ['shell','sha256sum']:
-    installed = (state/'probe').read_bytes()
-    wrong = os.environ.get('FAKE_ADB_PROBE_DRIFT') == '1'
-    assert '/'+pkg+'.test-fixture/' in args[-1]
+    assert any('/'+app+'-fixture/' in args[-1] for app in (pkg, pkg+'.test'))
+    probe = '/'+pkg+'.test-fixture/' in args[-1]
+    installed = (state/('probe' if probe else 'app')).read_bytes()
+    wrong = probe and os.environ.get('FAKE_ADB_PROBE_DRIFT') == '1'
     print(('b'*64 if wrong else hashlib.sha256(installed).hexdigest()) + '  ' + args[-1])
 elif args[:3] == ['shell','-T','cat']:
     sys.stdout.buffer.write((state/'app').read_bytes())
 elif args[:4] == ['shell','-T','run-as',pkg]:
-    sys.exit(1) # no screenshots retained in this synthetic shell test
+    if args[-1] == 'cache/tama-reference-evidence/provider-429-stop-steps.log':
+        print('RATE_LIMIT_STOP_BEFORE_REDISPATCH START\nRATE_LIMIT_STOP_BEFORE_REDISPATCH PASS')
+    else:
+        sys.exit(1) # no screenshots retained in this synthetic shell test
 elif args == ['shell','dumpsys','package',pkg]:
     print('  primaryCpuAbi=arm64-v8a')
 elif args[0] == 'install':
@@ -60,29 +65,40 @@ elif args[0] == 'install':
 elif args[:3] == ['shell','am','start']:
     print('Status: ok')
 elif args == ['shell','pidof',pkg]:
-    print('1234')
+    if not (os.environ.get('FAKE_ADB_NO_LIVE_PID') == '1'
+            and (state/'steps').exists()):
+        print('1234')
 elif args == ['shell', 'am', 'force-stop', pkg]:
     (state/'stopped').touch()
 elif args == ['shell', f'pidof {pkg} || true']:
     assert (state/'stopped').exists()
 elif args[:3] == ['shell','am','instrument']:
-    assert args[args.index('tama_integration_qa')+1] == 'true'
     print('OK (1 test)')
-    if any('integrationReopens' in arg for arg in args):
+    method = args[args.index('class')+1]
+    if method.endswith('#qualificationBootstrap'):
+        assert 'tama_poco_fenced' in args
+    elif method.endswith('#stopDuring429WaitDoesNotReplay'):
+        assert 'tama_provider_wire' in args and 'tama_poco_fenced' in args
+    elif 'integrationReopens' in method:
+        assert args[args.index('tama_integration_qa')+1] == 'true'
         assert (state/'stopped').exists()
-        (state/'steps').write_text('FRAME REOPENED pass 100x100 low=8 high=220\n')
+        marker = '' if os.environ.get('FAKE_ADB_NO_REOPEN_403') == '1' else 'REOPENED_403_WITHOUT_PHANTOM_REPLY PASS\n'
+        (state/'steps').write_text('FRAME REOPENED pass 100x100 low=8 high=220\n' + marker)
     else:
+        assert method.endswith('#openChatProfileAvatarSettingsAndHabitat')
+        assert args[args.index('tama_integration_qa')+1] == 'true'
+        marker = '' if os.environ.get('FAKE_ADB_NO_CLEAN_403') == '1' else 'LOOPBACK_403_PREVIOUS_REPLY_UNCHANGED PASS\n'
         checkpoints = ('WELCOME DEBUG_RPC_OFF LOCAL_SETUP CHAT EDITOR_TWO_REFERENCES HOME_TABS '
                        'PROFILE_AND_AVATAR SETTINGS HABITAT_PIP HABITAT_EXPAND HABITAT_FEED CHAT_STREAM_STORE')
         frames = 'WELCOME CHAT PROFILE AVATAR SETTINGS HABITAT_PIP HABITAT_FEED CHAT_STREAM_STORE'
         (state/'steps').write_text(''.join(f'{x} {phase}\n' for x in checkpoints.split() for phase in ('START','PASS'))
             + ''.join(f'FRAME {x} pass 100x100 low=8 high=220\n' for x in frames.split())
-            + 'LOOPBACK_STREAM_PARTIAL PASS\n')
+            + 'LOOPBACK_STREAM_PARTIAL PASS\n' + marker)
 elif args[:2] == ['logcat','-d'] and 'TamaPocoSmoke:I' in args:
     print((state/'steps').read_text(), end='')
 elif args[0] == 'logcat':
     pass
-elif args[0]=='shell' and len(args)==2 and args[1].startswith(('svc wifi','iptables -w -C','settings put')):
+elif args[0]=='shell' and len(args)==2 and args[1].startswith(('svc wifi','iptables -w -I','iptables -w -C','settings put','input keyevent')):
     pass
 else:
     raise AssertionError(args)
@@ -115,10 +131,16 @@ def local(tmp_path):
     aapt = sdk / "build-tools/35.0.0/aapt"
     aapt.parent.mkdir(parents=True)
     aapt.write_text(
-        "#!/bin/bash\nprintf \"package: name='ai.tama.assistant.tamav2test' "
-        "versionCode='532' versionName='%s'\\n\" \"$FAKE_APK_VERSION\"\n"
+        "#!/bin/bash\n"
+        f"name={PACKAGE}\n"
+        "[[ $3 != */probe.apk ]] || name+=.test\n"
+        "printf \"package: name='%s' versionCode='532' versionName='%s'\\n\" "
+        '"$name" "$FAKE_APK_VERSION"\n'
     )
     aapt.chmod(0o700)
+    apksigner = aapt.with_name("apksigner")
+    apksigner.write_text('#!/bin/sh\ntest "$1" = verify\n')
+    apksigner.chmod(0o700)
     candidate, probe = tmp_path / "candidate.apk", tmp_path / "probe.apk"
     candidate.write_bytes(b"synthetic candidate (not an APK)")
     probe.write_bytes(b"synthetic probe (not an APK)")
@@ -142,6 +164,7 @@ def local(tmp_path):
 
 def test_preflight_missing_tool_does_not_contact_adb(local):
     env, evidence = local
+    (Path(env["ANDROID_HOME"]) / "build-tools/35.0.0/apksigner").unlink()
     result = command("tama-integration-handoff.sh", ["preflight"], env)
     assert result.returncode == 3
     assert "apksigner=missing" in result.stdout
@@ -211,7 +234,61 @@ def test_fake_shell_preserves_receipts_and_does_not_reinstall_after_process_stop
     assert env["TAMA_LOCAL_QA_PROBE_SHA256"] in (evidence / "clean-probe-api35.txt").read_text()
     reopen = (evidence / "reopen-api35.txt").read_text()
     assert "room_stream_reopened=pass" in reopen and env["TAMA_EVAL_SHA256"] in reopen
+    assert "http_403_history_reopened=pass" in reopen
+    assert (
+        "LOOPBACK_403_PREVIOUS_REPLY_UNCHANGED PASS" in (evidence / "clean-api35.txt").read_text()
+    )
     trace = (evidence.parent / "trace").read_text().splitlines()
     assert sum(line.startswith("install ") for line in trace) == 2
     assert f"shell am force-stop {PACKAGE}" in trace
     assert not any("uninstall" in line or "pm clear" in line for line in trace)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "FAKE_ADB_NO_CLEAN_403",
+        "FAKE_ADB_NO_REOPEN_403",
+        "FAKE_ADB_NO_LIVE_PID",
+        "FAKE_ADB_LIST_FAIL",
+    ],
+)
+def test_missing_local_403_or_process_proof_cannot_create_a_pass_receipt(local, failure):
+    env, evidence = local
+    result = command("tama-poco-smoke.sh", ["local-clean"], dict(env, **{failure: "1"}))
+    assert result.returncode != 0
+    assert not (evidence / "smoke-api35.txt").exists()
+    assert not (evidence / "reopen-api35.txt").exists()
+
+
+def test_cli_rejects_unlisted_provider_focus_before_guest_preflight(local):
+    env, evidence = local
+    result = command(
+        "tama-integration-handoff.sh", ["run", "/not/a/build", "focus35", "unknown"], env
+    )
+    assert result.returncode == 2
+    assert not (evidence.parent / "trace").exists()
+
+
+def test_one_provider_focus_never_launches_the_browser_or_claims_full_pass(local):
+    env, evidence = local
+    result = command(
+        "tama-reference-emulator.sh",
+        ["local", "provider-429-stop"],
+        dict(
+            env,
+            TAMA_REFERENCE_SUITE="poco-functional",
+            APP_SOURCE=SHA,
+        ),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    root = evidence.parent / "tama-reference-evidence"
+    receipt = (root / "provider-only-receipt.txt").read_text()
+    assert "case=provider-429-stop; provider=1/1" in receipt
+    assert env["TAMA_EVAL_SHA256"] in receipt and env["TAMA_LOCAL_QA_PROBE_SHA256"] in receipt
+    assert not (root / "functional-receipt.txt").exists()
+    trace = (evidence.parent / "trace").read_text().splitlines()
+    assert not any("reverse --no-rebind" in row for row in trace)
+    selected = [row for row in trace if "am instrument" in row]
+    assert len(selected) == 2 and "#qualificationBootstrap" in selected[0]
+    assert "ProviderWireInstrumentedTest#stopDuring429WaitDoesNotReplay" in selected[1]

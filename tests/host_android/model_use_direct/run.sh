@@ -28,6 +28,8 @@ python3 "$ROOT/tests/host_android/chat_setup/prepare_serialization.py" "$OUT/ser
 python3 "$HERE/prepare_response.py" "$OUT/response"
 kotlinc -nowarn -cp "$CP" -include-runtime -d "$OUT/model-use-host.jar" \
     "$HERE"/stubs/*.kt "$HERE/ModelUseHandlerHostTest.kt" "$HERE/StreamReceiptHostTest.kt" "$OUT/response/"*.kt \
+    "$HERE/LocalOpenAiFixtureHostTest.kt" \
+    "$ROOT/android/src/android/app/src/androidTest/java/io/github/nanomuse/isolated/LocalOpenAiFixture.kt" \
     "$ROOT/tests/host_android/chat_setup/stubs/Room.kt" \
     "$ROOT/tests/host_android/chat_setup/stubs/ChatSessionEntity.kt" \
     "$OUT/serialization/SerializationFixture.kt" "$OUT/serialization/RouteHistory.kt" \
@@ -86,6 +88,7 @@ kotlinc -nowarn -cp "$CP" -include-runtime -d "$OUT/model-use-host.jar" \
     "$MAIN/ai/tama/net/ImageRequestSafety.kt" \
     "$MAIN/ai/tama/net/ProviderCredentials.kt" \
     "$MAIN/ai/tama/net/ProviderErrorDiagnostics.kt" \
+    "$MAIN/ai/tama/net/ProviderRecovery.kt" \
     "$MAIN/ai/tama/net/OpenRouterSpendLimit.kt" \
     "$MAIN/ai/tama/media/CustomImageRoute.kt" \
     "$MAIN/ai/tama/providers/ProviderEndpoints.kt" \
@@ -123,6 +126,7 @@ kotlinc -nowarn -cp "$CP" -include-runtime -d "$OUT/model-use-host.jar" \
     "$MAIN/com/openminis/app/provider/gemini/GeminiProvider.kt" \
     "$TEST/ai/tama/net/AnthropicDirectModelUseTransportTest.kt" \
     "$TEST/ai/tama/net/DirectModelUseTransportTest.kt" \
+    "$TEST/ai/tama/net/OpenAIRejectionWireTest.kt" \
     "$TEST_TAMA/ai/tama/net/GeminiDocumentedChatWireTest.kt" \
     "$TEST_TAMA/ai/tama/net/FreeChatCompletionsWireTest.kt" \
     "$TEST_TAMA/ai/tama/net/AgentToolContinuationWireTest.kt" \

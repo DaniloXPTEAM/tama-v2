@@ -10,9 +10,13 @@ refuse_guest() {
 suite=${TAMA_REFERENCE_SUITE:-}
 integration=false
 local_qa=false
+provider_focus=
 if [[ ${1:-} == local ]]; then
     [[ $suite == poco-functional ]] || refuse_guest 'Unexpected local QA suite'
     . scripts/android/tama-handoff-context.sh
+    provider_focus=${2:-}
+    [[ $# -le 2 ]] || refuse_guest 'Unexpected number of arguments'
+    [[ -z $provider_focus ]] || tama_handoff_valid_provider_case "$provider_focus" || refuse_guest 'Unknown provider focus'
     tama_handoff_guest_context
     tama_handoff_confirm_avd
     [[ ${APP_SOURCE:-} == "$TAMA_LOCAL_QA_SOURCE" ]] || refuse_guest 'Unexpected local QA source'
@@ -288,6 +292,19 @@ run_public_browser() (
     fi
     exit "$fail"
 )
+finish_local_guest() {
+    local markers reverse forwards
+    check_fence
+    echo 'egress_fence_after_tests=pass' >> "$out/device.log"
+    reverse=$(adb_guest reverse --list 2>/dev/null)
+    forwards=$(timeout 6 adb forward --list 2>/dev/null)
+    [[ -z $reverse && -z $forwards ]] || fail=1
+    adb_guest logcat -d -b events -b crash -v brief > "$raw/health.log"
+    markers=$(awk '/am_(anr|crash)|FATAL EXCEPTION|Process:/ && /ai\.tama\.assistant\.tamav2test([^[:alnum:]_.]|$)/ {n++} END {print n+0}' "$raw/health.log")
+    printf 'app_crash_anr_markers=%s\n' "$markers" >> "$out/device.log"
+    [[ $markers == 0 ]] || fail=1
+}
+
 case "$suite" in
     smoke)
         install_pair tamaTest "$target"
@@ -334,6 +351,31 @@ case "$suite" in
             fi
             run_test "$target" "$base.PocoUpgradeInstrumentedTest#qualificationBootstrap" poco-bootstrap
             [[ "$fail" == 0 ]] || exit 1
+        fi
+        if [[ "$local_qa" == true ]]; then
+            # Keep the keyless provider suite distinct from signed/legacy QA, and
+            # execute it before the browser's temporary PyPI reverse port exists.
+            if ! reverse=$(adb_guest reverse --list 2>/dev/null) ||
+                ! forwards=$(timeout 6 adb forward --list 2>/dev/null) ||
+                [[ -n $reverse || -n $forwards ]]; then
+                echo 'provider_ports=not_isolated' >> "$out/device.log"
+                echo '::error title=Provider QA::Expected verifiably empty forward and reverse ports.'
+                exit 1
+            fi
+            while IFS= read -r entry; do
+                name=${entry%%:*}
+                [[ -z $provider_focus || $name == "$provider_focus" ]] || continue
+                run_test "$target" "$base.ProviderWireInstrumentedTest#${entry#*:}" "$name" -e tama_provider_wire true
+                copy_evidence "$target" "$name-steps.log"
+            done < <(tama_handoff_provider_cases)
+            if [[ -n $provider_focus ]]; then
+                finish_local_guest
+                if [[ $fail == 0 ]]; then
+                    printf 'case=%s; provider=1/1; sha256=%s; probe_sha256=%s\n' \
+                        "$provider_focus" "$TAMA_EVAL_SHA256" "$TAMA_LOCAL_QA_PROBE_SHA256" > "$out/provider-only-receipt.txt"
+                fi
+                exit "$fail"
+            fi
         fi
         run_test "$target" "$base.BrowserChatInstrumentedTest#explicitUrlReturnsPageTextInChat" browser-loopback
         copy_evidence "$target" browser-loopback-steps.log
@@ -434,21 +476,25 @@ case "$suite" in
         copy_evidence ai.tama.assistant normal-chat.png
         ;;
 esac
-check_fence
-echo 'egress_fence_after_tests=pass' >> "$out/device.log"
 if [[ $local_qa == true ]]; then
-    adb_guest logcat -d -b events -b crash -v brief > "$raw/health.log"
-    markers=$(awk '/am_(anr|crash)|FATAL EXCEPTION|Process:/ && /ai\.tama\.assistant\.tamav2test([^[:alnum:]_.]|$)/ {n++} END {print n+0}' "$raw/health.log")
-    printf 'app_crash_anr_markers=%s\n' "$markers" >> "$out/device.log"
-    [[ $markers == 0 ]] || fail=1
+    finish_local_guest
+else
+    check_fence
+    echo 'egress_fence_after_tests=pass' >> "$out/device.log"
 fi
 if [[ "$suite" == poco-functional && "$fail" == 0 ]]; then
-    [[ -z $(adb_guest reverse --list) && -z $(adb forward --list) ]]
+    if [[ $local_qa != true ]]; then
+        [[ -z $(adb_guest reverse --list) && -z $(adb forward --list) ]]
+    fi
     browser=5
     [[ "$integration" != true ]] || browser=10
     receipt_dir="${TAMA_EVAL_APK%/*}"
-    [[ $local_qa != true ]] || receipt_dir="$out"
-    printf 'browser=%s/%s; editor=2/2; habitat=3/3; sha256=%s\n' "$browser" "$browser" "$TAMA_EVAL_SHA256" \
+    provider_receipt=''
+    if [[ $local_qa == true ]]; then
+        receipt_dir="$out"
+        provider_receipt='; provider=8/8'
+    fi
+    printf 'browser=%s/%s; editor=2/2; habitat=3/3%s; sha256=%s\n' "$browser" "$browser" "$provider_receipt" "$TAMA_EVAL_SHA256" \
         > "$receipt_dir/functional-receipt.txt"
 fi
 exit "$fail"

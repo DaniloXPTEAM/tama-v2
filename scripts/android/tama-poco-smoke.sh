@@ -206,11 +206,13 @@ run_smoke() {
     printf '%s\n' "$status" > "$raw/$result.exit"
 }
 
+provider_reopen=false
+if [[ $local_qa == true && $api == 35 ]]; then provider_reopen=true; fi
 stage=instrumentation
 run_smoke openChatProfileAvatarSettingsAndHabitat instrument
 adb_guest logcat -d -b main -s -v raw TamaPocoSmoke:I > "$raw/steps"
 adb_guest logcat -d -b events -b crash -v brief > "$raw/health"
-python3 - "$raw" "$(<"$raw/instrument.exit")" "$pkg" "$editor" "$integration" <<'PY'
+python3 - "$raw" "$(<"$raw/instrument.exit")" "$pkg" "$editor" "$integration" "$provider_reopen" <<'PY'
 import re
 import sys
 from pathlib import Path
@@ -258,7 +260,13 @@ passed = (status == '0' and len(re.findall(r'^OK \(1 test\)\s*$', raw, re.M)) ==
           and records == expected and frames == [(anchor, True) for anchor in anchors] and count == 0)
 if passed and sys.argv[5] == 'true':
     assert lines.count('LOOPBACK_STREAM_PARTIAL PASS') == 1
-    (root/'clean-steps.txt').write_text('\n'.join(records + frame_receipts + chat_receipts + ['LOOPBACK_STREAM_PARTIAL PASS']) + '\n')
+    proof = ['LOOPBACK_STREAM_PARTIAL PASS']
+    if sys.argv[6] == 'true':
+        marker = 'LOOPBACK_403_PREVIOUS_REPLY_UNCHANGED PASS'
+        if lines.count(marker) != 1:
+            raise SystemExit('Missing the local API 35 proof that HTTP 403 left the earlier reply unchanged.')
+        proof.append(marker)
+    (root/'clean-steps.txt').write_text('\n'.join(records + frame_receipts + chat_receipts + proof) + '\n')
 if not passed:
     causes = re.findall(r'^(?:INSTRUMENTATION_STATUS: stack=|Caused by: )([\w.$]{1,120})(?::|$)', raw, re.M)
     frames = re.findall(r'^\s*at (io\.github\.nanomuse\.isolated\.PocoEvaluationSmoke[\w.$]*'
@@ -275,16 +283,26 @@ if [[ "$integration" == true ]]; then
     checkpoints=$((checkpoints+1))
     out="$RUNNER_TEMP/tama-integration-evidence"
     stage=process-stop-reopen
+    if [[ $provider_reopen == true ]]; then
+        # The instrumentation runner may already have terminated its process.
+        # Launch the real Activity and prove there is a live process to stop.
+        adb_guest shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
+            -n "$pkg/com.openminis.app.MainActivityIconAuto" > "$raw/pre-stop-launch" 2>&1
+        grep -qx 'Status: ok' "$raw/pre-stop-launch"
+        live_pid=$(adb_guest shell pidof "$pkg" | tr -d '\r')
+        [[ $live_pid =~ ^[1-9][0-9]*$ ]]
+    fi
     adb_guest shell am force-stop "$pkg" > "$raw/force-stop" 2>&1
     # Do not clear, uninstall or install a replacement. The next probe checks
     # its PID against the writer, data loaded through Room and the rendered UI.
-    [[ -z $(adb_guest shell "pidof $pkg || true" | tr -d '\r') ]]
+    running=$(adb_guest shell "pidof $pkg || true" | tr -d '\r')
+    [[ -z $running ]]
     fence
     adb_guest logcat -b main -c >/dev/null
     run_smoke integrationReopensThePersistedStreamAndCareAfterProcessStop restore
     adb_guest logcat -d -b main -s -v raw TamaPocoSmoke:I > "$raw/reopen-steps"
     adb_guest logcat -d -b events -b crash -v brief > "$raw/health"
-    python3 - "$raw" "$pkg" <<'PY'
+    python3 - "$raw" "$pkg" "$provider_reopen" <<'PY'
 import re
 import sys
 from pathlib import Path
@@ -301,10 +319,19 @@ if ((root/'restore.exit').read_text().strip() != '0' or len(re.findall(r'^OK \(1
     for line in dict.fromkeys(re.findall(r'PocoEvaluationSmokeInstrumentedTest\.kt:\d{1,5}', raw)[:8]):
         print('::notice title=QA reopen failure frame::' + line)
     raise SystemExit('The persisted stream and care were not proved after process stop.')
+if sys.argv[3] == 'true' and steps.splitlines().count('REOPENED_403_WITHOUT_PHANTOM_REPLY PASS') != 1:
+    raise SystemExit('Missing the local API 35 proof that the failed prompt reopened without a new reply.')
 PY
     fence
-    [[ -z $(adb_guest reverse --list) && -z $(adb forward --list) ]]
-    printf -v process 'api=%s; process_stop=pass; room_stream_reopened=pass; habitat_care_reopened=pass; sha256=%s' "$api" "$sha"
+    reverse=$(adb_guest reverse --list 2>/dev/null)
+    forwards=$(timeout 6 adb forward --list 2>/dev/null)
+    [[ -z $reverse && -z $forwards ]]
+    provider_receipt=''
+    if [[ $provider_reopen == true ]]; then
+        readback "$sha" "$size"
+        provider_receipt='; http_403_history_reopened=pass'
+    fi
+    printf -v process 'api=%s; process_stop=pass; room_stream_reopened=pass; habitat_care_reopened=pass%s; sha256=%s' "$api" "$provider_receipt" "$sha"
     echo "::notice title=TAMA QA restart::$process"
     printf '%s\n' "$process" > "$out/reopen-api$api.txt"
     cp -- "$raw/clean-steps.txt" "$out/clean-api$api.txt"

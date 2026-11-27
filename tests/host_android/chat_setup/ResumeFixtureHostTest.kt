@@ -130,7 +130,7 @@ class ResumeFixtureHostTest {
             repo.releaseClear.countDown()
             withTimeout(5_000) { owner.join() }
             assertTrue(owner.isCancelled)
-            assertEquals(listOf(session), repo.cleared.toList()) // fake write was already in flight
+            assertEquals(listOf("$session-assistant"), repo.cleared.toList()) // fake write was already in flight
             assertTrue(repo.appended.isEmpty())
             assertEquals(1, fixture.agentHistory.size)
             assertFalse(fixture.streamStarted.isCompleted)
@@ -209,7 +209,7 @@ class ResumeFixtureHostTest {
             val owner = checkNotNull(fixture.streamJob)
             withTimeout(5_000) { owner.join() }
             assertFalse(owner.isCancelled)
-            assertEquals(listOf(session), repo.cleared.toList())
+            assertEquals(listOf("$session-assistant"), repo.cleared.toList())
             assertEquals(listOf(session), repo.appended.toList())
             assertEquals(2, fixture.agentHistory.size)
             assertEquals(LLMMessage.Role.USER, fixture.agentHistory.last().role)
@@ -229,11 +229,77 @@ class ResumeFixtureHostTest {
             fixture.resume()
             val owner = checkNotNull(fixture.streamJob)
             withTimeout(5_000) { owner.join() }
-            assertEquals(listOf(session), repo.cleared.toList())
+            assertEquals(listOf("$session-assistant"), repo.cleared.toList())
             assertTrue(repo.appended.isEmpty())
             assertEquals(1, fixture.agentHistory.size)
             assertTrue(fixture.streamStarted.isCompleted)
         } finally { scopeJob.cancel() }
+    }
+
+    @Test fun aFailedRequestWithoutASavedAssistantCannotStampAnEarlierReply() = runBlocking {
+        parallel()
+        val repo = ResumeRepository()
+        val fixture = ResumeFixture(this, repo, id())
+        val earlier = ChatMessage("assistant", sourceDbIds = listOf("prior-reply"))
+        val prompt = ChatMessage("user")
+        for (tail in listOf(emptyList(), listOf(ChatMessage("assistant")))) {
+            fixture._messages.value = listOf(earlier, prompt) + tail
+            assertEquals(null, fixture.errorRow())
+            fixture.persistError(fixture.errorRow(), "synthetic-403")
+        }
+        assertTrue(repo.errorWrites.isEmpty())
+    }
+
+    @Test fun aSavedToolTurnKeepsItsRowEvenIfANewerReplyArrivesFirst() = runBlocking {
+        parallel()
+        val repo = ResumeRepository()
+        val fixture = ResumeFixture(this, repo, id())
+        val prompt = ChatMessage("user")
+        val tool = ChatMessage("assistant", id = "tool-bubble")
+        // The queued draft has no saved row and does not retire this turn.
+        fixture._messages.value = listOf(prompt, tool, ChatMessage("user", isQueued = true))
+        fixture.bindRow("other-session", "tool-bubble", "other-row")
+        assertEquals(null, fixture.errorRow())
+        fixture.bindRow(fixture.sessionId, "tool-bubble", "first-tool")
+        fixture.bindRow(fixture.sessionId, "tool-bubble", "last-tool")
+        val target = fixture.errorRow()
+        assertEquals("last-tool", target)
+        fixture._messages.value += listOf(prompt, ChatMessage("assistant", id = "newer-bubble"))
+        fixture.bindRow(fixture.sessionId, "tool-bubble", "late-tool")
+        assertEquals(null, fixture.errorRow())
+        fixture.bindRow(fixture.sessionId, "newer-bubble", "newer-reply")
+        fixture.persistError(target, "synthetic-403")
+        assertEquals("newer-reply", fixture.errorRow())
+        assertEquals(listOf("last-tool" to "synthetic-403"), repo.errorWrites.toList())
+        assertEquals(listOf(fixture.sessionId to "last-tool"), repo.scopedTargets.toList())
+    }
+
+    @Test fun stopOnlyCleansTheCurrentUnsealedAssistant() = runBlocking {
+        parallel()
+        val fixture = ResumeFixture(this, ResumeRepository(), id())
+        val prior = ChatMessage("assistant", id = "sealed")
+        val user = ChatMessage("user")
+        fixture._messages.value = listOf(user, prior)
+        assertFalse(fixture.canCleanStoppedAssistant(1)) // Resume has not started a reply yet.
+        fixture._messages.value += user
+        assertFalse(fixture.canCleanStoppedAssistant(1)) // New prompt before first reply.
+        fixture._messages.value += ChatMessage("assistant", id = "current", isStreaming = true)
+        fixture._messages.value += ChatMessage("user", isQueued = true)
+        assertTrue(fixture.canCleanStoppedAssistant(3))
+        assertFalse(fixture.canCleanStoppedAssistant(1))
+    }
+
+    @Test fun resumingASavedPromptWithoutAReplyDoesNotClearAnOlderError() = runBlocking {
+        parallel()
+        val repo = ResumeRepository()
+        val fixture = ResumeFixture(this, repo, id())
+        fixture._messages.value += ChatMessage("user")
+        fixture.agentHistory += LLMMessage(LLMMessage.Role.USER)
+        fixture.resume()
+        withTimeout(5_000) { checkNotNull(fixture.streamJob).join() }
+        assertTrue(repo.cleared.isEmpty())
+        assertTrue(repo.appended.isEmpty())
+        assertTrue(fixture.streamStarted.isCompleted)
     }
 
     @Test fun normalPackageKeepsIndependentWritesBeforeTheQueuedSetup() = runBlocking {
@@ -252,6 +318,7 @@ class ResumeFixtureHostTest {
             assertTrue(blocked.await(5, TimeUnit.SECONDS))
             fixture.resume()
             withTimeout(5_000) { repo.clearDone.await(); repo.appendDone.await() }
+            assertEquals(listOf("legacy:$session"), repo.cleared.toList())
             assertEquals(2, fixture.agentHistory.size) // original synchronous history update
             assertFalse(fixture.streamStarted.isCompleted)
             ChatSessionJobs.pauseSession(session)

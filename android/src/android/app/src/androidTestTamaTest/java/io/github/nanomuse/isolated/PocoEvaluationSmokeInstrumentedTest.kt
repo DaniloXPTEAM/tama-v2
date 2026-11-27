@@ -11,6 +11,7 @@ import ai.tama.router.AutoModelStore
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
@@ -56,6 +57,7 @@ import com.openminis.app.ui.chat.TEST_REFERENCE_ALLOW_ONCE
 import com.openminis.app.ui.chat.addAttachment
 import io.github.nanomuse.avatar.ImageGen
 import io.github.nanomuse.home.MainChat
+import io.github.nanomuse.net.ProviderReach
 import io.github.nanomuse.pet.PetCareAction
 import io.github.nanomuse.pet.PetStore
 import io.github.nanomuse.ui.onboarding.FirstRunSetup
@@ -84,7 +86,9 @@ class PocoEvaluationSmokeInstrumentedTest {
     companion object {
         private fun preDeliveryGuest() = InstrumentationRegistry.getArguments().getString("tama_pre_delivery_smoke") == "true"
         private fun integrationGuest() = InstrumentationRegistry.getArguments().getString("tama_integration_qa") == "true"
+        private fun localApi35() = Build.VERSION.SDK_INT == 35 && BuildConfig.VERSION_NAME.endsWith("-poco-qa-local")
         private const val QA_PROMPT = "Conversa local de verificação: FOLHA AZUL."
+        private const val QA_FORBIDDEN = "Sonda local: pedido recusado."
         private const val QA_PARTIAL = "Recebi a folha"
         private const val QA_REST = " azul, número "
         private const val QA_END = "37."
@@ -497,14 +501,45 @@ class PocoEvaluationSmokeInstrumentedTest {
                 message.optString("role") == "assistant" && message.optString("content") == LocalOpenAiFixture.REPLY
             })
             assertTrue(fixture.errors.isEmpty())
+            val priorReplyCount = if (localApi35()) rejectNewTurnInMainActivity(fixture, focusedChat) else null
             val pet = PetStore.state.value
             assertTrue(receipt.edit().putInt("writer_pid", Process.myPid()).putString("session", focusedChat)
-                .putLong("xp", pet.progress.xp).putInt("care_count", pet.memory.careCount).commit())
+                .putLong("xp", pet.progress.xp).putInt("care_count", pet.memory.careCount).apply {
+                    if (priorReplyCount != null) putInt("assistant_rows_before_403", priorReplyCount)
+                }.commit())
         } finally {
             gate.countDown()
             ModelCostGuard.setAllowedForCurrentProcess(false)
             fixture.chatScript = null
         }
+    }
+
+    private fun rejectNewTurnInMainActivity(fixture: LocalOpenAiFixture, session: String): Int {
+        val vm = compose.runOnIdle {
+            ViewModelProvider(ChatViewModelStore.ownerFor(session), ChatViewModel.factory(
+                session, app.chatRepository, app.providerRepository, target.applicationContext, null, null,
+            ))[ChatViewModel::class.java]
+        }
+        compose.waitUntil(20_000) { !vm.isStreaming.value && vm.displayedSessionId.value == session }
+        val old = runBlocking { app.chatRepository.loadMessages(session) }.filter { it.role == "assistant" }
+        assertEquals(1, old.count { QA_REPLY in it.partsJson })
+        fixture.failPrompt(QA_FORBIDDEN, 403)
+        chatEditor().performTextInput(QA_FORBIDDEN)
+        tap(hasContentDescription("Send"))
+        displayed(hasTestTag("provider-error-card"))
+        compose.waitUntil(20_000) { !vm.isStreaming.value }
+        val reach = checkNotNull(ProviderReach.classify(checkNotNull(vm.messages.value.last { it.role == "assistant" }.error)))
+        assertEquals(403, reach.httpStatus)
+        assertEquals(LocalOpenAiFixture.MODEL_ID, reach.modelId)
+        val requests = synchronized(fixture.posts) { fixture.posts.filter { LocalOpenAiFixture.matchesPrompt(it, QA_FORBIDDEN) } }
+        assertEquals(1, requests.size)
+        assertEquals(LocalOpenAiFixture.MODEL_ID, requests.single().optString("model"))
+        val loaded = runBlocking { app.chatRepository.loadMessages(session) }
+        assertEquals(old, loaded.filter { it.role == "assistant" })
+        assertEquals(1, loaded.count { it.role == "user" && QA_FORBIDDEN in it.partsJson })
+        assertTrue(fixture.errors.isEmpty())
+        Log.i("TamaPocoSmoke", "LOOPBACK_403_PREVIOUS_REPLY_UNCHANGED PASS")
+        return old.size
     }
 
     @Test fun integrationReopensThePersistedStreamAndCareAfterProcessStop() {
@@ -519,7 +554,18 @@ class PocoEvaluationSmokeInstrumentedTest {
         val messages = runBlocking { app.chatRepository.loadMessages(session) }
         assertEquals(1, messages.count { it.role == "user" && QA_PROMPT in it.partsJson })
         assertEquals(1, messages.count { it.role == "assistant" && it.errorInfo == null && QA_REPLY in it.partsJson })
+        if (localApi35()) {
+            val assistants = messages.filter { it.role == "assistant" }
+            assertEquals(receipt.getInt("assistant_rows_before_403", -1), assistants.size)
+            assertEquals(1, assistants.count { QA_REPLY in it.partsJson })
+            assertTrue(assistants.none { it.errorInfo != null })
+            assertEquals(1, messages.count { it.role == "user" && QA_FORBIDDEN in it.partsJson })
+        }
         visibleFrame("REOPENED", hasText(QA_REPLY), screenshot = "reopened")
+        if (localApi35()) {
+            assertFalse(isDisplayed(hasTestTag("provider-error-card")))
+            Log.i("TamaPocoSmoke", "REOPENED_403_WITHOUT_PHANTOM_REPLY PASS")
+        }
         PetStore.load(target)
         assertEquals(receipt.getLong("xp", -1L), PetStore.state.value.progress.xp)
         assertEquals(receipt.getInt("care_count", -1), PetStore.state.value.memory.careCount)

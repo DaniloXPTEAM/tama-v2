@@ -29,6 +29,18 @@ internal class LocalOpenAiFixture : AutoCloseable {
         const val PROMPT = "Ola TAMA, este e um teste local."
         const val FULL_PROMPT = "Pesquise e faça login no site do teste local."
         const val REPLY = "Ola! Resposta do teste local."
+        const val PRIVATE_ERROR_MARKER = "TAMA_FIXTURE_PRIVATE_DETAIL"
+
+        /** Match the active user turn, not a previous user message or title summary. */
+        fun matchesPrompt(post: JSONObject, prompt: String): Boolean {
+            if (!post.optBoolean("stream")) return false
+            val messages = post.optJSONArray("messages") ?: return false
+            for (index in messages.length() - 1 downTo 0) {
+                val message = messages.optJSONObject(index) ?: continue
+                if (message.optString("role") == "user") return message.optString("content") == prompt
+            }
+            return false
+        }
     }
 
     private val server = ServerSocket().apply {
@@ -55,16 +67,26 @@ internal class LocalOpenAiFixture : AutoCloseable {
     val errors: MutableList<String> = Collections.synchronizedList(mutableListOf())
     // nanoMuse: fail only the exact test prompt, not concurrent model-list or title requests.
     private val promptFailures = mutableListOf<Int>()
-    @Volatile private var targetPrompt = PROMPT
+    private var targetPrompt = PROMPT
+    private var rateWaitSeconds = 3
     val promptRequestNanos: MutableList<Long> = Collections.synchronizedList(mutableListOf())
     fun failNextPrompt(vararg statuses: Int) = failPrompt(PROMPT, *statuses)
-    fun failPrompt(text: String, vararg statuses: Int) = synchronized(promptFailures) {
-        require(text.isNotBlank() && statuses.all { it == 400 || it == 413 || it == 429 })
+    fun failPrompt(text: String, vararg statuses: Int, retryAfterSeconds: Int = 3) = synchronized(promptFailures) {
+        require(text.isNotBlank() && statuses.all { it in setOf(400, 401, 402, 403, 404, 413, 429) })
+        require(retryAfterSeconds in 0..120)
         targetPrompt = text
+        rateWaitSeconds = retryAfterSeconds
         promptFailures.clear()
         promptFailures.addAll(statuses.toList())
         promptRequestNanos.clear()
     }
+
+    private fun privateHttpError(status: String, message: String) = Triple(
+        status, "application/json", JSONObject().put("error", JSONObject()
+            .put("message", "$message: $PRIVATE_ERROR_MARKER")
+            .put("metadata", JSONObject().put("debug", PRIVATE_ERROR_MARKER))).toString(),
+    )
+
     @Volatile var failModelList = false
     @Volatile var textChunks: List<String> = listOf(REPLY)
     @Volatile var pages: Map<String, String> = emptyMap()
@@ -195,23 +217,25 @@ internal class LocalOpenAiFixture : AutoCloseable {
                     request.firstOrNull() == "POST" && path == "/v1/chat/completions" -> {
                         val post = JSONObject(String(body, Charsets.UTF_8))
                         posts.add(post)
-                        // nanoMuse: the chat's actual user message is distinct from title generation.
-                        val messages = post.optJSONArray("messages") ?: JSONArray()
-                        val isPrompt = (0 until messages.length()).any {
-                            val message = messages.optJSONObject(it)
-                            message?.optString("role") == "user" && message.optString("content") == targetPrompt
+                        // nanoMuse: a failure belongs to this streamed user request, never to a
+                        // quote in the title request or an older user message in history.
+                        val failure = synchronized(promptFailures) {
+                            if (matchesPrompt(post, targetPrompt)) {
+                                promptRequestNanos.add(System.nanoTime())
+                                promptFailures.removeFirstOrNull()?.let { it to rateWaitSeconds }
+                            } else null
                         }
-                        if (isPrompt) promptRequestNanos.add(System.nanoTime())
-                        val failure = if (isPrompt) synchronized(promptFailures) {
-                            if (promptFailures.isEmpty()) null else promptFailures.removeAt(0)
-                        } else null
-                        when (failure) {
+                        when (failure?.first) {
+                            401 -> privateHttpError("401 Unauthorized", "Authentication rejected")
+                            402 -> privateHttpError("402 Payment Required", "Insufficient credits for this request")
+                            403 -> privateHttpError("403 Forbidden", "Access refused")
+                            404 -> privateHttpError("404 Not Found", "Requested endpoint not found")
                             400 -> Triple("400 Bad Request", "application/json",
                                 """{"error":{"message":"max_completion_tokens must be less than or equal to 128"}}""")
                             413 -> Triple("413 Payload Too Large", "application/json",
                                 """{"error":{"message":"Request too large"}}""")
                             429 -> {
-                                extraHeaders = "Retry-After: 3\r\n"
+                                extraHeaders = "Retry-After: ${checkNotNull(failure).second}\r\n"
                                 Triple("429 Too Many Requests", "application/json",
                                     """{"error":{"message":"Rate limit reached"}}""")
                             }

@@ -80,7 +80,8 @@ class SerializationFixtureHostTest {
         assertEquals("Image description unavailable", vision.getString("output"))
 
         val turn = BrowserFollowThrough.Turn()
-        turn.record(BrowserAction.GET_READABLE, ToolExecutionResult(output, true, browserTabId = 2, browserReadText = datum))
+        turn.record(BrowserAction.GET_READABLE, ToolExecutionResult(output, true,
+            pageURL = "https://fixture.invalid/article", browserTabId = 2, browserReadText = datum))
         assertEquals(datum, turn.terminal("", "stop")?.detail)
         turn.otherWork()
         assertNull(turn.terminal("", "stop")) // A local web excerpt cannot be a final response to both calls.

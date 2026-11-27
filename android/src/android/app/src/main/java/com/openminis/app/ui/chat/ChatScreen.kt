@@ -4575,6 +4575,7 @@ fun ChatScreen(
                                             context.getString(R.string.nm_stream_unconfirmed),
                                             context.getString(R.string.nm_auto_none),
                                             context.getString(R.string.nm_auto_disabled_during_turn),
+                                            context.getString(R.string.nm_model_cost_blocked), // nanoMuse: exact local refusal, not a provider body.
                                             context.getString(R.string.nm_error_private_generic),
                                             context.getString(R.string.chat_error_stream_dropped_partial),
                                             context.getString(R.string.error_empty_response_generic),

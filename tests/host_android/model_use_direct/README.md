@@ -22,9 +22,21 @@ The agent loop assembles nothing in these fixtures; tool results, UI and writes 
 identity, the marker does not change history and Gemini's legacy `end_turn`
 when the reason is missing remains a control.
 
-The latest run reported **117 passes in Test and 82 in normal**, with 1 and 12
+`OpenAIRejectionWireTest` inspects the actual Chat Completions POST for each
+401/402/403/404/429. A connection refusal or a read timeout before headers has
+no HTTP status, even when the timeout followed a sent POST. The tests check
+whether the observed `Retry-After` qualifies for agent recovery; they do not
+run the agent's wait or Stop. A revoke/re-enable checks the old grant at the
+client right before I/O; a new grant can start a separate request. The 503
+`Retry-After: 0` control checks that the guarded Test transport cannot silently
+replay while Normal still follows the legacy client policy.
+`LocalOpenAiFixtureHostTest` runs the same fixture
+as the isolated guest: a prompt in history, a title summary and a non-streamed
+request do not use up its rejection queue.
+
+The latest run reported **130 passes in Test and 93 in Normal**, with 1 and 14
 assumption skips respectively, and no JUnit failures. The total `run` counts are
-118 and 94; they include skipped cases.
+131 and 107; they include skipped cases.
 
 **This is not an Android build or end-to-end test.** Android Context, preferences,
 `BuildConfig`, the provider repository, `ProviderFactory`, offload socket, PRoot,
@@ -34,7 +46,9 @@ records the `record` argument; it does not exercise the real `OwnTurns` wrapper,
 OAuth, network proxy, Room, UI or Android lifecycle. The peer is injected by the
 test, not obtained from Android `LocalSocket.getPeerCredentials()`.
 
-The latest host run used Java 21 and Kotlin 2.1.0 with its coroutines JAR.
+The latest host run used Java 21, Kotlin 2.1.0 and the Kotlin 1.9 distribution's
+compatible coroutines JAR. If `kotlinc` runs out of heap, the suite ran with
+`JAVA_OPTS='-Xmx768m -Xms64m'`.
 `TAMA_JARS_DIR` must supply JUnit 4.13.2, Hamcrest 1.3, Okio 3.6.0,
 OkHttp and MockWebServer 4.12.0, and org.json 20231013. Individual paths can be
 set with `JUNIT_JAR`, `HAMCREST_JAR`, `OKIO_JAR`, `OKHTTP_JAR`, `MOCKWEB_JAR`,

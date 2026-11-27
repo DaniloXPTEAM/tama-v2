@@ -414,6 +414,10 @@ class ChatRepository(internal val dao: ChatDao) {
     suspend fun updateMessageErrorInfo(messageId: String, errorInfo: String?) =
         dao.updateMessageErrorInfo(messageId, errorInfo)
 
+    // nanoMuse: keep the exact session and assistant row from the failed turn.
+    suspend fun updateAssistantErrorInfo(sessionId: String, messageId: String, errorInfo: String?) =
+        dao.updateAssistantErrorInfo(sessionId, messageId, errorInfo)
+
     /**
      * [T-error-persist-android] Set/clear the error sticker on a session's last
      * assistant row. See [ChatDao.updateLastAssistantError]. No-op when no

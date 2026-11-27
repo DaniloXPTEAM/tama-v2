@@ -13,6 +13,7 @@ Usage:
   bash scripts/android/tama-integration-handoff.sh preflight [build|guest|all]
   bash scripts/android/tama-integration-handoff.sh build
   bash scripts/android/tama-integration-handoff.sh run BUILD_DIR [clean35|focus35|api26|all]
+  bash scripts/android/tama-integration-handoff.sh run BUILD_DIR focus35 PROVIDER_CASE
 
 Linux disposable VM with official Android SDK, no other ADB/emulator and no credentials.
 Build creates a private directory with a non-deliverable arm64 APK and its separate probe.
@@ -26,7 +27,12 @@ case "$1" in
     -h|--help) usage; exit 0 ;;
     preflight) [[ $# -le 2 && ${2:-all} =~ ^(build|guest|all)$ ]] || { usage; exit 2; } ;;
     build) [[ $# -eq 1 ]] || { usage; exit 2; } ;;
-    run) [[ $# -ge 2 && $# -le 3 && ${3:-all} =~ ^(clean35|focus35|api26|all)$ ]] || { usage; exit 2; } ;;
+    run)
+        [[ $# -ge 2 && $# -le 4 && ${3:-all} =~ ^(clean35|focus35|api26|all)$ ]] || { usage; exit 2; }
+        if [[ $# == 4 ]]; then
+            [[ $3 == focus35 ]] && tama_handoff_valid_provider_case "$4" || { usage; exit 2; }
+        fi
+        ;;
     *) usage; exit 2 ;;
 esac
 tama_handoff_context
@@ -182,6 +188,7 @@ if [[ $1 == build ]]; then
 fi
 
 requested=${3:-all}
+provider_focus=${4:-}
 preflight guest
 require_pinned_tree
 stage=$(realpath -e -- "$2") || blocked missing_build_directory
@@ -207,13 +214,14 @@ tama_handoff_guest_context
 summary="$RUNNER_TEMP/tama-integration-evidence/handoff-status.txt"
 printf 'source=%s\napp_sha256=%s\nprobe_sha256=%s\ndelivery=forbidden\n' \
     "$TAMA_LOCAL_QA_SOURCE" "$TAMA_EVAL_SHA256" "$TAMA_LOCAL_QA_PROBE_SHA256" > "$summary"
+[[ -z $provider_focus ]] || printf 'provider_case=%s\n' "$provider_focus" >> "$summary"
 status=0
 for phase in clean35 focus35 api26; do
     [[ $requested == all || $requested == "$phase" ]] || continue
     phase_exit=0
     case "$phase" in
         clean35) bash scripts/android/start-reference-guest.sh local-clean || phase_exit=$? ;;
-        focus35) bash scripts/android/start-reference-guest.sh local-functional || phase_exit=$? ;;
+        focus35) bash scripts/android/start-reference-guest.sh local-functional "$provider_focus" || phase_exit=$? ;;
         api26) bash scripts/android/start-reference-guest.sh local-api26 || phase_exit=$? ;;
     esac
     printf 'phase=%s exit=%s\n' "$phase" "$phase_exit" | tee -a "$summary"

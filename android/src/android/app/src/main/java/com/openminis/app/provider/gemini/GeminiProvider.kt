@@ -151,6 +151,8 @@ class GeminiProvider internal constructor(
         // nanoMuse: a documented free-only Gemini model has a chat-scoped ticket.
         // No other caller (image, tool/offload, probe) inherits this permission.
         val costTicket = DocumentedChatDispatch.ticket(coroutineContext)
+        val oneShot = singleUseImageRequest || costTicket != null ||
+            coroutineContext[ai.tama.pricing.ModelCostGuard.ChatReplayConsent] != null // nanoMuse: no hidden POST replay.
         val requestModel = model.id
         DocumentedChatDispatch.checkGemini(coroutineContext, basePath, apiKey, requestModel,
             supportedBody = true, nowMillis = costTimeMillis())
@@ -160,7 +162,7 @@ class GeminiProvider internal constructor(
         val requestBody = body.toString().toRequestBody("application/json".toMediaType())
         val request = Request.Builder()
             .url(url)
-            .post(if (singleUseImageRequest || costTicket != null) requestBody.singleUseImageBody() else requestBody)
+            .post(if (oneShot) requestBody.singleUseImageBody() else requestBody)
             // [T-android-default-ua] same intent as the non-streaming
             // branch above — brand outbound requests with Minis/<version>.
             .applyUserAgentOverride(null)
@@ -168,7 +170,7 @@ class GeminiProvider internal constructor(
 
         // nanoMuse: capture credentials from this call, not a later provider selection.
         val credentials = requestCredentials(request)
-        val requestClient = if (singleUseImageRequest || costTicket != null) client.singleUseImageClient() else client
+        val requestClient = if (oneShot) client.singleUseImageClient() else client
         val call = requestClient.newCall(request)
         suspend fun readResponse(): Unit = call.run {
             // nanoMuse: revalidate in the worker, immediately before I/O.
@@ -179,6 +181,7 @@ class GeminiProvider internal constructor(
                 nowMillis = costTimeMillis(),
             )
             if (parallel || costTicket != null) currentCoroutineContext().ensureActive()
+            ai.tama.pricing.ModelCostGuard.requireCurrentChatReplay(currentCoroutineContext()) // nanoMuse
             timing?.dispatch()
             execute().use { response ->
                 timing?.headers()

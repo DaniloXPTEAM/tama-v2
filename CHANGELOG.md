@@ -3,6 +3,8 @@
 All notable changes to nanoMuse. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/). Unreleased changes are on `main`.
 
 ## [Unreleased]
+- Kept Android Test chat errors with the turn that produced them. A failed request without a saved reply no longer marks an earlier answer.
+- Blocked retries that use a revoked cost grant in Android Test, even after a later opt-in. Kept a reply attributed to the model that received its request.
 - Required a confirmed document before Android Test can use extracted browser text. A stopped or failed load no longer reuses the previous page as evidence.
 - Closed the on-screen keyboard after sending in the Android Test chat and deferred scrolling until layout could measure the reply or the queued edit safely.
 - Reserved visible space above the Android Test chat composer and followed newly laid-out messages without resetting someone reading older messages. Kept the photo gallery open independently of the message row so its reference action can add a second photo.

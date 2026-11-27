@@ -110,6 +110,7 @@ import com.openminis.app.tools.ToolExecutionResult
 import com.openminis.app.offload.OffloadPermissionManager
 import com.openminis.app.service.SessionActivityTracker
 import com.openminis.app.service.SessionConcurrencyManager
+import kotlin.coroutines.EmptyCoroutineContext // nanoMuse: scoped provider dispatch guards
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1246,6 +1247,10 @@ class ChatViewModel(
     private val nmProviderRoutes = java.util.Collections.synchronizedMap(
         java.util.WeakHashMap<LLMProvider, String>(),
     )
+    // nanoMuse: keep Test attribution with the client even if Settings changes the selected model.
+    private val nmProviderAttribution = java.util.Collections.synchronizedMap(
+        java.util.WeakHashMap<LLMProvider, com.openminis.app.data.model.ModelAttributionSnapshot>(),
+    )
     private class NmOwnClient(val providerId: String, val accountVersion: Long?)
     private val nmOwnClients = java.util.Collections.synchronizedMap(
         java.util.WeakHashMap<LLMProvider, NmOwnClient>(),
@@ -1260,6 +1265,11 @@ class ChatViewModel(
         return ProviderFactory.create(snapshot, key, model, context).also {
             nmProviderRoutes[it] = fingerprint
             if (own != null) nmOwnClients[it] = own
+            if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") {
+                nmProviderAttribution[it] = com.openminis.app.data.model.ModelAttributionSnapshot(
+                    model.id, model.displayName, snapshot.providerType.name, snapshot.id,
+                )
+            }
         }
     }
 
@@ -1533,6 +1543,13 @@ class ChatViewModel(
             providerTypeRaw = instance?.providerType?.name ?: "",
             providerInstanceId = entry?.providerInstanceId,
         )
+    }
+
+    // nanoMuse: no guessed instance for one-off clients that have no configured route.
+    private fun nmSentModelSnapshot(client: LLMProvider): com.openminis.app.data.model.ModelAttributionSnapshot {
+        val model = client.model
+        return nmProviderAttribution[client]?.copy(modelId = model.id, displayName = model.displayName)
+            ?: com.openminis.app.data.model.ModelAttributionSnapshot(model.id, model.displayName, "", null)
     }
 
     /** Structured agent history for the agent loop (contentParts-based). */
@@ -4795,10 +4812,9 @@ class ChatViewModel(
                         // because persistAssistantTurn() drops any row with no
                         // parts (~9112, the guard that stops us POSTing a
                         // content-less assistant message back to the API).
-                        // An in-app first-turn network failure lands here too:
-                        // setInlineError() attaches the error to the last
-                        // ASSISTANT row and is a no-op when none exists (~5789),
-                        // so that tail is equally reply-less and equally stuck.
+                        // A network failure in Test before this turn saved an
+                        // assistant row lands here too: setInlineError() did not
+                        // persist an empty assistant or mark an older reply. // nanoMuse
                         //
                         // Before this case, such a tail reported canResume=false
                         // — no PAUSED badge, no Resume banner, and retryLast()
@@ -8621,7 +8637,7 @@ class ChatViewModel(
     }
 
     // nanoMuse: carry the diagnostic on the exception, including through wrapped Flow errors.
-    private fun setInlineError(error: Throwable) {
+    private suspend fun setInlineError(error: Throwable) {
         val actual = unwrapFlowException(error)
         val llmError = actual as? LLMError
         val parallel = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test"
@@ -8659,19 +8675,39 @@ class ChatViewModel(
         setInlineError(localMessage, llmError?.nmProviderReach, llmError?.nmRelayError, localKind)
     }
 
-    /** Set error inline on the last assistant message (iOS: message.error).
+    // nanoMuse: a queued draft is not a new turn, but a submitted user message is.
+    private fun nmErrorAssistantIndex(messages: List<ChatMessage>): Int {
+        val assistant = messages.indexOfLast { it.role == "assistant" }
+        if (com.openminis.app.BuildConfig.APPLICATION_ID != "ai.tama.assistant.tamav2test") return assistant
+        val user = messages.indexOfLast { it.role == "user" && !it.isQueued }
+        return if (assistant > user) assistant else -1
+    }
+
+    // nanoMuse: Stop during setup has no active reply to commit. A resumed
+    // turn can still have an older, already sealed bubble after its user row.
+    private fun nmCanCleanStoppedAssistant(messages: List<ChatMessage>, index: Int): Boolean {
+        if (index < 0) return false
+        if (com.openminis.app.BuildConfig.APPLICATION_ID != "ai.tama.assistant.tamav2test") return true
+        return index == nmErrorAssistantIndex(messages) && messages[index].isStreaming
+    }
+
+    /** Set error inline on the current turn (iOS: message.error).
      *
      *  Also clears [ChatMessage.isAwaitingModelResponse] — without this, an
      *  exception thrown after a tool turn (which sets isAwaitingModelResponse=
      *  true at runAgentLoop ~4015) leaves the "nanoMuse is thinking" indicator
      *  on screen even though streaming is over. The flag is per-message and
      *  is not implicitly cleared by isStreaming=false. */
-    private fun setInlineError( // nanoMuse: diagnostics belong to this error
+    private suspend fun setInlineError( // nanoMuse: diagnostics belong to this error
         errorText: String,
         reach: io.github.nanomuse.net.ProviderReach.Reach? = null,
         relayError: io.github.nanomuse.cloud.AllowanceSignal.HttpError? = null,
         localKind: ai.tama.diagnostics.DiagnosticReport.FailureKind? = null,
     ) {
+        // nanoMuse: a stopped stream must not stamp an error after another turn starts.
+        if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") {
+            kotlin.coroutines.coroutineContext.ensureActive()
+        }
         // nanoMuse: retain only the error enum and bounded HTTP number, never its text or route.
         _nmDiagnosticFailure.value = if (localKind != null) ai.tama.diagnostics.DiagnosticReport.Failure(localKind, null)
             else ai.tama.diagnostics.DiagnosticCapture.failure(reach?.kind, reach?.httpStatus)
@@ -8693,7 +8729,7 @@ class ChatViewModel(
         // snap back to a pre-stream prefix when the error banner appears).
         flushAllStreamingDeltas()
         val msgs = _messages.value.toMutableList()
-        val lastAssistantIdx = msgs.indexOfLast { it.role == "assistant" }
+        val lastAssistantIdx = nmErrorAssistantIndex(msgs) // nanoMuse
         if (lastAssistantIdx >= 0) {
             val msg = msgs[lastAssistantIdx]
             msgs[lastAssistantIdx] = msg.copy(
@@ -8702,24 +8738,35 @@ class ChatViewModel(
                 isAwaitingModelResponse = false,
             )
             _messages.value = msgs
-            // [T-error-persist-android] Persist the terminal error onto the
-            // session's last assistant DB row so the inline error + Retry button
-            // survive a session reload. This is a targeted UPDATE (not a fresh
-            // insert): the in-memory bubble id differs from the persisted row id,
-            // so we address the row by "last assistant" — matching the load-side
-            // merge that keeps the last assistant row's identity. No-op when the
-            // failing turn never persisted a row (first-turn failure).
+            // nanoMuse: capture the row this bubble actually wrote, before dispatching
+            // the update. A failure before the first saved assistant row must not
+            // tag the previous reply or a newer turn that wins the database race.
             val sid = realSessionId.ifEmpty { sessionId }
+            val rowId = msg.sourceDbIds.lastOrNull()
             if (sid.isNotEmpty()) {
-                viewModelScope.launch(Dispatchers.IO) {
-                    try { chatRepository.updateLastAssistantError(sid, safeError) }
-                    catch (e: Exception) { Log.w(TAG, "persist error_info failed: ${e.message}") }
+                if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") {
+                    // Complete the targeted write before publishing idle; Retry clears the same row.
+                    if (rowId != null) withContext(Dispatchers.IO) { nmPersistAssistantError(sid, rowId, safeError) }
+                } else {
+                    viewModelScope.launch(Dispatchers.IO) { nmPersistAssistantError(sid, rowId, safeError) }
                 }
             }
         } else {
-            // No assistant message yet — fall back to top-level error
+            // Fall back to a top-level error if this turn has no assistant bubble.
             _error.value = safeError
         }
+    }
+
+    // nanoMuse: a turn without a saved row keeps its error in the UI only.
+    private suspend fun nmPersistAssistantError(sid: String, rowId: String?, error: String) {
+        try {
+            if (com.openminis.app.BuildConfig.APPLICATION_ID != "ai.tama.assistant.tamav2test") {
+                chatRepository.updateLastAssistantError(sid, error)
+            } else if (rowId != null) {
+                chatRepository.updateAssistantErrorInfo(sid, rowId, error)
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { nmLogPrivateFailure("persist error_info failed", e) }
     }
 
     /**
@@ -8737,47 +8784,49 @@ class ChatViewModel(
     }
 
     /** Clear any inline error on the last assistant message (used after successful retry). */
-    private fun clearInlineError() {
+    private suspend fun clearInlineError() {
         val msgs = _messages.value.toMutableList()
-        val lastAssistantIdx = msgs.indexOfLast { it.role == "assistant" }
+        val lastAssistantIdx = nmErrorAssistantIndex(msgs) // nanoMuse
         if (lastAssistantIdx < 0) return
         val msg = msgs[lastAssistantIdx]
         if (msg.error == null) return
         msgs[lastAssistantIdx] = msg.copy(error = null)
         _messages.value = msgs
-        // [T-error-persist-android] Clear the persisted sticker too, so a
-        // recovered turn doesn't resurrect the error banner on the next reload.
-        // Clear by the message's source DB rows when known (the in-memory bubble
-        // maps to one or more persisted rows via sourceDbIds); fall back to the
-        // last-assistant-row update otherwise.
         val sid = realSessionId.ifEmpty { sessionId }
         if (sid.isNotEmpty()) {
-            val dbIds = msg.sourceDbIds
-            viewModelScope.launch(Dispatchers.IO) {
-                try {
-                    if (dbIds.isNotEmpty()) {
-                        dbIds.forEach { chatRepository.updateMessageErrorInfo(it, null) }
-                    } else {
-                        chatRepository.updateLastAssistantError(sid, null)
-                    }
-                } catch (e: Exception) { Log.w(TAG, "clear error_info failed: ${e.message}") }
+            val rows = msg.sourceDbIds
+            if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") {
+                // nanoMuse: only this bubble's persisted rows can hold its error.
+                if (rows.isNotEmpty()) withContext(Dispatchers.IO) { nmClearPersistedLastAssistantError(sid, rows) }
+            } else {
+                viewModelScope.launch(Dispatchers.IO) {
+                    nmClearPersistedLastAssistantError(sid, rows.takeIf { it.isNotEmpty() })
+                }
             }
         }
     }
 
     /**
-     * [T-error-persist-android] Clear the persisted error sticker on the last
-     * assistant row from resume / retry, which do not go through [clearInlineError].
-     * This prevents an old banner from reappearing after a successful turn.
-     * The normal path is fire-and-forget; the parallel setup owns its write. // nanoMuse
+     * [T-error-persist-android] Clear terminal errors before Retry/Resume.
+     * nanoMuse: Test supplies the selected bubble's exact row ids, even if
+     * empty. Only the legacy path can address the last assistant by session.
      */
-    // nanoMuse: the parallel setup can own this write instead of launching it independently.
-    private suspend fun nmClearPersistedLastAssistantError(sid: String) {
+    private suspend fun nmClearPersistedLastAssistantError(sid: String, rowIds: List<String>? = null) {
         if (sid.isEmpty()) return
         kotlin.coroutines.coroutineContext.ensureActive() // nanoMuse: a completed suspend call is not a cancellation barrier.
-        try { chatRepository.updateLastAssistantError(sid, null) }
-        catch (e: CancellationException) { throw e }
-        catch (e: Exception) { Log.w(TAG, "clear error_info (persisted) failed: ${e.message}") }
+        try {
+            if (rowIds == null) {
+                if (com.openminis.app.BuildConfig.APPLICATION_ID != "ai.tama.assistant.tamav2test") {
+                    chatRepository.updateLastAssistantError(sid, null)
+                }
+            } else for (id in rowIds) {
+                kotlin.coroutines.coroutineContext.ensureActive()
+                if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") {
+                    chatRepository.updateAssistantErrorInfo(sid, id, null)
+                } else chatRepository.updateMessageErrorInfo(id, null)
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { nmLogPrivateFailure("clear error_info (persisted) failed", e) }
     }
 
     private fun clearPersistedLastAssistantError() {
@@ -8826,7 +8875,7 @@ class ChatViewModel(
         // !isStreaming so this is normally a no-op.
         flushAllStreamingDeltas()
         val msgs = _messages.value.toMutableList()
-        val lastAssistantIdx = msgs.indexOfLast { it.role == "assistant" }
+        val lastAssistantIdx = nmErrorAssistantIndex(msgs) // nanoMuse: never retry through an older reply.
         if (lastAssistantIdx < 0) return
         // [T-android-tool-autoscroll] Start-of-turn snap — see resume().
         _forceScrollToBottom.tryEmit(Unit)
@@ -8845,15 +8894,11 @@ class ChatViewModel(
             toolBlocks = keptToolBlocks,
         )
         _messages.value = msgs
-        // [T-error-persist-android] Clear the persisted error sticker on the last
-        // assistant row up-front. The DB-sync below only DELETES the trailing
-        // assistant row when a trailing assistant was popped (Case A); in the
-        // Case B path (tail = user(tool_result), next LLM call errored) the
-        // stamped row is an EARLIER completed turn that is NOT deleted, so
-        // without this clear the new successful turn would merge-resurrect the
-        // old error banner on reload (msg.error ?: prev.error). Harmless in
-        // Case A too — the row is deleted moments later regardless.
+        // [T-error-persist-android] Clear before the retry's DB cut. A saved
+        // assistant row with completed tools can survive the cut (agentHistory
+        // ends in tool results); merging it on reload must not resurrect a banner.
         val parallelRetry = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test"
+        val retryErrorRows = lastMsg.sourceDbIds // nanoMuse: capture before the reserved write can suspend.
         if (!parallelRetry) clearPersistedLastAssistantError() // nanoMuse: parallel writes belong to the reserved setup.
 
         // 2. Pop ONLY a trailing assistant entry from agentHistory (mirrors
@@ -8904,7 +8949,7 @@ class ChatViewModel(
             if (parallelRetry) coroutineContext.ensureActive()
             val sid = realSessionId.takeIf { it.isNotEmpty() } ?: sessionId
             if (parallelRetry) { // nanoMuse: cancellation propagates to this auxiliary DB update too.
-                withContext(Dispatchers.IO) { nmClearPersistedLastAssistantError(sid) }
+                withContext(Dispatchers.IO) { nmClearPersistedLastAssistantError(sid, retryErrorRows) }
                 coroutineContext.ensureActive()
             }
 
@@ -9922,6 +9967,8 @@ class ChatViewModel(
             evidence.copy(outcome = outcome,
                 route = if (mayHaveRead) DiagnosticReport.ImageRoute.UNAVAILABLE else DiagnosticReport.ImageRoute.NONE,
                 dispatch = if (mayHaveRead) DiagnosticReport.ImageDispatch.UNAVAILABLE else DiagnosticReport.ImageDispatch.NOT_SENT)
+        // nanoMuse: an automatic retry or follow-up cannot inherit consent from a later opt-in.
+        var nmReplayConsent = ai.tama.pricing.ModelCostGuard.captureChatReplayConsent()
         var nmCurrentInput = promptInput
         var nmUsedTools = false
         var nmBrowserTurn = BrowserFollowThrough.Turn() // nanoMuse: per user turn, not global or per provider.
@@ -10765,6 +10812,7 @@ class ChatViewModel(
         }
         try {
         agentTurns@ for (turn in 0 until MAX_AGENT_TURNS) {
+            nmReplayConsent?.requireCurrent() // nanoMuse: even compaction or a tool result cannot reopen consent.
             // Sanitize history before each API call (mirrors iOS pre-API validation)
             sanitizeAgentHistory()
             if (nmAutoTurn != null) {
@@ -10880,6 +10928,7 @@ class ChatViewModel(
             // only the NEW parts from this turn (not the full accumulated history).
             // Matches iOS's per-turn RawMessage persistence.
             var turnStartBlockIndex = allToolBlocks.size // nanoMuse: a Test fallback may insert a leading notice.
+            var sentModel: com.openminis.app.data.model.ModelAttributionSnapshot? = null // nanoMuse: each attempt carries its own model.
             // T307: per-delta StringBuilder for the running turn text + the
             // currently-open trailing text block. `turnText` snapshots are
             // taken (via .toString()) at flush boundaries only, never per
@@ -10988,6 +11037,9 @@ class ChatViewModel(
             // in a separate JVM method. A compaction restarts the outer agent turn.
             val nmRestartAgentTurn = ai.tama.chat.AgentStreamBlock.run streamBlock@{
                 while (!collectDone) {
+                    // nanoMuse: stop and revocation win before retry/fallback can prepare another request.
+                    if (tamaV2Test) kotlin.coroutines.coroutineContext.ensureActive()
+                    nmReplayConsent?.requireCurrent()
                     var nmTicket: ModelHealth.Ticket? = null
                     var nmDispatchStarted = false
                     var nmDispatchedFreeChat = false
@@ -11336,13 +11388,17 @@ class ChatViewModel(
                                     if (nmLoopSession == activeSessionId) _nmImageDiagnostic.value = it
                                 }
                         } else null
+                        // nanoMuse: carry the original consent to the worker's final dispatch check.
+                        if (nmReplayConsent == null) nmReplayConsent = ai.tama.pricing.ModelCostGuard.captureChatReplayConsent()
+                        val dispatchContext = (freeChat ?: EmptyCoroutineContext) + (nmReplayConsent ?: EmptyCoroutineContext)
+                        if (tamaV2Test) sentModel = nmSentModelSnapshot(currentProvider) // nanoMuse
                         val providerStream = currentProvider.streamMessage(
                             requestMessages,
                             nmSystemPrompt, lastRequestedOutput,
                             tools = requestTools,
                             thinkingLevel = if (currentModelSupportsReasoning) _thinkingLevel.value else ThinkingLevel.OFF,
                         )
-                        val sourceStream = if (freeChat == null) providerStream else providerStream.flowOn(freeChat)
+                        val sourceStream = if (dispatchContext == EmptyCoroutineContext) providerStream else providerStream.flowOn(dispatchContext)
                         // nanoMuse: a textual imitation can have a false success or link before the tag.
                         // Discard this attempt's text, not previous receipts or real structured events.
                         val visibleStream = if (tamaV2Test) ai.tama.media.ImageToolStream.filter(sourceStream) {
@@ -12501,8 +12557,8 @@ class ChatViewModel(
                 content = turnText,
                 contentParts = assistantParts,
                 reasoningContent = turnReasoningContent,
-                originModelId = currentProvider.model.id,
-                originProviderInstanceId = providerRepository.config.value.modelEntries
+                originModelId = sentModel?.modelId ?: currentProvider.model.id, // nanoMuse
+                originProviderInstanceId = if (tamaV2Test) sentModel?.providerInstanceId else providerRepository.config.value.modelEntries
                     .find { it.id == _activeEntryId.value && it.model.id == currentProvider.model.id }
                     ?.takeIf { this@ChatViewModel.currentProvider === currentProvider }
                     ?.providerInstanceId,
@@ -12532,7 +12588,8 @@ class ChatViewModel(
                 }
                 val turnParts = buildTurnParts(allToolBlocks, turnStartBlockIndex, toolInputMap)
                 val blockMeta = allToolBlocks.filter { it.kind == "tool_use" }.associateBy { it.id }
-                val terminalAssistantId = persistAssistantTurn(turnParts, lastUsage, turnReasoningContent, blockMeta, nmLastSentRoute, completedOwnKeyReply) // nanoMuse: identify the saved final row.
+                val terminalAssistantId = persistAssistantTurn(assistantId, turnParts, lastUsage, turnReasoningContent,
+                    blockMeta, nmLastSentRoute, completedOwnKeyReply, sentModel) // nanoMuse: identify the saved final row.
                 if (localToolTranscript) { // nanoMuse: not a model answer, empty-model retry, or resumable drop.
                     handledLocally = true
                     onTerminalFailure()
@@ -12740,7 +12797,8 @@ class ChatViewModel(
             // assistant entry — compact-marker boundary resolution depends on it.
             val turnParts = buildTurnParts(allToolBlocks, turnStartBlockIndex, toolInputMap)
             val blockMeta = allToolBlocks.filter { it.kind == "tool_use" }.associateBy { it.id }
-            val assistantDbId = persistAssistantTurn(turnParts, lastUsage, turnReasoningContent, blockMeta, nmLastSentRoute, completedOwnKeyReply)
+            val assistantDbId = persistAssistantTurn(assistantId, turnParts, lastUsage, turnReasoningContent,
+                blockMeta, nmLastSentRoute, completedOwnKeyReply, sentModel) // nanoMuse
             if (assistantDbId != null) {
                 val lastIdx = agentHistory.indexOfLast { it.role == LLMMessage.Role.ASSISTANT && it.dbMessageId == null }
                 if (lastIdx >= 0) {
@@ -12832,6 +12890,7 @@ class ChatViewModel(
                     nmRoute = nmRouteLatest(preferTextCode = nmOwnKeyTurn, configuredProfile = nmConfiguredProfile)
                     nmVisionDispatched = false
                     if (tamaV2Test && nmLoopSession == activeSessionId) nmClearImageDiagnostic()
+                    nmReplayConsent = ai.tama.pricing.ModelCostGuard.captureChatReplayConsent() // nanoMuse: new submitted turn.
                     nmCurrentInput = nmCapturePromptInput()
                     nmUsedTools = false
                     nmBrowserTurn = BrowserFollowThrough.Turn() // nanoMuse: do not attribute prior work to a queued user turn.
@@ -13901,12 +13960,14 @@ class ChatViewModel(
     }
 
     private suspend fun persistAssistantTurn(
+        assistantId: String, // nanoMuse: bind this save to its original UI bubble.
         parts: List<AgentContentPart>,
         usage: LLMUsage?,
         reasoningContent: String? = null,
         toolBlockMeta: Map<String, AssistantBlock> = emptyMap(),
         routeFingerprint: String? = null,
         completedOwnKeyReply: Boolean = false,
+        sentModel: com.openminis.app.data.model.ModelAttributionSnapshot? = null, // nanoMuse
     ): String? {
         if (parts.isEmpty()) return null
         val partsJson = buildAssistantPartsJson(parts, toolBlockMeta, routeFingerprint, completedOwnKeyReply)
@@ -13916,11 +13977,26 @@ class ChatViewModel(
         val entity = chatRepository.appendMessage(
             realSessionId.ifEmpty { sessionId }, "assistant", partsJson, tokenJson,
             reasoningContent = reasoningContent,
-            // [T-token-attribution-snapshot] From the live request context, not
-            // the session row — see currentModelSnapshot().
-            modelSnapshot = currentModelSnapshot(),
+            // nanoMuse: Test captured the actual sending model before collecting the stream.
+            modelSnapshot = if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test")
+                sentModel else currentModelSnapshot(),
         )
+        if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") withContext(Dispatchers.Main) {
+            nmBindAssistantRow(entity.sessionId, assistantId, entity.id) // nanoMuse
+        }
         return entity.id
+    }
+
+    // nanoMuse: called on Main. A late save must not attach to a newer bubble or another chat.
+    private fun nmBindAssistantRow(savedSession: String, assistantId: String, rowId: String) {
+        if (activeSessionId != savedSession) return
+        val messages = _messages.value
+        val index = messages.indexOfLast { it.id == assistantId && it.role == "assistant" }
+        if (index < 0) return
+        val bubble = messages[index]
+        _messages.value = messages.toMutableList().apply {
+            this[index] = bubble.copy(sourceDbIds = bubble.sourceDbIds + rowId)
+        }
     }
 
     @Deprecated("Use persistAssistantTurn(parts, ...) for per-turn delta persistence")
@@ -15593,7 +15669,7 @@ class ChatViewModel(
     private fun handleUserCancelledCleanup() {
         val msgs = _messages.value.toMutableList()
         val lastIdx = io.github.nanomuse.chat.InterruptedReply.lastRealAssistantIndex(msgs) // nanoMuse: never the on-screen-only intro (#340)
-        if (lastIdx < 0) return
+        if (!nmCanCleanStoppedAssistant(msgs, lastIdx)) return // nanoMuse: never re-save a sealed or earlier reply.
         var last = msgs[lastIdx]
 
         // T73: clear "nanoMuse is thinking…" the moment the user taps Stop.
@@ -15754,10 +15830,9 @@ class ChatViewModel(
         _canResume.value = false
         _nmContinueAsk.value = null // nanoMuse
         _error.value = null
-        // [T-error-persist-android] resume() follows finalizeAtTurnLimit's
-        // setInlineError (which persisted an error sticker on the last assistant
-        // row). Clear it now so a successful resume doesn't merge-resurrect the
-        // turn-limit banner on the next reload.
+        // [T-error-persist-android] Clear the interrupted turn's saved banner
+        // before resuming, so a successful continuation doesn't resurrect it
+        // on reload when Room rows are merged.
         val parallelResume = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test"
         if (!parallelResume) clearPersistedLastAssistantError() // nanoMuse: parallel write is owned by the setup below.
         AppLogger.info(TAG, "▶️ resume: continuing partial assistant message (no new header emitted)")
@@ -15796,6 +15871,9 @@ class ChatViewModel(
 
         // nanoMuse: reserve resume before its dispatcher can run, like send and retry.
         val resumeSessionId = activeSessionId
+        val resumeMessages = _messages.value
+        // nanoMuse: no saved assistant for this turn means no row to clear.
+        val resumeErrorRows = resumeMessages.getOrNull(nmErrorAssistantIndex(resumeMessages))?.sourceDbIds.orEmpty()
         if (parallelResume) _isStreaming.value = true
         ai.tama.chat.ChatSetupLaunch.launch(
             viewModelScope, resumeSessionId, enabled = parallelResume,
@@ -15806,7 +15884,7 @@ class ChatViewModel(
             if (parallelResume) { // nanoMuse: both writes belong to this setup; an in-flight DB write may still commit.
                 coroutineContext.ensureActive()
                 withContext(Dispatchers.IO) {
-                    nmClearPersistedLastAssistantError(resumeSessionId)
+                    nmClearPersistedLastAssistantError(resumeSessionId, resumeErrorRows)
                     if (resumeReminder != null) {
                         coroutineContext.ensureActive()
                         val partsJson = """[{"type":"text","value":${escapeJson(resumeReminder)}}]"""

@@ -331,6 +331,10 @@ interface ChatDao {
     @Query("UPDATE messages SET error_info = :errorInfo WHERE id = :messageId")
     suspend fun updateMessageErrorInfo(messageId: String, errorInfo: String?)
 
+    // nanoMuse: Test must never substitute the last assistant in the session for an unsaved reply.
+    @Query("UPDATE messages SET error_info = :errorInfo WHERE session_id = :sessionId AND id = :messageId AND role = 'assistant'")
+    suspend fun updateAssistantErrorInfo(sessionId: String, messageId: String, errorInfo: String?)
+
     /**
      * [T-error-persist-android] Stamp the error sticker onto the LAST assistant
      * row of a session (max sort_order among role='assistant'). The agent loop

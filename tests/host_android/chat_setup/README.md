@@ -3,7 +3,7 @@
 `run.sh` compiles the process-local reservation, promotion-witness,
 setup-launch, `HeadlessTurn`, `HubTasks`, context-budget/maintenance helpers,
 `MessageEntity`, `AgentContentPart` and the persistent Hub journal on the JVM.
-The latest run passed **126 JUnit tests**. There are no model or network calls.
+The latest run passed **130 JUnit tests**. There are no model or network calls.
 
 The scripts extract actual method bodies or selected statements into fixtures:
 
@@ -14,7 +14,10 @@ The scripts extract actual method bodies or selected statements into fixtures:
   replacing the stream with a signal. The suite also copies the queue boundary
   and stream-completion checks: a chat batch stops before the reference edit,
   only the finished owner hands it off, and a stopped edit cannot resume as
-  chat. A write already in flight can still persist.
+  chat. The Test error-targeting checks distinguish a queued draft from a new
+  turn, a saved tool row from an unsaved reply, and the original bubble from
+  another chat or a later turn. The fake records writes by id; an in-flight
+  write can still persist. The Normal path remains a legacy control.
 - `prepare_send.py` copies the user-row persistence section with blocking fakes.
   Seven tests cover checkpoints, paste consumption, and a remote receipt's row
   identity. One fake write deliberately completes after Stop.
@@ -57,8 +60,9 @@ compaction guard; each must fail its named test. Separate earlier experiments
 also removed the before/after-write checkpoints and delayed paste consumption.
 These are regression checks, not proof of Android behavior.
 
-Use Java 17, Kotlin with its coroutines JAR, and set `TAMA_JARS_DIR` to a
-directory with JUnit 4.13.2, Hamcrest 1.3 and JSON-java 20231013. `JUNIT_JAR`,
+Use Java 17 or newer and Kotlin 2.1 (as in Gradle) with a compatible coroutines
+JAR. Set `TAMA_JARS_DIR` to a directory with JUnit 4.13.2, Hamcrest 1.3 and
+JSON-java 20231013. `JUNIT_JAR`,
 `HAMCREST_JAR`, `JSON_JAR` and `COROUTINES_JAR` can override the default paths.
 No JAR is bundled or downloaded by the scripts. The latest run used JUnit and
 JSON-java JARs compiled from tagged source and Hamcrest from the JUnit source

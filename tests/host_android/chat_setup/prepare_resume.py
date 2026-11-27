@@ -26,12 +26,37 @@ def prepare(output: Path) -> None:
     )
     clear = section(
         source,
-        "    private suspend fun nmClearPersistedLastAssistantError(sid: String) {",
+        "    private suspend fun nmClearPersistedLastAssistantError(",
         "    /** Retry the last agent turn",
     )
-    last_edit = section(source, "    private fun nmLastUserReferenceEdit(): Boolean {", "    // nanoMuse: isolated instrumentation")
-    finish_stream = section(source, "    private fun nmFinishChatStream(owner: Job) {", "    private fun nmFinishNormalStream(")
-    take_batch = section(source, "    private fun nmTakeQueuedBatch():", "    private suspend fun injectQueuedPromptsAsNewTurn(")
+    error_index = section(
+        source,
+        "    private fun nmErrorAssistantIndex(",
+        "    /** Set error inline on the current turn",
+    )
+    error_write = section(
+        source,
+        "    private suspend fun nmPersistAssistantError(",
+        "    /**\n     * Show a transient error",
+    )
+    bind_row = section(
+        source, "    private fun nmBindAssistantRow(", '    @Deprecated("Use persistAssistantTurn'
+    )
+    last_edit = section(
+        source,
+        "    private fun nmLastUserReferenceEdit(): Boolean {",
+        "    // nanoMuse: isolated instrumentation",
+    )
+    finish_stream = section(
+        source,
+        "    private fun nmFinishChatStream(owner: Job) {",
+        "    private fun nmFinishNormalStream(",
+    )
+    take_batch = section(
+        source,
+        "    private fun nmTakeQueuedBatch():",
+        "    private suspend fun injectQueuedPromptsAsNewTurn(",
+    )
     resume = section(source, "    fun resume() {", "    override fun onCleared() {")
     stream_start = "            nmLaunchStream(this) {"
     stream_end = (
@@ -62,7 +87,10 @@ object AppLogger { @Suppress("UNUSED_PARAMETER") fun info(tag: String, text: Str
 object Log { @Suppress("UNUSED_PARAMETER") fun w(tag: String, text: String) = Unit }
 class FakeContext { @Suppress("UNUSED_PARAMETER") fun getString(id: Int) = "no model" }
 class FakeEvents { @Suppress("UNUSED_PARAMETER") fun tryEmit(value: Unit) = true }
-data class ChatMessage(val role: String, val isQueued: Boolean = false, val isLocalReferenceEdit: Boolean = false)
+data class ChatMessage(
+    val role: String, val isQueued: Boolean = false, val isLocalReferenceEdit: Boolean = false,
+    val sourceDbIds: List<String> = emptyList(), val id: String = "", val isStreaming: Boolean = false,
+)
 data class QueuedPrompt(val text: String, val referenceEdit: String? = null)
 sealed interface AgentContentPart { data class Text(val text: String): AgentContentPart }
 data class LLMMessage(
@@ -87,7 +115,7 @@ class ResumeFixture(
     val _nmContinueAsk = MutableStateFlow<String?>(null)
     val _error = MutableStateFlow<String?>(null)
     val _forceScrollToBottom = FakeEvents()
-    val _messages = MutableStateFlow(emptyList<ChatMessage>())
+    val _messages = MutableStateFlow(listOf(ChatMessage("assistant", sourceDbIds = listOf("$sessionId-assistant"))))
     val _promptQueue = MutableStateFlow(emptyList<QueuedPrompt>())
     val handedOff = mutableListOf<QueuedPrompt>()
     val agentHistory = mutableListOf(LLMMessage(LLMMessage.Role.ASSISTANT, "partial"))
@@ -100,11 +128,23 @@ class ResumeFixture(
     }
     fun finishStream(owner: Job) = nmFinishChatStream(owner)
     fun takeChatBatch(): List<QueuedPrompt> = nmTakeQueuedBatch()
+    fun canCleanStoppedAssistant(index: Int) = nmCanCleanStoppedAssistant(_messages.value, index)
+    fun errorRow(): String? {
+        val messages = _messages.value
+        return messages.getOrNull(nmErrorAssistantIndex(messages))?.sourceDbIds?.lastOrNull()
+    }
+    suspend fun persistError(rowId: String?, error: String) = nmPersistAssistantError(sessionId, rowId, error)
+    fun bindRow(savedSession: String, bubble: String, row: String) = nmBindAssistantRow(savedSession, bubble, row)
+    @Suppress("UNUSED_PARAMETER")
+    private fun nmLogPrivateFailure(message: String, error: Throwable) = Unit
     private fun nmCapturePromptInput() = Unit
     private fun escapeJson(text: String) = "\\\"$text\\\""
 """
         + ownership
         + clear
+        + error_index
+        + error_write
+        + bind_row
         + last_edit
         + finish_stream
         + take_batch

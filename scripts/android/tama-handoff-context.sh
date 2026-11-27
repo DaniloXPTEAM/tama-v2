@@ -58,3 +58,21 @@ for port in (5037, 5554, 5555):
             raise SystemExit(1)
 PY
 }
+
+# Shared by the local handoff command and the disposable runner. No custom
+# instrumentation target, URL or command is accepted from the argument.
+tama_handoff_provider_cases() {
+    printf '%s\n' \
+        'provider-401:rejected401' 'provider-402:noCredit402' \
+        'provider-403:forbidden403' 'provider-404:missing404' \
+        'provider-429-retry:ordinary429RetriesOnceAfterWait' 'provider-429-stop:stopDuring429WaitDoesNotReplay' \
+        'provider-cost:costVetoStopsUnknownCostBeforeFirstPost' 'provider-cost-retry:costRevokedDuring429WaitDoesNotReplay'
+}
+
+tama_handoff_valid_provider_case() {
+    local entry
+    while IFS= read -r entry; do
+        [[ $1 != "${entry%%:*}" ]] || return 0
+    done < <(tama_handoff_provider_cases)
+    return 1
+}

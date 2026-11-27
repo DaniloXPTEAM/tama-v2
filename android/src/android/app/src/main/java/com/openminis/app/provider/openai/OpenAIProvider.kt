@@ -748,7 +748,8 @@ class OpenAIProvider private constructor(
         // nanoMuse: OpenCode Go wants one stable id per conversation (io.github.nanomuse.net.OpenCodeSession); the relay's record takes the same id and, with it, where the call sits (io.github.nanomuse.cloud.CloudHeaders)
         val builtRequest = buildRequest(bodyStr, if (io.github.nanomuse.net.OpenCodeSession.wants(basePath) || io.github.nanomuse.cloud.CloudHeaders.isCloud(extraHeaders)) derivePromptCacheKey(messages) else null, messages)
         // nanoMuse: a direct request can produce images even if metadata says text.
-        val oneShot = singleUseDirectRequest || ticket != null
+        val oneShot = singleUseDirectRequest || ticket != null ||
+            coroutineContext[ai.tama.pricing.ModelCostGuard.ChatReplayConsent] != null // nanoMuse: route retries through the chat's guard.
         val request = if (oneShot && builtRequest.body != null)
             builtRequest.newBuilder().method(builtRequest.method, builtRequest.body!!.singleUseImageBody()).build()
         else builtRequest
@@ -859,6 +860,7 @@ class OpenAIProvider private constructor(
             else ticket.checkOpenAI(basePath, apiKey, model.id,
                 request.url.toString() == "${freeRoute?.base}/chat/completions" && request.method == "POST" &&
                     request.headers("Authorization") == listOf("Bearer $apiKey") && requestModelId == model.id)
+            ai.tama.pricing.ModelCostGuard.requireCurrentChatReplay(coroutineContext) // nanoMuse
             call.execute()
         } catch (e: IOException) {
             if (ttfbTimedOut.get()) {

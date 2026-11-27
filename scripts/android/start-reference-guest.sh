@@ -169,7 +169,8 @@ echo 'ANDROID_BOOT PASS' >> "$log"
 printf '::notice title=Reference emulator boot::API %s completed boot. Checking guest identity and fence.\n' "$api"
 case "$mode" in
     local-clean) TAMA_QA_API=35 bash scripts/android/tama-poco-smoke.sh local-clean ;;
-    local-functional) TAMA_REFERENCE_SUITE=poco-functional APP_SOURCE="$TAMA_LOCAL_QA_SOURCE" bash scripts/android/tama-reference-emulator.sh local ;;
+    local-functional) TAMA_REFERENCE_SUITE=poco-functional APP_SOURCE="$TAMA_LOCAL_QA_SOURCE" \
+        bash scripts/android/tama-reference-emulator.sh local "${2:-}" ;;
     reference) bash scripts/android/tama-reference-emulator.sh ;;
     poco-functional) TAMA_REFERENCE_SUITE=poco-functional APP_SOURCE="$GITHUB_SHA" bash scripts/android/tama-reference-emulator.sh ;;
     poco-clean) bash scripts/android/tama-poco-smoke.sh ;;

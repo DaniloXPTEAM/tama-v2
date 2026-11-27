@@ -1,6 +1,9 @@
 package ai.tama.pricing
 
 import com.openminis.app.BuildConfig
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /**
  * Temporary, process-local guard for model requests in the parallel test app.
@@ -54,6 +57,30 @@ internal object ModelCostGuard {
     fun observeState(): Observation {
         val captured = state
         return Observation { state === captured }
+    }
+
+    /** A chat that used process consent must not replay it after a revoke/re-enable. */
+    class ChatReplayConsent internal constructor(private val observation: Observation) :
+        AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<ChatReplayConsent>
+
+        fun requireCurrent() {
+            if (!observation.isCurrent()) throw Blocked()
+        }
+    }
+
+    // No permission is granted here. A documented-free request can still use
+    // its independent ticket if there was no process consent to bind.
+    fun captureChatReplayConsent(): ChatReplayConsent? {
+        val captured = state
+        if (BuildConfig.APPLICATION_ID != "ai.tama.assistant.tamav2test" || !captured.allowed) return null
+        return ChatReplayConsent(Observation { state === captured })
+    }
+
+    fun requireCurrentChatReplay(context: CoroutineContext) {
+        val consent = context[ChatReplayConsent] ?: return
+        context.ensureActive()
+        consent.requireCurrent()
     }
 
     /** Invoke as close as possible to each guarded network dispatch. */
