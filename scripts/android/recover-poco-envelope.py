@@ -53,6 +53,26 @@ def digest(file):
     return hashlib.file_digest(file, "sha256").hexdigest()
 
 
+def api_headers(credential):
+    return {"Authorization": f"Bearer {credential}", "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28"}
+
+
+def register_claim(opener, credential, head, run, digest_value):
+    need(bool(re.fullmatch(r"[0-9a-f]{40}", head)), "invalid recovery commit")
+    # Check annotations become readable only after the job ends. A live commit
+    # status carries a non-secret one-way commitment, never the bearer or bytes.
+    context = f"tama/poco-recovery-proof/{run}"
+    data = json.dumps({"state": "success", "context": context, "description": f"sha256={digest_value}"}).encode()
+    url = f"https://api.github.com/repos/{REPO}/statuses/{head}"
+    headers = {**api_headers(credential), "Content-Type": "application/json"}
+    with opener.open(Request(url, data=data, headers=headers, method="POST"), timeout=30) as response:
+        need(response.status == 201, "GitHub did not register the live recovery proof")
+        value = json.loads(response.read(65536))
+        need(value["context"] == context and value["state"] == "success" and
+             value["description"] == f"sha256={digest_value}", "GitHub recovery proof receipt mismatch")
+
+
 def validate_archive(path):
     need(path.stat().st_size == ZIP_SIZE, "ZIP size mismatch")
     with path.open("rb") as f:
@@ -73,8 +93,7 @@ def validate_archive(path):
 
 def fetch_archive(opener, credential, path):
     api = f"https://api.github.com/repos/{REPO}/actions/artifacts/{ARTIFACT}"
-    headers = {"Authorization": f"Bearer {credential}", "Accept": "application/vnd.github+json",
-               "X-GitHub-Api-Version": "2022-11-28"}
+    headers = api_headers(credential)
     with opener.open(Request(api, headers=headers), timeout=30) as response:
         metadata = json.loads(response.read(65536))
     workflow = metadata["workflow_run"]
@@ -118,7 +137,8 @@ def handoff(host, run, secret, path):
             response = connection.getresponse()
             if response.status == 204 and response.getheader("X-Tama-Receiver") == "authenticated-v1":
                 break
-            need(response.status in (403, 409, 425), "private workspace receiver not reachable")
+            need(response.status in (403, 409, 425) and response.getheader("X-Tama-Transport") == "sealed-v1",
+                 "private workspace receiver not reachable")
         finally:
             connection.close()
         if attempt != 11:
@@ -153,7 +173,8 @@ def main():
         with proof.open("x", encoding="ascii") as out:
             out.write(secret)
         claim = hashlib.sha256(f"tama-poco-inbox-v1\n{host}\n{run}\n{secret}".encode("ascii")).hexdigest()
-        print(f"::notice title=POCO private recovery claim::sha256={claim}")
+        register_claim(build_opener(NoRedirect()), os.environ["GH_TOKEN"], os.environ["GITHUB_SHA"], run, claim)
+        print("::notice title=POCO private recovery claim::Live one-use digest registered; no credential or bytes logged.")
         return
     need(not sys.argv[1:], "unknown recovery action")
     try:

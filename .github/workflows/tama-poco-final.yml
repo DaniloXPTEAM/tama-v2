@@ -75,6 +75,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      statuses: write # Publish only the hash of a one-use proof while the job is live.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -83,6 +84,7 @@ jobs:
           sparse-checkout: scripts/android
       - name: Register one ephemeral recovery proof without logging the credential
         env:
+          GH_TOKEN: ${{ github.token }}
           TAMA_POCO_RECOVERY_REQUEST: ${{ github.event.head_commit.message }}
         run: python3 scripts/android/recover-poco-envelope.py prepare
       - name: Authenticate and recover only the pinned sealed POCO ZIP
