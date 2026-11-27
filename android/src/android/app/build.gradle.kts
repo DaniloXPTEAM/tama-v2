@@ -46,8 +46,7 @@ check(!tamaHabitatCareDeviceQa || (!tamaHabitatCarePreview &&
 }
 // nanoMuse: the .9 opt-in is for private qualification. Keep the .8 workflow and default Test/Normal distinct.
 val tamaSignedPocoEvaluation = providers.gradleProperty("tamaPocoEvaluation").orNull == "true"
-// nanoMuse: a separate local guest-only build using a disposable signer. It is never
-// eligible for the signed QA, upgrade or delivery workflows.
+// nanoMuse: disposable-signature QA, distinct from signed POCO integration and upgrades.
 val tamaLocalIntegrationQa = providers.gradleProperty("tamaLocalIntegrationQa").orNull == "true"
 val tamaPocoEvaluation = tamaSignedPocoEvaluation || tamaLocalIntegrationQa
 val tamaPocoEdition = providers.gradleProperty("tamaPocoEdition").orNull ?: if (tamaLocalIntegrationQa) "9" else "8"
@@ -73,16 +72,26 @@ check(!tamaSignedPocoEvaluation || (!tamaHabitatCarePreview && !tamaHabitatCareD
     "POCO evaluation requires the isolated signed arm64 Test build and its separate smoke APK"
 }
 val localQaStore = System.getenv("TAMA_LOCAL_QA_STORE")?.takeIf { it.isNotBlank() }?.let { File(it) }
+// nanoMuse: the hosted opt-in is for one private QA job only. Keep CI visible and never pass the POCO key.
+val localIntegrationQaHost = listOf("CI", "GITHUB_ACTIONS", "GITHUB_WORKFLOW_REF", "RUNNER_ENVIRONMENT",
+    "TAMA_HOSTED_INTEGRATION_QA").all { System.getenv(it).isNullOrBlank() }
+val hostedIntegrationQaHost = System.getenv("TAMA_HOSTED_INTEGRATION_QA") == "true" &&
+    System.getenv("CI") == "true" && System.getenv("GITHUB_ACTIONS") == "true" &&
+    System.getenv("RUNNER_ENVIRONMENT") == "github-hosted" && System.getenv("GITHUB_EVENT_NAME") == "push" &&
+    System.getenv("GITHUB_JOB") == "android-guest" && System.getenv("GITHUB_REPOSITORY") == "DaniloXPTEAM/tama-v2" &&
+    System.getenv("GITHUB_REF") == "refs/heads/arena/a4704b56-tama-v2" && System.getenv("GITHUB_WORKFLOW_REF") ==
+        "DaniloXPTEAM/tama-v2/.github/workflows/tama-android-real-qa.yml@refs/heads/arena/a4704b56-tama-v2" &&
+    System.getenv("GITHUB_SHA")?.matches(Regex("[a-f0-9]{40}")) == true &&
+    System.getenv("GITHUB_WORKFLOW_SHA") == System.getenv("GITHUB_SHA")
 check(!tamaLocalIntegrationQa || (!tamaSignedPocoEvaluation && tamaPocoEdition == "9" &&
-    !tamaHabitatCarePreview && !tamaHabitatCareDeviceQa &&
-    listOf("CI", "GITHUB_ACTIONS", "GITHUB_WORKFLOW_REF", "RUNNER_ENVIRONMENT", "TAMA_TEST_KEYSTORE_FILE",
-        "TAMA_TEST_KEYSTORE_BASE64", "TAMA_TEST_STORE_PASSWORD", "TAMA_TEST_KEY_ALIAS", "TAMA_TEST_KEY_PASSWORD")
-        .all { System.getenv(it).isNullOrBlank() } && localQaStore?.isFile == true &&
-    !rootProject.file("app/provider-customization.properties").exists() &&
-    !rootProject.file("../../keystore.properties").exists() &&
+    !tamaHabitatCarePreview && !tamaHabitatCareDeviceQa && (localIntegrationQaHost || hostedIntegrationQaHost) &&
+    listOf("TAMA_TEST_KEYSTORE_FILE", "TAMA_TEST_KEYSTORE_BASE64", "TAMA_TEST_STORE_PASSWORD",
+        "TAMA_TEST_KEY_ALIAS", "TAMA_TEST_KEY_PASSWORD").all { System.getenv(it).isNullOrBlank() } &&
+    localQaStore?.isFile == true && !rootProject.file("app/provider-customization.properties").exists() &&
+    !rootProject.file("keystore.properties").exists() && !rootProject.file("../../keystore.properties").exists() &&
     providers.gradleProperty("tamaTestInstrumentation").orNull != "true" &&
     providers.gradleProperty("nm.abi").orNull == "arm64-v8a" && gradle.startParameter.taskNames == isolatedPocoTasks)) {
-    "Local integration QA requires an isolated local arm64 Test build and a disposable signer"
+    "Integration QA needs the disposable arm64 Test build in an approved guest lane with no private signing configuration"
 }
 val includePipCarePreview = tamaHabitatCarePreview || tamaHabitatCareDeviceQa
 

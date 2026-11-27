@@ -4,6 +4,12 @@
 
 **Build/instalação Android desta revisão: NOT_RUN.** O preflight anterior saiu com 3 (JDK incompleto, sem SDK/KVM/imagens e abaixo dos recursos). O reteste [46006759648/140531747133](https://github.com/DaniloXPTEAM/tama-v2/actions/runs/46006759648/job/140531747133) não iniciou por orçamento. A integração GitHub não deu acesso à lista de executores (HTTP 403); isso não prova que não existam. Não repetir essas tentativas no mesmo ambiente. A prova Android de `0745450` é histórica: outro APK e outra evidência. Sem mudança em `SECURITY_RELEASE=BLOCKED`, `INSTALLED_BUILD=UNKNOWN`, `ANDROID_DEVICE_PASS` ou P38. Nada será instalado no POCO, nem limpa/desinstalada a `.8`.
 
+### Pista Actions com certificado descartável
+
+A pista `tama-android-real-qa.yml` só roda num push autorizado desta branch do repositório privado, com `[tama-android-real-qa]`. Ela reaproveita o mesmo build e as fases `clean35` e `focus35` do kit, sem a chave POCO. O `source=` do job é o commit executado, incluindo a adaptação de CI; não é um recibo retroativo para `dbe9b53`.
+
+A saída de cada fase fica no log e no resumo do job, sem logcat ou Gradle brutos. O artefato privado e temporário exige `[tama-android-qa-artifact]`, as duas fases completas em API 35, os oito casos de provedor e a releitura dos hashes dos dois APKs. A falta de imagem oficial compatível em API 26 fica separada. O download, quando existir, contém o APK experimental, não a sonda nem a chave. Falha ao reter o arquivo não apaga os recibos de teste. O caminho assinado legado, o upgrade da `.8` e a distribuição estável continuam separados e não são acionados por esses marcadores.
+
 ## 1. Entrada e ambiente para o executor
 
 - Use o `README_EXECUTOR.md` e `ORIGEM.txt` no kit. No ZIP extraído, `sha256sum -c SHA256SUMS.txt` valida todos os itens. Clone por acesso já autorizado, fixe o commit exato, confira o pai e a árvore. Verifique o delta `HANDOFF.patch` a partir do pai; o kit foi conferido aplicando o patch a um índice separado. Use o commit publicado para a execução: uma árvore reconstruída em outro commit não equivale ao SHA requerido. Não copie credenciais para a VM de QA.

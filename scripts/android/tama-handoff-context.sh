@@ -1,11 +1,26 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Source only in the local disposable QA lane. Never set GitHub runner variables.
+# This QA lane always rejects the private signer. Ordinary CI is not a QA host.
+tama_handoff_hosted_context() {
+    [[ ${TAMA_HOSTED_INTEGRATION_QA:-} == true && ${CI:-} == true && ${GITHUB_ACTIONS:-} == true &&
+       ${GITHUB_EVENT_NAME:-} == push && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
+       ${GITHUB_REPOSITORY:-} == DaniloXPTEAM/tama-v2 && ${GITHUB_JOB:-} == android-guest &&
+       ${GITHUB_REF:-} == refs/heads/arena/a4704b56-tama-v2 &&
+       ${GITHUB_WORKFLOW_REF:-} == "DaniloXPTEAM/tama-v2/.github/workflows/tama-android-real-qa.yml@$GITHUB_REF" &&
+       ${GITHUB_SHA:-} =~ ^[a-f0-9]{40}$ && ${GITHUB_WORKFLOW_SHA:-} == "$GITHUB_SHA" &&
+       $(git rev-parse --verify HEAD) == "$GITHUB_SHA" ]]
+}
+
 tama_handoff_context() {
     local name
-    for name in CI GITHUB_ACTIONS GITHUB_WORKFLOW_REF RUNNER_ENVIRONMENT \
-        TAMA_TEST_KEYSTORE_FILE TAMA_TEST_KEYSTORE_BASE64 TAMA_TEST_STORE_PASSWORD \
-        TAMA_TEST_KEY_ALIAS TAMA_TEST_KEY_PASSWORD; do
+    local blocked_settings=(TAMA_TEST_KEYSTORE_FILE TAMA_TEST_KEYSTORE_BASE64 TAMA_TEST_STORE_PASSWORD
+        TAMA_TEST_KEY_ALIAS TAMA_TEST_KEY_PASSWORD)
+    if [[ -n ${TAMA_HOSTED_INTEGRATION_QA:-} ]]; then
+        tama_handoff_hosted_context || { echo 'blocked=untrusted_hosted_qa_context' >&2; return 3; }
+    else
+        blocked_settings+=(CI GITHUB_ACTIONS GITHUB_WORKFLOW_REF RUNNER_ENVIRONMENT)
+    fi
+    for name in "${blocked_settings[@]}"; do
         if [[ -n ${!name:-} ]]; then
             printf 'blocked=local_only_or_signing_environment; setting=%s\n' "$name" >&2
             return 3
