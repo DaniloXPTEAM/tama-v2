@@ -30,6 +30,14 @@ leia nesta ordem:
   `LICENCIAMENTO_TAMA.md` e confirme o titular. Preserve `LICENSE`, `android/LICENSE`, `NOTICE`,
   `THIRD_PARTY_NOTICES.md` e as licenças de terceiros; a MIT própria não altera o código herdado.
 
+## Retomada da QA Android na PR #7
+
+Use o [handoff de QA Android](docs/TAMA_V2_HANDOFF_ANDROID_QA.md) e a
+[matriz de código, UI e provas](docs/TAMA_V2_MATRIZ_ANDROID_QA.md) para continuar a PR #7.
+O primeiro ensaio Android deu prova parcial em API 35; o reteste não iniciou. O roteiro novo
+é para uma VM descartável, não para instalar no POCO. A seção abaixo é o estado histórico da
+cópia anterior, não o resultado da QA atual.
+
 ## Estado resumido
 
 Stop continua **parcial**. Foram acrescentados vínculos para processos de shell gerenciados,

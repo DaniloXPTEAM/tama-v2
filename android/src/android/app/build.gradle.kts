@@ -45,17 +45,22 @@ check(!tamaHabitatCareDeviceQa || (!tamaHabitatCarePreview &&
     "Pip device QA needs the local or isolated build check, debug-signed arm64-v8a :app:assembleTamaTest only"
 }
 // nanoMuse: the .9 opt-in is for private qualification. Keep the .8 workflow and default Test/Normal distinct.
-val tamaPocoEvaluation = providers.gradleProperty("tamaPocoEvaluation").orNull == "true"
-val tamaPocoEdition = providers.gradleProperty("tamaPocoEdition").orNull ?: "8"
+val tamaSignedPocoEvaluation = providers.gradleProperty("tamaPocoEvaluation").orNull == "true"
+// nanoMuse: a separate local guest-only build using a disposable signer. It is never
+// eligible for the signed QA, upgrade or delivery workflows.
+val tamaLocalIntegrationQa = providers.gradleProperty("tamaLocalIntegrationQa").orNull == "true"
+val tamaPocoEvaluation = tamaSignedPocoEvaluation || tamaLocalIntegrationQa
+val tamaPocoEdition = providers.gradleProperty("tamaPocoEdition").orNull ?: if (tamaLocalIntegrationQa) "9" else "8"
 check(tamaPocoEdition == "8" || (tamaPocoEdition == "9" && tamaPocoEvaluation)) {
     "Select an approved POCO edition only in the isolated arm64 evaluation"
 }
 val integrationWorkflow = "tama-android-integration.yml"
-val tamaPocoIntegration = tamaPocoEvaluation && System.getenv("GITHUB_WORKFLOW_REF") ==
+val tamaPocoIntegration = tamaSignedPocoEvaluation && System.getenv("GITHUB_WORKFLOW_REF") ==
     "DaniloXPTEAM/tama-v2/.github/workflows/$integrationWorkflow@refs/heads/arena/a4704b56-tama-v2"
 val tamaPocoWorkflows = if (tamaPocoEdition == "9") listOf("tama-poco-upgrade.yml", "tama-poco-final.yml", integrationWorkflow)
     else listOf("tama-poco-evaluation.yml")
-check(!tamaPocoEvaluation || (!tamaHabitatCarePreview && !tamaHabitatCareDeviceQa &&
+val isolatedPocoTasks = listOf(":app:assembleTamaTest", ":app:assembleTamaTestAndroidTest")
+check(!tamaSignedPocoEvaluation || (!tamaHabitatCarePreview && !tamaHabitatCareDeviceQa &&
     providers.gradleProperty("tamaTestInstrumentation").orNull != "true" &&
     providers.gradleProperty("nm.abi").orNull == "arm64-v8a" &&
     System.getenv("GITHUB_ACTIONS") == "true" && System.getenv("GITHUB_EVENT_NAME") == "push" &&
@@ -64,8 +69,20 @@ check(!tamaPocoEvaluation || (!tamaHabitatCarePreview && !tamaHabitatCareDeviceQ
     tamaPocoWorkflows.any { System.getenv("GITHUB_WORKFLOW_REF") ==
         "DaniloXPTEAM/tama-v2/.github/workflows/$it@refs/heads/arena/a4704b56-tama-v2" } &&
     !System.getenv("TAMA_TEST_KEYSTORE_FILE").isNullOrBlank() &&
-    gradle.startParameter.taskNames == listOf(":app:assembleTamaTest", ":app:assembleTamaTestAndroidTest"))) {
+    gradle.startParameter.taskNames == isolatedPocoTasks)) {
     "POCO evaluation requires the isolated signed arm64 Test build and its separate smoke APK"
+}
+val localQaStore = System.getenv("TAMA_LOCAL_QA_STORE")?.takeIf { it.isNotBlank() }?.let { File(it) }
+check(!tamaLocalIntegrationQa || (!tamaSignedPocoEvaluation && tamaPocoEdition == "9" &&
+    !tamaHabitatCarePreview && !tamaHabitatCareDeviceQa &&
+    listOf("CI", "GITHUB_ACTIONS", "GITHUB_WORKFLOW_REF", "RUNNER_ENVIRONMENT", "TAMA_TEST_KEYSTORE_FILE",
+        "TAMA_TEST_KEYSTORE_BASE64", "TAMA_TEST_STORE_PASSWORD", "TAMA_TEST_KEY_ALIAS", "TAMA_TEST_KEY_PASSWORD")
+        .all { System.getenv(it).isNullOrBlank() } && localQaStore?.isFile == true &&
+    !rootProject.file("app/provider-customization.properties").exists() &&
+    !rootProject.file("../../keystore.properties").exists() &&
+    providers.gradleProperty("tamaTestInstrumentation").orNull != "true" &&
+    providers.gradleProperty("nm.abi").orNull == "arm64-v8a" && gradle.startParameter.taskNames == isolatedPocoTasks)) {
+    "Local integration QA requires an isolated local arm64 Test build and a disposable signer"
 }
 val includePipCarePreview = tamaHabitatCarePreview || tamaHabitatCareDeviceQa
 
@@ -87,6 +104,11 @@ android {
     // keyPassword; git-ignored) and fall back to the debug key otherwise, so a
     // release APK can be built by anyone. One key for every version.
     signingConfigs {
+        // nanoMuse: the app and separate AndroidTest use the same throwaway debug identity.
+        if (tamaLocalIntegrationQa) getByName("debug") {
+            storeFile = checkNotNull(localQaStore)
+            storeType = "JKS"
+        }
         // TAMA V2: an optional private signer is supplied from the environment,
         // never committed. Without it the test build still uses the debug key;
         // that fallback does not guarantee updates across machines or CI runs.
@@ -162,6 +184,7 @@ android {
             initWith(getByName("debug"))
             applicationIdSuffix = ".tamav2test"
             versionNameSuffix = when {
+                tamaLocalIntegrationQa -> "-teste.9-poco-qa-local"
                 tamaPocoIntegration -> "-teste.$tamaPocoEdition-poco-qa"
                 tamaPocoEvaluation -> "-teste.$tamaPocoEdition-poco"
                 else -> "-teste.7"

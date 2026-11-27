@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Disposable CI guest only. Local APKs and raw instrumentation output never leave the runner.
+# Disposable guest only. Raw instrumentation output stays local.
 set -euo pipefail
 umask 077
 refuse_guest() {
@@ -7,23 +7,37 @@ refuse_guest() {
     printf '::error title=Isolated emulator preflight::%s. No APK installed.\n' "$1"
     exit 1
 }
-[[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REPOSITORY:-} == DaniloXPTEAM/tama-v2 ]] || refuse_guest 'Unexpected runner'
-[[ ${GITHUB_REF:-} == refs/heads/arena/a4704b56-tama-v2 ]] || refuse_guest 'Unexpected branch'
 suite=${TAMA_REFERENCE_SUITE:-}
 integration=false
-case "$suite" in
-    editor|browser|normal|chat-follow|photo-queue|smoke) ;;
-    poco-functional)
-        [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]] || refuse_guest 'Unexpected POCO runner'
-        case ${GITHUB_WORKFLOW_REF:-} in
-            "$GITHUB_REPOSITORY/.github/workflows/tama-poco-final.yml@$GITHUB_REF") ;;
-            "$GITHUB_REPOSITORY/.github/workflows/tama-android-integration.yml@$GITHUB_REF") integration=true ;;
-            *) refuse_guest 'Unexpected POCO functional workflow' ;;
-        esac
-        [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]] || refuse_guest 'Unexpected POCO commit'
-        ;;
-    *) refuse_guest 'Unexpected test suite' ;;
-esac
+local_qa=false
+if [[ ${1:-} == local ]]; then
+    [[ $suite == poco-functional ]] || refuse_guest 'Unexpected local QA suite'
+    . scripts/android/tama-handoff-context.sh
+    tama_handoff_guest_context
+    tama_handoff_confirm_avd
+    [[ ${APP_SOURCE:-} == "$TAMA_LOCAL_QA_SOURCE" ]] || refuse_guest 'Unexpected local QA source'
+    local_qa=true
+    integration=true
+    harness_source=$TAMA_LOCAL_QA_SOURCE
+else
+    [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REPOSITORY:-} == DaniloXPTEAM/tama-v2 ]] || refuse_guest 'Unexpected runner'
+    [[ ${GITHUB_REF:-} == refs/heads/arena/a4704b56-tama-v2 ]] || refuse_guest 'Unexpected branch'
+    case "$suite" in
+        editor|browser|normal|chat-follow|photo-queue|smoke) ;;
+        poco-functional)
+            [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]] || refuse_guest 'Unexpected POCO runner'
+            case ${GITHUB_WORKFLOW_REF:-} in
+                "$GITHUB_REPOSITORY/.github/workflows/tama-poco-final.yml@$GITHUB_REF") ;;
+                "$GITHUB_REPOSITORY/.github/workflows/tama-android-integration.yml@$GITHUB_REF") integration=true ;;
+                *) refuse_guest 'Unexpected POCO functional workflow' ;;
+            esac
+            [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]] || refuse_guest 'Unexpected POCO commit'
+            ;;
+        *) refuse_guest 'Unexpected test suite' ;;
+    esac
+    harness_source=$GITHUB_SHA
+fi
+
 serial=emulator-5554
 export ANDROID_SERIAL="$serial"
 mapfile -t devices < <(timeout 6 adb devices 2>/dev/null | awk 'NR > 1 && NF {print $1, $2}')
@@ -31,7 +45,9 @@ mapfile -t devices < <(timeout 6 adb devices 2>/dev/null | awk 'NR > 1 && NF {pr
 adb_guest() { timeout 35 adb -s "$serial" "$@"; }
 property() { adb_guest shell getprop "$1" | tr -d '\r'; }
 [[ $(property ro.kernel.qemu) == 1 && $(property ro.build.version.sdk) == 35 ]] || refuse_guest 'Unexpected emulator or API level'
-[[ $(property ro.product.cpu.abi) == x86_64 ]] || refuse_guest 'Unexpected emulator architecture'
+arch=$(property ro.product.cpu.abi)
+[[ $arch == x86_64 || ( $local_qa == true && $arch == arm64-v8a && $TAMA_LOCAL_QA_ARCH == arm64-v8a ) ]] ||
+    refuse_guest 'Unexpected emulator architecture'
 [[ $(property ro.build.type) == userdebug || $(property ro.build.type) == eng ]] || refuse_guest 'Emulator is not a debug guest'
 
 # root acknowledges the request before adbd has necessarily restarted.
@@ -55,6 +71,10 @@ check_fence() {
 check_fence >/dev/null 2>&1 || refuse_guest 'Loopback fence verification failed'
 reverse=$(adb_guest reverse --list 2>/dev/null) || refuse_guest 'Could not check reverse ports'
 [[ -z "$reverse" ]] || refuse_guest 'Unexpected reverse port'
+if [[ $local_qa == true ]]; then
+    forwards=$(adb forward --list 2>/dev/null) || refuse_guest 'Could not check forward ports'
+    [[ -z $forwards ]] || refuse_guest 'Unexpected forward port'
+fi
 packages=$(adb_guest shell pm list packages 2>/dev/null | tr -d '\r') || refuse_guest 'Package service not ready'
 ! grep -Eq '^package:ai\.tama\.assistant(\.|$)' <<< "$packages" || refuse_guest 'Not a clean emulator installation'
 # Compose actions do not necessarily count as physical touches. On a cold guest
@@ -71,8 +91,8 @@ out="$RUNNER_TEMP/tama-reference-evidence"
 mkdir -- "$out"
 raw=$(mktemp -d "$RUNNER_TEMP/tama-raw.XXXXXX")
 trap 'rm -rf -- "$raw"' EXIT
-printf 'source=%s\ntest_harness=%s\nandroid_api=35\nabi=x86_64\nfresh_packages=true\negress=ipv4_and_ipv6_loopback_only\nsuite=%s\n' \
-    "$APP_SOURCE" "$GITHUB_SHA" "$suite" > "$out/device.log"
+printf 'source=%s\ntest_harness=%s\nandroid_api=35\nabi=%s\nfresh_packages=true\negress=ipv4_and_ipv6_loopback_only\nsuite=%s\n' \
+    "$APP_SOURCE" "$harness_source" "$arch" "$suite" > "$out/device.log"
 
 apk_dir=android/src/android/app/build/outputs/apk
 apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
@@ -85,8 +105,8 @@ install_pair() {
         [[ ,$(property ro.product.cpu.abilist64), == *,arm64-v8a,* ]]
         local bridge
         bridge=$(property ro.dalvik.vm.native.bridge)
-        [[ $bridge =~ ^[a-zA-Z0-9_.-]+\.so$ ]]
-        printf 'candidate_arch=arm64-v8a native_bridge=%s\n' "$bridge" >> "$out/device.log"
+        [[ $arch == arm64-v8a || $bridge =~ ^[a-zA-Z0-9_.-]+\.so$ ]]
+        printf 'candidate_arch=arm64-v8a native_bridge=%s\n' "${bridge:-none}" >> "$out/device.log"
     else
         mapfile -t main < <(find "$apk_dir/$variant" -maxdepth 1 -name '*.apk' -type f)
         mapfile -t tests < <(find "$apk_dir/androidTest/$variant" -maxdepth 1 -name '*.apk' -type f)
@@ -99,6 +119,10 @@ install_pair() {
         [[ $("$aapt" dump badging "$file" | sed -n "s/^package: name='\([^']*\)'.*/\1/p") == "$expected" ]]
         "$apksigner" verify "$file"
         seal=$(sha256sum "$file" | awk '{print $1}')
+        if [[ $local_qa == true ]]; then
+            if [[ $file == "$test_apk" ]]; then [[ $seal == "$TAMA_LOCAL_QA_PROBE_SHA256" ]]
+            else [[ $seal == "$TAMA_EVAL_SHA256" ]]; fi
+        fi
         if [[ "$suite" == poco-functional && "$file" == "$test_apk" ]]; then
             adb_guest install -t "$file" > "$raw/install.log" 2>&1
         else
@@ -124,6 +148,7 @@ run_test() {
     wake_guest || { printf '::error title=Emulator display::Could not wake the disposable guest before %s.\n' "$label"; exit 1; }
     local extra=()
     if [[ "$suite" == poco-functional ]]; then extra=(-e tama_poco_fenced true); fi
+    if [[ $integration == true && "$label" == browser-* ]]; then extra+=(-e tama_browser_integration true); fi
     timeout 275 adb -s "$serial" shell am instrument -w -r -e tama_isolated true "${extra[@]}" -e class "$clazz" "$@" \
         "$target.test/androidx.test.runner.AndroidJUnitRunner" > "$raw/$label.log" 2>&1 || run_status=$?
     python3 - "$raw/$label.log" "$label" "$run_status" "$out/$label.log" <<'PY' || fail=1
@@ -411,11 +436,19 @@ case "$suite" in
 esac
 check_fence
 echo 'egress_fence_after_tests=pass' >> "$out/device.log"
+if [[ $local_qa == true ]]; then
+    adb_guest logcat -d -b events -b crash -v brief > "$raw/health.log"
+    markers=$(awk '/am_(anr|crash)|FATAL EXCEPTION|Process:/ && /ai\.tama\.assistant\.tamav2test([^[:alnum:]_.]|$)/ {n++} END {print n+0}' "$raw/health.log")
+    printf 'app_crash_anr_markers=%s\n' "$markers" >> "$out/device.log"
+    [[ $markers == 0 ]] || fail=1
+fi
 if [[ "$suite" == poco-functional && "$fail" == 0 ]]; then
     [[ -z $(adb_guest reverse --list) && -z $(adb forward --list) ]]
     browser=5
     [[ "$integration" != true ]] || browser=10
+    receipt_dir="${TAMA_EVAL_APK%/*}"
+    [[ $local_qa != true ]] || receipt_dir="$out"
     printf 'browser=%s/%s; editor=2/2; habitat=3/3; sha256=%s\n' "$browser" "$browser" "$TAMA_EVAL_SHA256" \
-        > "${TAMA_EVAL_APK%/*}/functional-receipt.txt"
+        > "$receipt_dir/functional-receipt.txt"
 fi
 exit "$fail"

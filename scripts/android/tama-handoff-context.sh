@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Source only in the local disposable QA lane. Never set GitHub runner variables.
+tama_handoff_context() {
+    local name
+    for name in CI GITHUB_ACTIONS GITHUB_WORKFLOW_REF RUNNER_ENVIRONMENT \
+        TAMA_TEST_KEYSTORE_FILE TAMA_TEST_KEYSTORE_BASE64 TAMA_TEST_STORE_PASSWORD \
+        TAMA_TEST_KEY_ALIAS TAMA_TEST_KEY_PASSWORD; do
+        if [[ -n ${!name:-} ]]; then
+            printf 'blocked=local_only_or_signing_environment; setting=%s\n' "$name" >&2
+            return 3
+        fi
+    done
+    for name in android/keystore.properties android/src/android/keystore.properties \
+        android/src/android/app/provider-customization.properties; do
+        if [[ -e $name || -L $name ]]; then
+            echo 'blocked=checkout_contains_private_android_configuration' >&2
+            return 3
+        fi
+    done
+}
+
+tama_handoff_guest_context() {
+    tama_handoff_context || return $?
+    [[ ${TAMA_LOCAL_QA_SOURCE:-} =~ ^[a-f0-9]{40}$ && $(git rev-parse HEAD) == "$TAMA_LOCAL_QA_SOURCE" ]] || return 3
+    [[ ${TAMA_LOCAL_QA_ARCH:-} == x86_64 || ${TAMA_LOCAL_QA_ARCH:-} == arm64-v8a ]] || return 3
+    [[ -d ${RUNNER_TEMP:-} && -O $RUNNER_TEMP && $(stat -c '%a' "$RUNNER_TEMP") == 700 ]] || return 3
+    [[ ${TAMA_EVAL_SHA256:-} =~ ^[a-f0-9]{64}$ && ${TAMA_LOCAL_QA_PROBE_SHA256:-} =~ ^[a-f0-9]{64}$ ]] || return 3
+    [[ $(sha256sum -- "${TAMA_EVAL_APK:?}" | cut -d' ' -f1) == "$TAMA_EVAL_SHA256" &&
+       $(sha256sum -- "${TAMA_EVAL_PROBE:?}" | cut -d' ' -f1) == "$TAMA_LOCAL_QA_PROBE_SHA256" ]] || return 3
+    # `run` performs the full signature/payload audit. Also reject a historical or Normal
+    # APK at the guest boundary if an operator calls a lower-level script directly.
+    local identity
+    identity=$(timeout 12 "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$TAMA_EVAL_APK" 2>/dev/null) || return 3
+    [[ $identity == "package: name='ai.tama.assistant.tamav2test' versionCode='532' versionName='1.0.9-tama.1-teste.9-poco-qa-local'"* ]] || return 3
+}
+
+tama_handoff_confirm_avd() {
+    local name
+    [[ ${TAMA_LOCAL_QA_AVD:-} =~ ^tama-reference-disposable-[0-9A-Za-z]+$ ]] || return 3
+    name=$(timeout 8 adb -s emulator-5554 emu avd name 2>/dev/null | tr -d '\r' | sed -n '1p') || return 3
+    [[ $name == "$TAMA_LOCAL_QA_AVD" ]]
+}
+
+# Never point a local QA run at somebody else's ADB server or emulator console.
+tama_handoff_empty_adb_ports() {
+    local name
+    for name in ADB_SERVER_SOCKET ANDROID_ADB_SERVER_ADDRESS ANDROID_ADB_SERVER_PORT ADB_SERVER_PORT ANDROID_SERIAL ADB_VENDOR_KEYS; do
+        [[ -z ${!name:-} ]] || { echo 'blocked=ambient_adb_settings' >&2; return 3; }
+    done
+    python3 - <<'PY' || { echo 'blocked=adb_or_emulator_port_already_in_use' >&2; return 3; }
+import socket
+
+for port in (5037, 5554, 5555):
+    with socket.socket() as s:
+        s.settimeout(0.5)
+        if s.connect_ex(('127.0.0.1', port)) == 0:
+            raise SystemExit(1)
+PY
+}

@@ -3,6 +3,8 @@
 
 import gzip
 import runpy
+import subprocess
+import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from zipfile import ZipFile
@@ -100,6 +102,45 @@ def test_edition_requires_the_matching_code_and_name():
     for wrong in (badging(531, 8), badging(531, 9), badging(532, 8), badging(530, 9), qa):
         with pytest.raises(ValueError, match="Unexpected personal evaluation version"):
             AUDIT["verify_edition"](wrong, 9)
+
+
+def test_local_qa_cannot_use_signed_qa_or_delivery_versions():
+    local = "package: name='ai.tama.assistant.tamav2test' versionCode='532' "
+    local += "versionName='1.0.9-tama.1-teste.9-poco-qa-local'\n"
+    assert AUDIT["verify_edition"](local, 9, local_qa=True) == (
+        532,
+        "1.0.9-tama.1-teste.9-poco-qa-local",
+    )
+    for mode in ({}, {"qa": True}):
+        with pytest.raises(ValueError, match="Unexpected personal evaluation version"):
+            AUDIT["verify_edition"](local, 9, **mode)
+    with pytest.raises(ValueError, match="Unexpected personal evaluation version"):
+        AUDIT["verify_edition"](local.replace("-qa-local", ""), 9, local_qa=True)
+
+
+def test_local_qa_rejects_the_historical_signer_before_reading_an_apk(tmp_path):
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts/android/verify-poco-evaluation.py"),
+            "--build-tools",
+            str(tmp_path),
+            "--source",
+            "a" * 40,
+            "--edition",
+            "9",
+            "--local-qa-cert",
+            AUDIT["CERT"],
+            str(tmp_path / "app.apk"),
+            str(tmp_path / "probe.apk"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode != 0
+    assert "Local QA must not use the historical Test signer" in result.stderr
 
 
 def test_probe_uses_binary_manifest_not_badging():

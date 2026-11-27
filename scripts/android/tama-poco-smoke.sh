@@ -1,34 +1,48 @@
 #!/usr/bin/env bash
-# Smoke only the sealed personal Test APK in its dedicated hosted guest. Never use on a phone.
+# Smoke a sealed Test APK in its dedicated guest. Never use on a phone.
 set -euo pipefail
 umask 077
 stage=preflight
 trap 'printf "::error title=POCO smoke::Interrupted at %s (line %s). No upload.\n" "$stage" "$LINENO" >&2' ERR
-[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
-[[ ${GITHUB_REPOSITORY:-} == DaniloXPTEAM/tama-v2 && ${GITHUB_REF:-} == refs/heads/arena/a4704b56-tama-v2 ]]
 mode=${1:-clean}
-workflow_prefix="$GITHUB_REPOSITORY/.github/workflows"
 integration=false
+local_qa=false
 api=35
-case "${GITHUB_WORKFLOW_REF:-}" in
-    "$workflow_prefix/tama-poco-evaluation.yml@$GITHUB_REF")
-        [[ "$mode" == clean ]]
-        editor=false
-        ;;
-    "$workflow_prefix/tama-poco-upgrade.yml@$GITHUB_REF"|"$workflow_prefix/tama-poco-final.yml@$GITHUB_REF")
-        [[ "$mode" == clean || "$mode" == upgrade ]]
-        editor=true
-        ;;
-    "$workflow_prefix/tama-android-integration.yml@$GITHUB_REF")
-        [[ "$mode" == clean ]]
-        integration=true
-        editor=true
-        api=${TAMA_QA_API:-35}
-        [[ $api == 35 || $api == 26 ]]
-        ;;
-    *) exit 1 ;;
-esac
-[[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+if [[ $mode == local-clean ]]; then
+    . scripts/android/tama-handoff-context.sh
+    tama_handoff_guest_context
+    tama_handoff_confirm_avd
+    local_qa=true
+    integration=true
+    mode=clean
+    editor=true
+    api=${TAMA_QA_API:-35}
+    [[ $api == 35 || $api == 26 ]]
+else
+    [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
+    [[ ${GITHUB_REPOSITORY:-} == DaniloXPTEAM/tama-v2 && ${GITHUB_REF:-} == refs/heads/arena/a4704b56-tama-v2 ]]
+    workflow_prefix="$GITHUB_REPOSITORY/.github/workflows"
+    case "${GITHUB_WORKFLOW_REF:-}" in
+        "$workflow_prefix/tama-poco-evaluation.yml@$GITHUB_REF")
+            [[ "$mode" == clean ]]
+            editor=false
+            ;;
+        "$workflow_prefix/tama-poco-upgrade.yml@$GITHUB_REF"|"$workflow_prefix/tama-poco-final.yml@$GITHUB_REF")
+            [[ "$mode" == clean || "$mode" == upgrade ]]
+            editor=true
+            ;;
+        "$workflow_prefix/tama-android-integration.yml@$GITHUB_REF")
+            [[ "$mode" == clean ]]
+            integration=true
+            editor=true
+            api=${TAMA_QA_API:-35}
+            [[ $api == 35 || $api == 26 ]]
+            ;;
+        *) exit 1 ;;
+    esac
+    [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+fi
+
 serial=emulator-5554
 pkg=ai.tama.assistant.tamav2test
 test_pkg=$pkg.test
@@ -43,13 +57,18 @@ property() { adb_guest shell getprop "$1" | tr -d '\r'; }
 [[ $(adb devices | awk 'NR > 1 && NF {print $1, $2}') == "$serial device" ]]
 [[ $(property ro.kernel.qemu) == 1 && $(property ro.build.version.sdk) == "$api" ]]
 arch=$(property ro.product.cpu.abi)
-[[ $arch == x86_64 || ( $api == 26 && $arch == x86 ) ]]
+[[ $arch == x86_64 || ( $api == 26 && $arch == x86 ) ||
+   ( $local_qa == true && $arch == arm64-v8a && $TAMA_LOCAL_QA_ARCH == arm64-v8a ) ]]
 abi64=$(property ro.product.cpu.abilist64)
 bridge=$(property ro.dalvik.vm.native.bridge)
 [[ ,$abi64, == *,arm64-v8a,* && $abi64 =~ ^[a-zA-Z0-9_,.-]+$ ]]
-[[ $bridge =~ ^[a-zA-Z0-9_.-]+\.so$ ]]
+[[ $arch == arm64-v8a || $bridge =~ ^[a-zA-Z0-9_.-]+\.so$ ]]
 
 stage=egress-fence
+if [[ $local_qa == true ]]; then
+    build_type=$(property ro.build.type)
+    [[ $build_type == userdebug || $build_type == eng ]]
+fi
 adb_guest root > "$raw/root.log" 2>&1
 for ((attempt=0; attempt<20; attempt++)); do
     uid=$(timeout 3 adb -s "$serial" shell id -u 2>/dev/null | tr -d '\r') || uid=''
@@ -146,6 +165,13 @@ if [[ $mode == upgrade ]]; then
 fi
 
 stage=installed-apk-readback
+if [[ $local_qa == true ]]; then
+    probe_path=$(adb_guest shell pm path "$test_pkg" | tr -d '\r')
+    [[ $probe_path =~ ^package:(/data/app/[a-zA-Z0-9_~=.\/-]+/base\.apk)$ ]]
+    [[ $(adb_guest shell sha256sum "${BASH_REMATCH[1]}" | awk '{print $1}') == "$TAMA_LOCAL_QA_PROBE_SHA256" ]]
+    printf 'probe_sha256=%s; matches_seal=true\n' "$TAMA_LOCAL_QA_PROBE_SHA256" \
+        > "$RUNNER_TEMP/tama-integration-evidence/clean-probe-api$api.txt"
+fi
 size=$(stat -c %s "$apk")
 readback "$sha" "$size"
 printf -v installed 'sha256=%s bytes=%s primaryCpuAbi=arm64-v8a matches_seal=true' "$sha" "$size"
@@ -304,5 +330,7 @@ PY
     receipt_name="smoke-api$api.txt"
 fi
 printf -v complete 'launch=pass; junit=1/1; checkpoints=%s/%s; screen_samples=pass; app_crash_anr_markers=0; guest_egress=loopback-only; sha256=%s' "$checkpoints" "$checkpoints" "$sha"
-printf '%s\n%s\n' "$installed" "$complete" > "${apk%/*}/$receipt_name"
+receipt_dir="${apk%/*}"
+[[ $local_qa != true ]] || receipt_dir="$out"
+printf '%s\n%s\n' "$installed" "$complete" > "$receipt_dir/$receipt_name"
 printf '::notice title=POCO smoke complete::%s\n' "$complete"

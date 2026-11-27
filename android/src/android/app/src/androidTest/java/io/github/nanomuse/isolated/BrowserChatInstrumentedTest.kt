@@ -25,6 +25,9 @@ import androidx.webkit.WebViewFeature
 import com.openminis.app.BuildConfig
 import com.openminis.app.MinisApp
 import com.openminis.app.R
+import com.openminis.app.browser.BrowserAction
+import com.openminis.app.browser.BrowserActionInput
+import com.openminis.app.browser.BrowserUseManager
 import com.openminis.app.data.model.LLMModel
 import com.openminis.app.data.model.ModelEntry
 import com.openminis.app.data.model.ProviderCredential
@@ -286,6 +289,7 @@ class BrowserChatInstrumentedTest {
                 compose.waitUntil(25_000) { matchingRequests().isNotEmpty() }
                 assertTrue(advertisedBrowser(matchingRequests().first()))
             }
+            var stoppedBrowser: BrowserUseManager? = null
             if (visit.outcome == Outcome.STOPPED) evidence.step("STOPPED_USER_ACTION") {
                 val path = android.net.Uri.parse(visit.url).path
                 compose.waitUntil(15_000) {
@@ -293,7 +297,11 @@ class BrowserChatInstrumentedTest {
                 }
                 // Same callback as the Stop button in BrowserSheet. Leave the
                 // chat visible to assert the correlated terminal receipt.
-                compose.runOnUiThread { vm.browserTabPool.tabs.value.single { it.manager.isLoading.value }.manager.stopLoading() }
+                compose.runOnUiThread {
+                    val manager = vm.browserTabPool.tabs.value.single { it.manager.isLoading.value }.manager
+                    stoppedBrowser = manager
+                    manager.stopLoading()
+                }
             }
             val public = visit.url.startsWith("https://pypi.org/")
             val uiOnly = InstrumentationRegistry.getArguments().getString("tama_browser_ui_only") == "true"
@@ -438,6 +446,30 @@ class BrowserChatInstrumentedTest {
             }
             RenderedChatText(compose, instrumentation.uiAutomation, evidence).verify(label, id, vm, responseId, expected)
             diagnostics.firstOrNull()?.let { throw it }
+            val integrationQa = InstrumentationRegistry.getArguments().getString("tama_browser_integration") == "true"
+            if (integrationQa && visit.outcome == Outcome.STOPPED) {
+                verifySameUrlReload(checkNotNull(stoppedBrowser), evidence)
+            }
+            if (integrationQa && visit.outcome == Outcome.READ && expected == reply) {
+                // Pixels and a correlated wire response are not a durable chat receipt.
+                // Read the active session from Room before the fixture tears it down.
+                evidence.step("${label}_ROOM") {
+                    compose.waitUntil(10_000) { runBlocking {
+                        val rows = chats.loadMessages(id).drop(history.size)
+                        fun parts(role: String, type: String) = rows.filter { it.role == role && it.errorInfo == null }
+                            .flatMap { row -> JSONArray(row.partsJson).let { parts ->
+                                (0 until parts.length()).mapNotNull(parts::optJSONObject)
+                            } }.filter { it.optString("type") == type }
+                        val calls = parts("assistant", "toolUse").mapNotNull { it.optJSONObject("value") }
+                            .filter { it.optString("toolUseId") == readId && it.optString("name") == "browser_use" }
+                        val results = parts("user", "toolResult").mapNotNull { it.optJSONObject("value") }
+                            .filter { it.optString("toolUseId") == readId && it.optString("name") == "browser_use" }
+                        calls.size == 1 && results.size == 1 && results.single().optBoolean("success") &&
+                            outputHasText(results.single().optString("output"), visit.text) &&
+                            parts("assistant", "text").count { it.optString("value") == reply } == 1
+                    } }
+                }
+            }
         } finally {
             ModelCostGuard.setAllowedForCurrentProcess(false)
             sid?.let { id ->
@@ -445,6 +477,43 @@ class BrowserChatInstrumentedTest {
                 runBlocking { chats.deleteSession(id) }
             }
             providers.removeInstance(endpoint.id)
+        }
+    }
+
+    // Reuse the real tab from the stopped chat turn. A separate loopback server
+    // leaves the chat fixture's request counts and the history assertion intact.
+    private fun verifySameUrlReload(manager: BrowserUseManager, evidence: ReferenceEmulatorEvidence) {
+        LocalOpenAiFixture().use { fixture ->
+            val path = "/tama-reload"
+            val navigate = BrowserActionInput(BrowserAction.NAVIGATE, url = fixture.baseUrl + path)
+            val read = BrowserActionInput(BrowserAction.GET_TEXT, selector = "main")
+            fun show(marker: String) { fixture.pages = mapOf(path to "<!doctype html><main>$marker</main>") }
+            evidence.step("STOPPED_RELOAD_BEFORE") {
+                show("TAMA_PREVIOUS_DOCUMENT")
+                assertTrue(runBlocking { manager.execute(navigate) }.success)
+                assertEquals("TAMA_PREVIOUS_DOCUMENT", runBlocking { manager.execute(read) }.readableText)
+            }
+            fixture.stalledPages = setOf(path)
+            val before = synchronized(fixture.requests) { fixture.requests.count { it == "GET $path" } }
+            evidence.step("STOPPED_RELOAD_STALE") {
+                compose.runOnUiThread { manager.reload() }
+                try {
+                    compose.waitUntil(12_000) {
+                        synchronized(fixture.requests) { fixture.requests.count { it == "GET $path" } > before } &&
+                            manager.isLoading.value
+                    }
+                    assertFalse(runBlocking { manager.execute(read) }.success)
+                } finally {
+                    compose.runOnUiThread { manager.stopLoading() }
+                }
+                assertFalse(runBlocking { manager.execute(read) }.success)
+            }
+            evidence.step("STOPPED_RETRY_NEW_BODY") {
+                show("TAMA_REPLACEMENT_DOCUMENT")
+                fixture.stalledPages = emptySet()
+                assertTrue(runBlocking { manager.execute(navigate) }.success)
+                assertEquals("TAMA_REPLACEMENT_DOCUMENT", runBlocking { manager.execute(read) }.readableText)
+            }
         }
     }
 

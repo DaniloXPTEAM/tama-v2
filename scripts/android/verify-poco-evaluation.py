@@ -183,14 +183,14 @@ def verify_permissions(tree: str) -> dict[str, int | None]:
     return observed
 
 
-def verify_signature(apksigner: str, path: Path) -> None:
+def verify_signature(apksigner: str, path: Path, certificate: str = CERT) -> None:
     verified = run(apksigner, "verify", "--verbose", "--print-certs", str(path))
     fingerprints = re.findall(
         r"(?m)^Signer #\d+ certificate SHA-256 digest: ([a-fA-F0-9]{64})$", verified
     )
     need(
-        [fp.lower() for fp in fingerprints] == [CERT],
-        "APK is not signed by the single historical Test signer",
+        [fp.lower() for fp in fingerprints] == [certificate],
+        "APK is not signed by the single expected Test signer",
     )
     need(
         "Verified using v2 scheme (APK Signature Scheme v2): true" in verified,
@@ -215,14 +215,17 @@ def verify_probe(badging: str, tree: str) -> None:
     )
 
 
-def verify_edition(badging: str, edition: int, *, qa: bool = False) -> tuple[int, str]:
+def verify_edition(
+    badging: str, edition: int, *, qa: bool = False, local_qa: bool = False
+) -> tuple[int, str]:
     version_code, version_name = EDITIONS[edition]
-    if qa:
-        need(edition == 9, "Only the current integration workflow has a QA build")
-        version_name += "-qa"
+    if qa or local_qa:
+        need(edition == 9 and not (qa and local_qa), "Invalid Test QA mode or edition")
+        version_name += "-qa-local" if local_qa else "-qa"
     package_line = next((line for line in badging.splitlines() if line.startswith("package: ")), "")
     need(
-        f"versionCode='{version_code}'" in package_line and f"versionName='{version_name}'" in package_line,
+        f"versionCode='{version_code}'" in package_line
+        and f"versionName='{version_name}'" in package_line,
         "Unexpected personal evaluation version",
     )
     return version_code, version_name
@@ -233,29 +236,45 @@ def main() -> None:
     parser.add_argument("--build-tools", type=Path, required=True)
     parser.add_argument("--source", required=True)
     parser.add_argument("--edition", type=int, choices=EDITIONS, default=8)
-    parser.add_argument("--qa", action="store_true", help="Require the distinct integration QA version name")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--qa", action="store_true", help="Require the distinct integration QA version name"
+    )
+    modes.add_argument(
+        "--local-qa-cert", help="Require local QA version and the disposable certificate SHA-256"
+    )
     parser.add_argument("apk", type=Path)
     parser.add_argument("probe", type=Path)
     args = parser.parse_args()
     aapt, apksigner = (str(args.build_tools / name) for name in ("aapt", "apksigner"))
     try:
         need(bool(re.fullmatch(r"[a-f0-9]{40}", args.source)), "Unexpected source SHA")
+        local_qa = args.local_qa_cert is not None
+        certificate = args.local_qa_cert if local_qa else CERT
+        need(bool(re.fullmatch(r"[a-f0-9]{64}", certificate)), "Unexpected Test certificate digest")
+        need(
+            not local_qa or certificate != CERT, "Local QA must not use the historical Test signer"
+        )
         size = args.apk.stat().st_size
         need(0 < size < 104_857_600, "APK is outside the size bound")
         badging = run(aapt, "dump", "badging", str(args.apk))
         tree = run(aapt, "dump", "xmltree", str(args.apk), "AndroidManifest.xml")
         PARALLEL["validate_test_identity"](badging, tree)
         need(
-            all(PARALLEL["string_attribute"](PARALLEL["direct_attributes"](activity), "name")
+            all(
+                PARALLEL["string_attribute"](PARALLEL["direct_attributes"](activity), "name")
                 != "androidx.activity.ComponentActivity"
-                for activity in PARALLEL["element_blocks"](tree, "activity")),
+                for activity in PARALLEL["element_blocks"](tree, "activity")
+            ),
             "The personal APK must not include the Compose test-only host Activity",
         )
         need(
             all(auth.startswith(TEST_ID + ".") for auth in PARALLEL["authorities"](tree)),
             "APK has a provider authority outside its own namespace",
         )
-        version_code, version_name = verify_edition(badging, args.edition, qa=args.qa)
+        version_code, version_name = verify_edition(
+            badging, args.edition, qa=args.qa, local_qa=local_qa
+        )
         need(
             "sdkVersion:'26'" in badging.splitlines()
             and "targetSdkVersion:'35'" in badging.splitlines(),
@@ -274,23 +293,28 @@ def main() -> None:
             pack,
             HERE.parents[1] / "android/src/android/app/src/main/assets/alpine-minirootfs.tar.gz",
         )
-        verify_signature(apksigner, args.apk)
-        verify_signature(apksigner, args.probe)
+        verify_signature(apksigner, args.apk, certificate)
+        verify_signature(apksigner, args.probe, certificate)
         verify_probe(
             run(aapt, "dump", "badging", str(args.probe)),
             run(aapt, "dump", "xmltree", str(args.probe), "AndroidManifest.xml"),
         )
         with args.apk.open("rb") as stream:
             sha = hashlib.file_digest(stream, "sha256").hexdigest()
+        probe_sha = None
+        if local_qa:
+            with args.probe.open("rb") as stream:
+                probe_sha = hashlib.file_digest(stream, "sha256").hexdigest()
     except (OSError, ValueError, KeyError, BadZipFile) as exc:
         raise SystemExit(f"::error title=POCO signed APK audit::{exc}. No upload.") from None
     receipt = (
         f"source={args.source}; package={TEST_ID}; versionCode={version_code}; versionName={version_name}; "
-        f"size={size}; APK SHA-256={sha}; stable-signature=pass"
+        f"size={size}; APK SHA-256={sha}; "
+        + ("disposable-signature=pass; delivery=forbidden" if local_qa else "stable-signature=pass")
     )
     print(f"::notice title=Tama V2 Test verified::{receipt}")
     print(
-        f"::notice title=POCO APK checks::ABI=arm64-v8a; minSdk=26; targetSdk=35; cert={CERT}; "
+        f"::notice title=POCO APK checks::ABI=arm64-v8a; minSdk=26; targetSdk=35; cert={certificate}; "
         f"debuggable=true; testOnly=false; approved_pip={len(pack)}/8; CRC=pass; fixtures=absent; rootfs={rootfs}"
     )
     print(
@@ -301,6 +325,8 @@ def main() -> None:
         )
     )
     print(f"apk_sha256={sha}\nsize={size}")
+    if probe_sha is not None:
+        print(f"probe_sha256={probe_sha}")
 
 
 if __name__ == "__main__":
