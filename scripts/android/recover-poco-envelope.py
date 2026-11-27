@@ -127,24 +127,39 @@ def fetch_archive(opener, credential, path):
         need(not response.read(1), "private storage returned unexpected extra bytes")
 
 
-def handoff(host, run, secret, path):
-    headers = {"Authorization": f"Bearer {secret}", "X-Tama-Run": run}
-    # Give the authenticated Check Runs API time to receive just the commitment.
-    for attempt in range(12):
+def validate_inbox(host, run, secret):
+    connection = http.client.HTTPSConnection(host, timeout=12)
+    try:
+        connection.request("GET", "/", headers={"User-Agent": "TAMA-POCO-sealed-recovery/1"})
+        response = connection.getresponse()
+        recognized = response.getheader("X-Tama-Transport") == "sealed-v1"
+        print(f"::notice title=POCO private receiver::HTTP {response.status}; expected_receiver={'yes' if recognized else 'no'}",
+              flush=True)
+        need(response.status == 200 and recognized, "workspace ingress refused the non-sensitive readiness check")
+    finally:
+        connection.close()
+    headers = {"Authorization": f"Bearer {secret}", "X-Tama-Run": run, "User-Agent": "TAMA-POCO-sealed-recovery/1"}
+    # Allow briefly for the private commit status and the running job metadata.
+    for attempt in range(8):
         connection = http.client.HTTPSConnection(host, timeout=12)
         try:
             connection.request("HEAD", "/receive", headers=headers)
             response = connection.getresponse()
             if response.status == 204 and response.getheader("X-Tama-Receiver") == "authenticated-v1":
                 break
-            need(response.status in (403, 409, 425) and response.getheader("X-Tama-Transport") == "sealed-v1",
-                 "private workspace receiver not reachable")
+            recognized = response.getheader("X-Tama-Transport") == "sealed-v1"
+            need(response.status in (403, 409, 425) and recognized,
+                 f"workspace ingress refused authorization handshake (HTTP {response.status})")
         finally:
             connection.close()
-        if attempt != 11:
+        if attempt != 7:
             time.sleep(2)
     else:
         raise Stop("workspace receiver could not authenticate this job")
+    return headers
+
+
+def handoff(host, headers, path):
     connection = http.client.HTTPSConnection(host, timeout=115)
     try:
         with path.open("rb") as source:
@@ -180,12 +195,13 @@ def main():
     try:
         secret = proof.read_text("ascii")
         need(bool(re.fullmatch(r"[a-f0-9]{64}", secret)), "missing one-use recovery proof")
+        handoff_headers = validate_inbox(host, run, secret)
         with tempfile.TemporaryDirectory(prefix="tama-poco-recovery-", dir=os.environ["RUNNER_TEMP"]) as temporary:
             archive = Path(temporary) / "archive.zip"
             fetch_archive(build_opener(NoRedirect()), os.environ["GH_TOKEN"], archive)
             validate_archive(archive)
             print(f"::notice title=POCO sealed ZIP validated::artifact={ARTIFACT}; bytes={ZIP_SIZE}; sha256={ZIP_SHA}; CMS unchanged", flush=True)
-            handoff(host, run, secret, archive)
+            handoff(host, handoff_headers, archive)
     finally:
         proof.unlink(missing_ok=True)
     print("::notice title=POCO envelope recovered::Authenticated workspace acknowledged the sealed ZIP. No build or Drive upload.")
