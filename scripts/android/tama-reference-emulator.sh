@@ -277,12 +277,36 @@ case "$suite" in
         if [[ "$suite" == poco-functional ]]; then
             # Match the known-good translated-APK startup in the clean smoke. Test
             # initializers on a cold first process are not a usable UI outcome.
-            adb_guest shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
-                -n "$target/com.openminis.app.MainActivityIconAuto" > "$raw/start.log" 2>&1
-            grep -qx 'Status: ok' "$raw/start.log"
-            adb_guest shell pidof "$target" > "$raw/pid.log"
-            [[ $(<"$raw/pid.log") =~ ^[0-9]+$ ]]
-            echo 'translated_launcher=pass' >> "$out/device.log"
+            if [[ "$integration" == true ]]; then
+                # The first QA guest passed with the launcher; the second installed both
+                # APKs but reported no launcher verdict. Distinguish command, Activity and
+                # PID failures, and allow one bounded cold translated launch (no retry).
+                check_fence >/dev/null || { echo 'translated_launcher=fence_failed' >> "$out/device.log"; exit 1; }
+                wake_guest || { echo 'translated_launcher=display_not_ready' >> "$out/device.log"; exit 1; }
+                status=0
+                timeout 90 adb -s "$serial" shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
+                    -n "$target/com.openminis.app.MainActivityIconAuto" > "$raw/start.log" 2>&1 || status=$?
+                launch=pass
+                if [[ "$status" == 124 ]]; then launch=adb_timeout
+                elif [[ "$status" != 0 ]]; then launch=adb_command_failed
+                elif ! tr -d '\r' < "$raw/start.log" | grep -Fx 'Status: ok' >/dev/null; then launch=activity_not_ready
+                else
+                    pid=$(timeout 12 adb -s "$serial" shell pidof "$target" 2>/dev/null | tr -d '\r') || pid=''
+                    [[ $pid =~ ^[1-9][0-9]*$ ]] || launch=app_pid_not_confirmed
+                fi
+                printf 'translated_launcher=%s; command_exit=%s\n' "$launch" "$status" >> "$out/device.log"
+                if [[ "$launch" != pass ]]; then
+                    printf '::error title=QA translated launcher::%s (ADB exit %s). No Android focus tests credited.\n' "$launch" "$status"
+                    exit 1
+                fi
+            else
+                adb_guest shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
+                    -n "$target/com.openminis.app.MainActivityIconAuto" > "$raw/start.log" 2>&1
+                grep -qx 'Status: ok' "$raw/start.log"
+                adb_guest shell pidof "$target" > "$raw/pid.log"
+                [[ $(<"$raw/pid.log") =~ ^[0-9]+$ ]]
+                echo 'translated_launcher=pass' >> "$out/device.log"
+            fi
             run_test "$target" "$base.PocoUpgradeInstrumentedTest#qualificationBootstrap" poco-bootstrap
             [[ "$fail" == 0 ]] || exit 1
         fi

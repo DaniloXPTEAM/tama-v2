@@ -165,8 +165,15 @@ jobs:
             for name in candidate.txt smoke-api35.txt smoke-api26.txt functional-receipt.txt api26.txt; do
               if [[ -s "$out/$name" ]]; then cat "$out/$name"; fi
             done
-            for name in "$out"/focused/*.log; do
-              if [[ -f "$name" && $name != *-steps.log ]]; then head -n 1 "$name"; fi
+            if [[ -s "$out/focused/device.log" ]]; then cat "$out/focused/device.log"; fi
+            for group in poco-bootstrap browser-{loopback,anime,http-error,history,public,empty,redirect,timeout,stop,tab} \
+              reference-{gallery,refusals} pip-{pack,pause,reduced}; do
+              if [[ -s "$out/focused/$group.log" ]]; then
+                cat "$out/focused/$group.log"
+              else
+                printf '%s NO RECEIPT\n' "$group"
+              fi
+              if [[ -s "$out/focused/$group-steps.log" ]]; then cat "$out/focused/$group-steps.log"; fi
             done
             printf '```\n'
           } >> "$GITHUB_STEP_SUMMARY"
@@ -179,13 +186,17 @@ jobs:
             printf '::notice title=Integration guest receipt::%s\n' "$receipt"
           fi
           if [[ -d "$out/focused" ]]; then
-            verdicts=$(for name in "$out"/focused/*.log; do
-              if [[ $name != *-steps.log ]]; then head -n 1 "$name"; fi
+            verdicts=$(for group in poco-bootstrap browser-{loopback,anime,http-error,history,public,empty,redirect,timeout,stop,tab} \
+              reference-{gallery,refusals} pip-{pack,pause,reduced}; do
+              if [[ -s "$out/focused/$group.log" ]]; then head -n 1 "$out/focused/$group.log"
+              else printf '%s NO RECEIPT\n' "$group"; fi
             done)
             printf '::notice title=Integration focused verdicts::%s\n' "${verdicts//$'\n'/%0A}"
           fi
-      - name: Store sanitized evidence only (private repository)
-        if: ${{ always() && steps.candidate.outcome == 'success' }}
+      # A full storage quota must not erase the test outcome or trigger retries.
+      # Default to the summary and annotations. Optional media only after a separate opt-in.
+      - name: Store optional sanitized evidence (private repository)
+        if: ${{ always() && steps.candidate.outcome == 'success' && contains(github.event.head_commit.message, '[tama-integration-media]') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tama-android-integration-evidence-${{ github.run_id }}
