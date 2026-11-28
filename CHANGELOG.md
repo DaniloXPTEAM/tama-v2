@@ -3,6 +3,7 @@
 All notable changes to nanoMuse. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/). Unreleased changes are on `main`.
 
 ## [Unreleased]
+- Let the runtime and its web viewer read a specific PDF page, including pages beyond the preview, without changing the original download or the agent's write approvals.
 - Kept the reply preview and Stop feedback for queued Android Test chat messages separate from the alarm that ran before them.
 - Made Android Test alarm prompts report only their own saved reply. A refused alarm no longer queues a chat message or leaves a routine mark for someone else's turn.
 - Kept Android Test alarm retries from reporting another chat turn's reply. Refused, stopped or unfinished retries no longer appear as successful runs.

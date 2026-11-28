@@ -21,6 +21,7 @@
     POST /api/tick                        run the scheduler's pass now (the phone's alarm)
     GET  /api/calendar (?days&refresh=1)  today's and tomorrow's events from the calendar feeds
     GET  /api/files  GET /api/files/{path}  POST /api/files/upload?name=  (body: the bytes)
+    GET  /api/pdf-text?path=&page=        one page of workspace PDF text (Bearer only)
     GET|PUT /api/settings
     GET  /api/connections                 model, email, browser, MCP servers, vault names
     PUT  /api/connections/llm|embeddings|email|browser|calendar   POST /api/connections/llm|embeddings|email|calendar/test
@@ -93,6 +94,7 @@ from nanomuse.server.channels_api import install_channels
 from nanomuse.server.events import MAIN_THREAD
 from nanomuse.server.service import MuseService, goal_to_dict
 from nanomuse.server.update import UpdateCheck
+from nanomuse.tools.files import PdfPage, PdfTextError, read_pdf_page, refuses_windows_path
 
 if TYPE_CHECKING:
     from starlette.types import Scope
@@ -1981,6 +1983,31 @@ def create_app(settings: Settings, service: MuseService | None = None) -> FastAP
             return svc.save_upload(name, b"".join(chunks)).model_dump()
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/api/pdf-text", dependencies=dep)
+    def get_pdf_text(
+        response: Response,
+        path: str = Query(..., min_length=1),
+        page: int = Query(1, ge=1),
+    ) -> PdfPage:
+        """Read one page off the event loop. File tickets cannot authorize extraction."""
+        try:
+            if Path(path).anchor or refuses_windows_path(path):
+                raise PermissionError
+            target = svc.resolve_workspace_path(path)
+            if not target.is_file():
+                raise FileNotFoundError
+            if target.suffix.lower() != ".pdf":
+                raise HTTPException(415, "Only PDF files have a page text view.")
+            result = read_pdf_page(target, page)
+        except PermissionError as exc:
+            raise HTTPException(403, "Access to this file is not allowed.") from exc
+        except PdfTextError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise HTTPException(404, "No such file.") from exc
+        response.headers["Cache-Control"] = "private, no-store"
+        return result
 
     @app.get("/api/data/export", dependencies=dep_or_signed)
     async def export_data() -> Response:

@@ -1,9 +1,14 @@
 # Pacote de continuidade do TAMA V2
 
-Este guia descreve o ZIP de fontes preparado em um ensaio anterior. **O ZIP e o arquivo de hash
-não estão disponíveis no workspace atual**, e o checkout continuou mudando depois desse ensaio;
-não trate o pacote histórico como entrega atual. A pasta de trabalho ainda tem Git e workflows
-ativos; as adaptações de empacotamento abaixo se aplicavam à cópia extraída, não ao checkout.
+## Incremento atual: P18 no runtime e Web
+
+O [recorte de PDF por página](TAMA_V2_P18_PDF_LOCAL.md) usa o runtime desta branch, com o Web compilado servido pelo próprio runtime. O ZIP `TAMA_V2_P18_RUNTIME_PDF_<commit>.zip` e seu `.sha256` ficam em `entregas/tama-v2/p18-runtime-pdf-<commit>/`. É um incremento de fontes, não um APK. Contém um bundle Git com pré-requisito `6371ff891701ef6bd7506901e82480dc381ebe7c`, patch alternativo, instruções, licenças e evidências em host. Confira o SHA externo e os hashes internos, então siga `LEIA-ME.md` num checkout descartável na revisão base.
+
+Os dois kits P21 são independentes deste incremento e permanecem intactos. Este ZIP não substitui nenhum deles e não muda os gates Android, P17 ou P22.
+
+## Guia histórico de exportação completa
+
+O restante deste guia descreve o ZIP de fontes preparado num ensaio anterior. **Aquele ZIP e seu arquivo de hash não estão disponíveis no workspace atual**, e o checkout continuou mudando depois do ensaio. A pasta de trabalho ainda tem Git e workflows ativos; as adaptações abaixo se aplicavam à cópia extraída, não ao checkout.
 
 ## O que o ZIP leva
 

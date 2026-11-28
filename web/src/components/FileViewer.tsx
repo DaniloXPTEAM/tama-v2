@@ -1,8 +1,9 @@
-import { CalendarDays, CalendarPlus, Download, ExternalLink, Loader2, MapPin, X } from "lucide-react";
+import { CalendarDays, CalendarPlus, ChevronLeft, ChevronRight, Download, ExternalLink, Loader2, MapPin, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { api, fileUrl } from "../api";
+import { api, AuthError, fileUrl } from "../api";
 import { intlLocale, t, useT } from "../i18n";
-import { fileKind } from "../util";
+import type { PdfPage } from "../types";
+import { cx, fileKind } from "../util";
 import { Markdown } from "./Markdown";
 import { useFocusTrap } from "./useFocusTrap";
 
@@ -68,9 +69,7 @@ function Body({ path, kind }: { path: string; kind: ReturnType<typeof fileKind> 
       </div>
     );
   }
-  if (kind === "pdf") {
-    return <iframe title={path} src={fileUrl(path)} className="h-full w-full bg-white" />;
-  }
+  if (kind === "pdf") return <PdfBody key={path} path={path} />;
   if (kind === "html") return <HtmlBody path={path} />;
   if (kind === "event") return <EventBody path={path} />;
   if (kind === "text" || kind === "code" || kind === "data") return <TextBody path={path} kind={kind} />;
@@ -81,6 +80,100 @@ function Body({ path, kind }: { path: string; kind: ReturnType<typeof fileKind> 
         {t("Download it")}
       </a>
     </div>
+  );
+}
+
+function PdfBody({ path }: { path: string }) {
+  const t = useT();
+  const [showText, setShowText] = useState(false);
+  const modeButton = (active: boolean) => cx(
+    "rounded-full px-3 py-1.5 text-[13px] font-medium",
+    active ? "bg-accent/12 text-accent" : "text-muted hover:bg-surface-2",
+  );
+  return (
+    <div className="flex h-full flex-col">
+      <div className="flex shrink-0 gap-1 border-b border-border bg-surface px-3 py-2">
+        <button type="button" aria-pressed={!showText} onClick={() => setShowText(false)} className={modeButton(!showText)}>
+          {t("Original PDF")}
+        </button>
+        <button type="button" aria-pressed={showText} onClick={() => setShowText(true)} className={modeButton(showText)}>
+          {t("Page text")}
+        </button>
+      </div>
+      {showText ? <PdfTextBody path={path} /> : <iframe title={path} src={fileUrl(path)} className="min-h-0 w-full flex-1 bg-white" />}
+    </div>
+  );
+}
+
+function PdfTextBody({ path }: { path: string }) {
+  const t = useT();
+  const [requested, setRequested] = useState({ page: 1 });
+  const { page } = requested;
+  const [draft, setDraft] = useState("1");
+  const [{ result, error, pages }, setView] = useState<{ result?: PdfPage; error?: string; pages?: number }>({});
+
+  useEffect(() => {
+    const controller = new AbortController();
+    api.pdfPage(path, requested.page, controller.signal).then(
+      (result) => {
+        if (!controller.signal.aborted) setView({ result, pages: result.pages });
+      },
+      (err: Error) => {
+        if (!controller.signal.aborted) {
+          const error = err instanceof AuthError ? "Authentication is required to open this file." : err.message;
+          setView((previous) => ({ pages: previous.pages, error }));
+        }
+      },
+    );
+    return () => controller.abort();
+  }, [path, requested]);
+
+  const go = (next: number) => {
+    if (!Number.isSafeInteger(next) || next < 1 || (pages !== undefined && next > pages)) return;
+    setDraft(String(next));
+    if (next === page && !error) return;
+    setView({ pages });
+    setRequested({ page: next });
+  };
+  const arrowClass = "rounded-full p-2 text-muted hover:bg-surface-2 disabled:opacity-40";
+  return (
+    <>
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-surface px-3 py-1.5 text-[13px]">
+        <button type="button" aria-label={t("Previous page")} disabled={page <= 1} onClick={() => go(page - 1)} className={arrowClass}>
+          <ChevronLeft size={18} />
+        </button>
+        <form className="flex items-center gap-2" onSubmit={(event) => { event.preventDefault(); go(Number(draft)); }}>
+          <input
+            type="number"
+            required
+            min={1}
+            max={pages}
+            step={1}
+            aria-label={t("Page number")}
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            className="w-20 rounded-lg border border-border bg-bg px-2 py-1.5 text-center tabular-nums"
+          />
+          <button type="submit" className="rounded-full bg-surface-2 px-3 py-1.5 font-medium hover:text-accent">{t("Go to page")}</button>
+        </form>
+        <button type="button" aria-label={t("Next page")} disabled={pages === undefined || page >= pages} onClick={() => go(page + 1)} className={arrowClass}>
+          <ChevronRight size={18} />
+        </button>
+        {pages !== undefined && <span role="status" className="text-muted">{t("Page {page} of {pages}", { page, pages })}</span>}
+      </div>
+      <div className="min-h-0 flex-1 overflow-auto" aria-busy={!result && !error}>
+        {error ? <div role="alert"><Failed error={t(error)} /></div> : !result ? <Loading /> : (
+          <div className="mx-auto max-w-3xl space-y-3 px-5 py-6 text-[14px] leading-relaxed">
+            {result.text ? (
+              <pre className="whitespace-pre-wrap break-words font-sans">{result.text}</pre>
+            ) : (
+              <p className="text-muted">{t("This page has no text layer. Open the original PDF to view it.")}</p>
+            )}
+            {result.truncated && <p className="text-muted">{t("Only the start of this page's text is shown.")}</p>}
+          </div>
+        )}
+      </div>
+    </>
   );
 }
 

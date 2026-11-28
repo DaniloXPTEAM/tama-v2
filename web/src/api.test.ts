@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { closeOutcome, connectWs, failureDetail, WS_GONE, WS_UNAUTHORIZED } from "./api";
+import { api, closeOutcome, connectWs, failureDetail, WS_GONE, WS_UNAUTHORIZED } from "./api";
 
 /** A WebSocket stand-in the test closes by hand. */
 class FakeSocket {
@@ -41,6 +41,25 @@ describe("failureDetail", () => {
     for (const text of [list, failureDetail(500, undefined)]) {
       expect(text).not.toMatch(/\d{3}|\[object|\{/);
     }
+  });
+});
+
+describe("pdfPage", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("uses a relative URL, a Bearer header and an abort signal for the requested page", async () => {
+    stubWindow({ protocol: "https:", host: "runtime.example" });
+    vi.stubGlobal("localStorage", { getItem: () => "fixture-token" });
+    const result = { page: 61, pages: 61, text: "Appendix", truncated: false };
+    const fetchPage = vi.fn(async () => Response.json(result));
+    vi.stubGlobal("fetch", fetchPage);
+    const path = "attachments/Revisão #1.PDF";
+    const { signal } = new AbortController();
+    await expect(api.pdfPage(path, 61, signal)).resolves.toEqual(result);
+    expect(fetchPage).toHaveBeenCalledExactlyOnceWith(
+      `/api/pdf-text?${new URLSearchParams({ path, page: "61" })}`,
+      { signal, headers: { Authorization: "Bearer fixture-token" } },
+    );
   });
 });
 
