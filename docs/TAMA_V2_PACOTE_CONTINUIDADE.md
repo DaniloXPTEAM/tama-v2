@@ -1,6 +1,8 @@
 # Pacote de continuidade do TAMA V2
 
-## Incremento atual: P18 no runtime e Web
+## Incrementos P18 no runtime e Web
+
+O [recorte de captura de texto do navegador](TAMA_V2_P18_CAPTURA_NAVEGADOR.md) usa o Playwright no host e o visualizador já existente do Web embutido. O ZIP `TAMA_V2_P18_CAPTURA_NAVEGADOR_<commit>.zip` e o `.sha256` ficam em `entregas/tama-v2/p18-captura-navegador-<commit>/`. Inclui bundle Git incremental sobre `b19ef764c561d0e7109802037c698af2eec3168d`, patch alternativo, licenças e evidência sintética. A entrega de PDF não é sobrescrita.
 
 O [recorte de PDF por página](TAMA_V2_P18_PDF_LOCAL.md) usa o runtime desta branch, com o Web compilado servido pelo próprio runtime. O ZIP `TAMA_V2_P18_RUNTIME_PDF_<commit>.zip` e seu `.sha256` ficam em `entregas/tama-v2/p18-runtime-pdf-<commit>/`. É um incremento de fontes, não um APK. Contém um bundle Git com pré-requisito `6371ff891701ef6bd7506901e82480dc381ebe7c`, patch alternativo, instruções, licenças e evidências em host. Confira o SHA externo e os hashes internos, então siga `LEIA-ME.md` num checkout descartável na revisão base.
 

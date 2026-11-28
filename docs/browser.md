@@ -57,8 +57,10 @@ The tool's actions, identical on both backends:
 
 `navigate` accepts public HTTP and HTTPS destinations only. It checks the initial host and
 the final URL after navigation, so `localhost`, private addresses and a public URL that
-redirects into the local network are refused. The Playwright backend also repeats the check
-immediately before browser requests continue, narrowing the DNS check-to-connect window.
+redirects into the local network are refused. Playwright reports an HTTP 4xx or 5xx from the
+main document as a failed `navigate`, not as the page's text. The person can still see the page
+in the browser card. The Playwright backend also repeats the URL check immediately before
+browser requests continue, narrowing the DNS check-to-connect window.
 Agent actions and frames are also refused when the page currently uses a blocked local or custom
 scheme such as `file:`. In-memory `about:blank`, `about:srcdoc`, `data:` and `blob:` remain
 allowed; redirects followed by `fetch` must use HTTP or HTTPS. A user taking over can still view
@@ -71,6 +73,15 @@ From a script inside the sandbox on the phone the same tool is `nanomuse-browser
 The Python runtime saves explicit screenshots under `<workspace>/screenshots/` with a
 timestamped filename. Shots taken within the same second get separate names such as
 `20260101-120000-2.jpg`, so the earlier picture remains available.
+
+On host Playwright only, `capture_text url` saves the rendered document body as a UTF-8 text
+file. Use the exact final HTTP(S) URL from a successful `navigate` in the same chat. Saving
+makes no new page request. If the browser cannot confirm the same HTTP 2xx document or it has
+no visible text, no file is saved. If the page changed while you had control, navigate again
+before saving. The action may copy private text from a signed-in page, so Sentinel normally
+asks for a separate, one-time decision. The new `web-capture-*.txt` file appears in the chat and
+Library. It keeps at most 60,000 characters with a note if cut short. It is not the original
+HTML, an image, or a browser download.
 
 ## Logging in
 

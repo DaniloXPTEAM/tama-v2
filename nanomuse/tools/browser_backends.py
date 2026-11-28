@@ -28,6 +28,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urldefrag
 
 from nanomuse.background import spawn
 from nanomuse.logger import logger
@@ -226,6 +227,14 @@ _FILL_JS = """
 
 
 # ---------------------------------------------------------------------- playwright
+@dataclass(frozen=True)
+class DocumentResponse:
+    """The main document observed by an explicit Playwright navigation."""
+
+    url: str
+    status: int
+
+
 class PlaywrightBackend(BrowserBackend):
     """Chromium through Playwright, with a persistent profile so logins survive restarts."""
 
@@ -250,6 +259,11 @@ class PlaywrightBackend(BrowserBackend):
         self._url_guard: Callable[[str], Awaitable[bool]] | None = None
         self._guard_installed = False
         self._blocked_url = ""
+        self._document_response: DocumentResponse | None = None
+
+    @property
+    def document_response(self) -> DocumentResponse | None:
+        return self._document_response if self.open else None
 
     @staticmethod
     def available() -> bool:
@@ -284,10 +298,16 @@ class PlaywrightBackend(BrowserBackend):
             )
             self._context.set_default_timeout(self.timeout_ms)
             await self._install_url_guard()
+        self._document_response = None
         pages = self._context.pages
         self._page = pages[0] if pages else await self._context.new_page()
         self._page.set_default_timeout(self.timeout_ms)
         self._page.on("download", self._on_download)
+        self._page.on("framenavigated", self._on_frame_navigated)
+
+    def _on_frame_navigated(self, frame: Any) -> None:
+        if self._page is not None and frame == self._page.main_frame:
+            self._document_response = None
 
     def _on_download(self, download: Any) -> None:
         async def save() -> None:
@@ -322,9 +342,11 @@ class PlaywrightBackend(BrowserBackend):
         self._guard_installed = True
 
     async def goto(self, url: str) -> None:
+        self._document_response = None
         self._blocked_url = ""
+        page = self._page
         try:
-            await self._page.goto(url, wait_until="domcontentloaded")
+            response = await page.goto(url, wait_until="domcontentloaded")
         except Exception as exc:
             if self._blocked_url:
                 blocked = self._blocked_url
@@ -333,6 +355,8 @@ class PlaywrightBackend(BrowserBackend):
                     f"refusing to navigate to a private or local address: {blocked}"
                 ) from exc
             raise
+        if response is not None and urldefrag(response.url).url == urldefrag(page.url).url:
+            self._document_response = DocumentResponse(page.url, response.status)
 
     async def evaluate(self, js: str, arg: Any = None) -> Any:
         return await self._page.evaluate(js, arg)

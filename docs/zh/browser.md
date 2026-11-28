@@ -50,13 +50,15 @@ timeout_ms = 30000
 | `profile name` | 切换为 `mobile`，视口 412×915 并使用手机 user agent；或 `desktop`，视口 1280×900；也可自定义 user agent 和尺寸 |
 | `close` | 关闭页面，保留配置目录及 cookie |
 
-`navigate` 仅接受公网 HTTP 和 HTTPS 地址。运行时既检查初始主机，也检查导航完成后的 URL，因此会拒绝 `localhost`、私有地址和重定向到内网的公网链接。Playwright 还会在浏览器请求继续发送前再次检查，以缩短 DNS 地址检查与实际连接之间的时间间隔。当前页面使用 `file:` 等被禁止的本地或自定义协议时，智能体的操作和画面也会被拒绝。`about:blank`、`about:srcdoc`、`data:` 和 `blob:` 等内存资源仍然允许；`fetch` 跟随的重定向必须使用 HTTP 或 HTTPS。用户接管时仍可查看自己的页面。这些检查不能保证导航、DNS 与后续操作之间不存在竞态。
+`navigate` 仅接受公网 HTTP 和 HTTPS 地址。运行时既检查初始主机，也检查导航完成后的 URL，因此会拒绝 `localhost`、私有地址和重定向到内网的公网链接。Playwright 收到主文档的 HTTP 4xx 或 5xx 时，`navigate` 会返回失败，不会把错误页当作正文交给智能体。你仍可在浏览器卡片中查看页面。Playwright 还会在浏览器请求继续发送前再次检查 URL，以缩短 DNS 地址检查与实际连接之间的时间间隔。当前页面使用 `file:` 等被禁止的本地或自定义协议时，智能体的操作和画面也会被拒绝。`about:blank`、`about:srcdoc`、`data:` 和 `blob:` 等内存资源仍然允许；`fetch` 跟随的重定向必须使用 HTTP 或 HTTPS。用户接管时仍可查看自己的页面。这些检查不能保证导航、DNS 与后续操作之间不存在竞态。
 
 每次改变页面的动作都会向聊天发送一帧画面，包含网页 JPEG、标题、URL 和简短操作说明，例如「点击了登录」。画面尺寸与当前配置的视口 CSS 像素尺寸一致，图片上的坐标可直接映射到页面，接管功能据此实现。画面在会话期间保留在服务器内存中，每段聊天保留最近约十二帧。
 
 手机沙箱中的脚本可以用 `nanomuse-browser <action> …` 调用同一工具，见 [local-runtime.md](local-runtime.md#the-python-side-on-a-phone)。例如 `nanomuse-browser fetch https://example.com/api/orders` 就是从 shell 使用第二级访问方式，同样受哨兵检查。
 
 Python 运行时将明确请求保存的截图放入 `<workspace>/screenshots/`，文件名带时间戳。同一秒生成的截图会分配不同名称，例如 `20260101-120000-2.jpg`，不会覆盖之前的图片。
+
+仅在电脑端的 Playwright 上，`capture_text url` 可以将页面正文保存为 UTF-8 文本文件。使用同一段对话中 `navigate` 成功后返回的完整 HTTP(S) URL。保存不会重新请求页面。如果浏览器无法确认仍是同一份 HTTP 2xx 文档，或页面没有可见文字，就不会保存。接管期间如果换了页面，请先重新导航。保存可能复制已登录页面中的私密文字，因此哨兵通常会单独请求一次性审批。新的 `web-capture-*.txt` 文件会出现在聊天和资源库中，最多保留 60,000 个字符，截断时会注明。这不是原始 HTML、图片或浏览器下载。
 
 ## 登录网站 {#logging-in}
 

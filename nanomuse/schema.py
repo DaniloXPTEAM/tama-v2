@@ -203,6 +203,9 @@ class ToolResult(BaseModel):
     # Pictures that go with the output (absolute paths in the workspace): a phone screenshot.
     # The agent shows them to the model when it takes images; the text stands alone otherwise.
     images: list[str] | None = None
+    # Newly created files reported by the tool itself, relative to the workspace. A UI can
+    # announce them without inferring ownership from a directory scan or the model's text.
+    artifact_paths: list[str] = Field(default_factory=list)
 
     @property
     def ok(self) -> bool:

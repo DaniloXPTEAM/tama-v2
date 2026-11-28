@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import os
+import stat
 from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
@@ -68,6 +69,18 @@ _READ_ONLY_TOOLS = {
 # the browser's persistent profile lives in the workspace too (cookies, caches) — never an artifact
 _SKIP_DIRS = {"node_modules", "__pycache__", ".venv", "venv", ".git", "browser-profile"}
 _SCAN_CAP = 3000
+
+
+def _needs_workspace_diff(call: ToolCall) -> bool:
+    if call.name in _READ_ONLY_TOOLS:
+        return False
+    # Capture reports its completed file directly. Other files touched while approval was
+    # pending, including asynchronous browser downloads, do not belong to this action.
+    return not (
+        call.name == "browser"
+        and isinstance(call.arguments, dict)
+        and call.arguments.get("action") == "capture_text"
+    )
 
 
 class WebUI:
@@ -471,7 +484,7 @@ class WebUI:
             }
         )
         self._tool_events[call.id] = ev["id"]
-        if call.name not in _READ_ONLY_TOOLS:
+        if _needs_workspace_diff(call):
             self._ws_before[thread] = self._scan_workspace()
         label = _TOOL_LABELS.get(call.name, f"Using {call.name}")
         self.set_status("working", step or (f"{label}: {summary}" if summary else label), thread)
@@ -487,7 +500,9 @@ class WebUI:
         preview = (result.output or result.error or "")[:600]
         if eid:
             self.patch(thread, eid, status=status, output=preview)
-        if result.ok and call.name not in _READ_ONLY_TOOLS:
+        if result.ok and result.artifact_paths:
+            self._announce_result_artifacts(thread, result.artifact_paths)
+        if result.ok and _needs_workspace_diff(call):
             self._announce_new_files(thread, call)
         # Let the Goals / Memory tabs refresh when the agent changed them.
         if result.ok and call.name == "goals":
@@ -496,6 +511,37 @@ class WebUI:
             self.bus.publish({"kind": "memory"})
         if call.name != "terminate":
             self.set_status("working", "", thread)
+
+    def _announce_result_artifacts(self, thread: str, paths: list[str]) -> None:
+        if self.workspace is None:
+            return
+        workspace = self.workspace.resolve()
+        for path in paths:
+            rel = Path(path)
+            if (
+                rel.anchor
+                or not rel.parts
+                or any(p.startswith(".") or p in _SKIP_DIRS for p in rel.parts)
+            ):
+                continue
+            target = workspace / rel
+            if any(target == p or p in target.parents for p in self.exclude):
+                continue
+            try:
+                if target.resolve() != target:
+                    continue
+                info = target.stat()
+            except (OSError, RuntimeError, ValueError):
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            name = rel.as_posix()
+            # A different turn may be waiting for approval with an older directory snapshot.
+            # It should not claim this file unless it really goes on to change it.
+            for before in self._ws_before.values():
+                if before is not None:
+                    before[name] = info.st_mtime
+            self._announce_artifact(thread, name, "write")
 
     def _announce_new_files(self, thread: str, call: ToolCall) -> None:
         """Every file a tool created or changed in the workspace becomes an artifact card:
