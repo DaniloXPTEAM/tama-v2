@@ -78,7 +78,7 @@ run_android_qa() (
     cp -- "$candidate"/{candidate.txt,native-source.txt,cert.sha,source.sha} "$artifact/evidence/"
     cp -- "$clean"/tama-integration-evidence/{handoff-status,smoke-api35,clean-api35,clean-probe-api35,reopen-api35}.txt "$artifact/evidence/"
     cp -- "$focus/tama-integration-evidence/handoff-status.txt" "$artifact/evidence/focus-status.txt"
-    cp -- "$focus"/tama-reference-evidence/{device.log,functional-receipt.txt,p21-receipt.txt,p21-*.log,poco-bootstrap.log,provider-*.log,browser-*.log,reference-*.log,pip-*.log} "$artifact/evidence/"
+    cp -- "$focus"/tama-reference-evidence/{device.log,functional-receipt.txt,p21-receipt.txt,p21-ui-receipt.txt,p21-*.log,p21-ui-agenda.png,p21-ui-chat.png,p21-ui-reopened.png,p21-ui-denied.png,poco-bootstrap.log,provider-*.log,browser-*.log,reference-*.log,pip-*.log} "$artifact/evidence/"
     for file in "$clean"/tama-integration-evidence/api35-{habitat,stream,reopened}.png; do
         if [[ -f $file ]]; then cp -- "$file" "$artifact/evidence/"; fi
     done

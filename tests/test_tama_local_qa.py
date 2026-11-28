@@ -150,6 +150,16 @@ def test_one_private_build_is_shared_and_reuse_does_not_recompile(work: Workspac
     assert "REOPENED_PRIOR_REPLY_CLEAN PASS" in receipts
     assert "P21_HUB_SOCKET_STOP_ISOLATED PASS" in receipts
     assert "P21_REOPENED_ROOM_HISTORY_WAKE PASS" in receipts
+    assert "P21_UI_NO_DUPLICATE_AFTER_REPLAY PASS" in receipts
+    assert "P21_UI_NOTIFICATION_DENIED PASS" in receipts
+    assert "p21_mainactivity=3/3\n" in status
+    assert {entry.name for entry in (second / "p21-ui").iterdir()} == {
+        "p21-ui-agenda.png",
+        "p21-ui-chat.png",
+        "p21-ui-reopened.png",
+        "p21-ui-denied.png",
+    }
+    assert not list(second.glob("*.apk"))
 
 
 @pytest.mark.parametrize(
@@ -168,6 +178,8 @@ def test_one_private_build_is_shared_and_reuse_does_not_recompile(work: Workspac
         ("p21-missing-receipt", 1, "INCOMPLETE", ["clean35", "focus35"]),
         ("p21-other-pair", 1, "INCOMPLETE", ["clean35", "focus35"]),
         ("p21-local-instead-of-socket", 1, "INCOMPLETE", ["clean35", "focus35"]),
+        ("p21-ui-missing-receipt", 1, "INCOMPLETE", ["clean35", "focus35"]),
+        ("p21-ui-no-permission-denial", 1, "INCOMPLETE", ["clean35", "focus35"]),
     ],
 )
 def test_local_runner_keeps_failure_and_does_not_claim_pass(

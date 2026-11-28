@@ -49,6 +49,30 @@ p21_receipt_passed() {
         p21_cases_passed "$dir"
 }
 
+# MainActivity is a separate proof. Direct alarm/Room instrumentation or
+# a screenshot by itself cannot satisfy any of these user journeys.
+p21_ui_cases_passed() {
+    local dir=$1 image
+    grep -Fxq 'p21_ui_process_stop=pass' "$dir/device.log" &&
+        grep -Fxq 'p21_ui_loopback_ports=pass' "$dir/device.log" &&
+        p21_case_passed "$dir" p21-ui-write P21_UI_REMINDERS_SAVED P21_UI_CANCELLED_IN_AGENDA \
+            P21_UI_ALARM_WITHOUT_ACTIVITY P21_UI_NOTICE_AUTHORIZED P21_UI_HISTORY_OPENS_CHAT &&
+        p21_case_passed "$dir" p21-ui-reopen P21_UI_DISTINCT_PROCESS P21_UI_AGENDA_AFTER_RESTART \
+            P21_UI_NO_DUPLICATE_AFTER_REPLAY &&
+        p21_case_passed "$dir" p21-ui-denied P21_UI_NOTIFICATION_DENIED P21_UI_ALARM_WITHOUT_NOTICE \
+            P21_UI_DENIED_HISTORY_OPENS_CHAT || return 1
+    for image in p21-ui-{agenda,chat,reopened,denied}.png; do
+        [[ -s $dir/$image && ! -L $dir/$image ]] && grep -Fxq "validated=$image" "$dir/device.log" || return 1
+    done
+}
+
+p21_ui_receipt_passed() {
+    local dir=$1 app_sha=$2 probe_sha=$3
+    [[ -f $dir/p21-ui-receipt.txt && ! -L $dir/p21-ui-receipt.txt ]] &&
+        cmp -s -- "$dir/p21-ui-receipt.txt" <(printf 'p21_ui=3/3; app_sha256=%s; probe_sha256=%s\n' "$app_sha" "$probe_sha") &&
+        p21_ui_cases_passed "$dir"
+}
+
 stage_passed() {
     local candidate=$1 clean=$2 focus=$3 source=$4 app_sha probe_sha size name
     local app=ai.tama.assistant.tamav2test
@@ -97,7 +121,8 @@ stage_passed() {
         grep -Fxq 'RATE_LIMIT_STOP_BEFORE_REDISPATCH PASS' "$focus_receipts/provider-429-stop-steps.log" &&
         grep -Fxq 'COST_VETO_ZERO_POSTS PASS' "$focus_receipts/provider-cost-steps.log" &&
         grep -Fxq 'COST_VETO_BEFORE_REDISPATCH PASS' "$focus_receipts/provider-cost-retry-steps.log" &&
-        p21_receipt_passed "$focus_receipts" "$app_sha" "$probe_sha"
+        p21_receipt_passed "$focus_receipts" "$app_sha" "$probe_sha" &&
+        p21_ui_receipt_passed "$focus_receipts" "$app_sha" "$probe_sha"
 }
 
 # Used only after the full API 35 gate, with the same candidate.
@@ -133,7 +158,7 @@ print_receipts() {
     printf '\n#### %s\n\n```text\n' "$label" >> "$TAMA_QA_SUMMARY"
     for file in "$directory"/tama-integration-evidence/{handoff-status,smoke-api35,clean-api35,clean-probe-api35,reopen-api35,api26,smoke-api26,clean-api26,clean-probe-api26,reopen-api26}.txt \
         "$directory"/tama-reference-boot.log "$directory"/tama-android-26-boot.log \
-        "$directory"/tama-reference-evidence/{device.log,functional-receipt.txt,p21-receipt.txt,p21-*.log,poco-bootstrap.log,provider-*.log,browser-*.log,reference-*.log,pip-*.log}; do
+        "$directory"/tama-reference-evidence/{device.log,functional-receipt.txt,p21-receipt.txt,p21-ui-receipt.txt,p21-*.log,poco-bootstrap.log,provider-*.log,browser-*.log,reference-*.log,pip-*.log}; do
         [[ -f $file && ! -L $file && $(stat -c %s -- "$file") -le 16384 ]] || continue
         name=${file##*/}
         printf '%s:\n' "$name" >> "$TAMA_QA_SUMMARY"

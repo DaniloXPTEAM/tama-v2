@@ -54,6 +54,28 @@ P21_CASE_STEPS = {
 }
 
 
+P21_UI_CASE_STEPS = {
+    "p21-ui-write": (
+        "P21_UI_REMINDERS_SAVED",
+        "P21_UI_CANCELLED_IN_AGENDA",
+        "P21_UI_ALARM_WITHOUT_ACTIVITY",
+        "P21_UI_NOTICE_AUTHORIZED",
+        "P21_UI_HISTORY_OPENS_CHAT",
+    ),
+    "p21-ui-reopen": (
+        "P21_UI_DISTINCT_PROCESS",
+        "P21_UI_AGENDA_AFTER_RESTART",
+        "P21_UI_NO_DUPLICATE_AFTER_REPLAY",
+    ),
+    "p21-ui-denied": (
+        "P21_UI_NOTIFICATION_DENIED",
+        "P21_UI_ALARM_WITHOUT_NOTICE",
+        "P21_UI_DENIED_HISTORY_OPENS_CHAT",
+    ),
+}
+P21_UI_IMAGES = tuple(f"p21-ui-{name}.png" for name in ("agenda", "chat", "reopened", "denied"))
+
+
 def make_candidate(directory: Path, source: str) -> Path:
     candidate = Path(tempfile.mkdtemp(prefix="tama-handoff-qa.", dir=directory))
     (candidate / "source.sha").write_text(source + "\n")
@@ -128,6 +150,14 @@ def make_phase(candidate: Path, phase: str, fault: str | None = None) -> Path:
         device.write("p21_loopback_ports=pass\n")
         if fault != "p21-no-process-stop":
             device.write("p21_process_stop=pass\n")
+        device.write("p21_ui_loopback_ports=pass\n")
+        if fault != "p21-ui-no-process-stop":
+            device.write("p21_ui_process_stop=pass\n")
+        for image in P21_UI_IMAGES:
+            device.write(f"validated={image}\n")
+    for image in P21_UI_IMAGES:
+        if fault != "p21-ui-missing-picture" or image != "p21-ui-reopened.png":
+            (detailed / image).write_bytes(b"synthetic copy-evidence output, not a PNG")
     (detailed / "functional-receipt.txt").write_text(
         f"browser=10/10; editor=2/2; habitat=3/3; provider=8/8; sha256={app_sha}\n"
     )
@@ -136,7 +166,12 @@ def make_phase(candidate: Path, phase: str, fault: str | None = None) -> Path:
         (detailed / "p21-receipt.txt").write_text(
             f"p21=4/4; app_sha256={app_sha}; probe_sha256={p21_probe}\n"
         )
-    for name, steps in (CASE_STEPS | P21_CASE_STEPS).items():
+    if fault != "p21-ui-missing-receipt":
+        ui_probe = "a" * 64 if fault == "p21-ui-other-pair" else probe_sha
+        (detailed / "p21-ui-receipt.txt").write_text(
+            f"p21_ui=3/3; app_sha256={app_sha}; probe_sha256={ui_probe}\n"
+        )
+    for name, steps in (CASE_STEPS | P21_CASE_STEPS | P21_UI_CASE_STEPS).items():
         if fault == "focus-7" and name == "provider-429-stop":
             continue
         (detailed / f"{name}.log").write_text(f"{name} PASS (AndroidJUnitRunner, 1 test)\n")
@@ -151,6 +186,8 @@ def make_phase(candidate: Path, phase: str, fault: str | None = None) -> Path:
             steps = (*steps, steps[-1])
         if name == "p21-daily" and fault == "p21-no-daily-log":
             (detailed / f"{name}.log").unlink()
+        if name == "p21-ui-denied" and fault == "p21-ui-no-permission-denial":
+            steps = ("P21_UI_NOTICE_AUTHORIZED", *steps[1:])
         suffix = "FIXTURE_SECOND FAIL\n" if "FIXTURE_SECOND" in steps else ""
         if steps:
             (detailed / f"{name}-steps.log").write_text(

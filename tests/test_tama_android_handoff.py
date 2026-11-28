@@ -288,6 +288,7 @@ def test_one_provider_focus_never_launches_the_browser_or_claims_full_pass(local
     assert env["TAMA_EVAL_SHA256"] in receipt and env["TAMA_LOCAL_QA_PROBE_SHA256"] in receipt
     assert not (root / "functional-receipt.txt").exists()
     assert not (root / "p21-receipt.txt").exists()
+    assert not (root / "p21-ui-receipt.txt").exists()
     trace = (evidence.parent / "trace").read_text().splitlines()
     assert not any("reverse --no-rebind" in row for row in trace)
     assert not any("SCHEDULE_EXACT_ALARM" in row or "tama_p21_routines" in row for row in trace)

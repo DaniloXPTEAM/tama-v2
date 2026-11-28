@@ -113,7 +113,13 @@ if ! stage_passed "$candidate" "$clean_dir" "$focus_dir" "$source_sha"; then
     echo 'receipt_gate=FAIL' >> "$result"
     finish INCOMPLETE NOT_RUN 1
 fi
-printf 'receipt_gate=PASS\n' >> "$result"
+# Keep only the allowlisted P21 pictures beside the sanitized local summary.
+# This does not copy or deliver either APK, and never includes raw UI dumps.
+mkdir -- "$private/p21-ui"
+for image in p21-ui-{agenda,chat,reopened,denied}.png; do
+    cp -- "$focus_dir/tama-reference-evidence/$image" "$private/p21-ui/$image"
+done
+printf 'receipt_gate=PASS\np21=4/4\np21_mainactivity=3/3\n' >> "$result"
 grep -xE '^(apk_sha256|probe_sha256)=[a-f0-9]{64}$|^size=[0-9]+$' "$candidate/candidate.txt" >> "$result"
 printf 'certificate_sha256=%s\n' "$(<"$candidate/cert.sha")" >> "$result"
 cp -- "$candidate/candidate.txt" "$private/candidato.txt"

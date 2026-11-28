@@ -4,6 +4,7 @@ package io.github.nanomuse.isolated
 import ai.tama.pricing.ModelCostGuard
 import ai.tama.router.AutoModelStore
 import ai.tama.scheduled.RoutineAlarmIdentity
+import android.Manifest
 import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationManager
@@ -11,11 +12,14 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -49,6 +53,7 @@ import io.github.nanomuse.cloud.Provenance
 import io.github.nanomuse.deeplink.OwnScheme
 import io.github.nanomuse.goals.Goal
 import io.github.nanomuse.goals.GoalStore
+import io.github.nanomuse.ui.onboarding.FirstRunSetup
 import java.util.Calendar
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -66,6 +71,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.BeforeClass
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -85,6 +91,13 @@ class ScheduledRoutineInstrumentedTest {
         private const val HUB_PROMPT = "Responda ao dispositivo sintetico P21."
         private const val PRIOR_USER = "Registro sintetico anterior."
         private const val PRIOR_REPLY = "Resposta anterior que nao pertence a rotina."
+        private const val UI_LABEL = "P21 UI lembrete"
+        private const val UI_PROMPT = "Registre o lembrete criado pela tela."
+        private const val UI_REPLY = "Lembrete de teste entregue no chat certo."
+        private const val UI_CANCELLED = "P21 UI cancelado"
+        private const val UI_DENIED = "P21 UI sem aviso"
+        private const val UI_DENIED_PROMPT = "Registre a rotina com as notificacoes negadas."
+        private const val UI_DENIED_REPLY = "Disparo concluido sem publicar notificacao."
         private const val ROUTINE_FRAME = "This turn is a routine's, not a message the person typed"
 
         @BeforeClass @JvmStatic fun checkIsolation() {
@@ -99,11 +112,16 @@ class ScheduledRoutineInstrumentedTest {
         }
     }
 
+    @OptIn(ExperimentalTestApi::class)
+    @get:Rule val ui = createEmptyComposeRule() // Only the UI cases launch an Activity.
+
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val app = instrumentation.targetContext.applicationContext as MinisApp
     private val manager by lazy { ScheduledTaskManager(app) }
     private val notifications by lazy { checkNotNull(app.getSystemService(NotificationManager::class.java)) }
     private val marker by lazy { app.getSharedPreferences(MARKER, Context.MODE_PRIVATE) }
+    private val uiMarker by lazy { app.getSharedPreferences("tama_ci_p21_ui", Context.MODE_PRIVATE) }
+    private val scheduleUi by lazy { RoutineMainActivityProbe(ui, app) }
 
     @Test fun onceAlarmHandsOffAndNotifiesForItsOwnNewChat() = withFixture { fixture, binding ->
         val evidence = ReferenceEmulatorEvidence(app, "p21-once-steps.log")
@@ -437,13 +455,225 @@ class ScheduledRoutineInstrumentedTest {
         deleteSession(hubSession)
     }
 
+    @Test fun mainActivitySavesCancelsAndOpensTheRealAlarmChat() = withFixture { fixture, binding ->
+        val evidence = ReferenceEmulatorEvidence(app, "p21-ui-write-steps.log")
+        val other = fixtureSession("P21 UI outro chat", binding)
+        val otherRows = rows(other)
+        fixture.textChunks = listOf(UI_REPLY)
+        ModelCostGuard.setAllowedForCurrentProcess(true)
+        val (task, removedId) = withRealMainActivity { view ->
+            view.openAgenda(hasVisibleRoutine = false)
+            // Both reminders are due at the same guest minute. Start the clock
+            // only once the agenda is ready; all scheduling is through Save.
+            val at = uiSlot()
+            val (kept, removed) = evidence.step("P21_UI_REMINDERS_SAVED") {
+                view.createOnce(UI_LABEL, UI_PROMPT, at)
+                view.createOnce(UI_CANCELLED, "Este lembrete nao deve disparar.", at)
+                val kept = uiArmedTask(UI_LABEL, UI_PROMPT, at)
+                val removed = uiArmedTask(UI_CANCELLED, "Este lembrete nao deve disparar.", at)
+                kept to removed
+            }
+            evidence.step("P21_UI_CANCELLED_IN_AGENDA") {
+                view.deleteReminder(UI_CANCELLED)
+                assertTrue("Deletion must happen before the alarm is due", System.currentTimeMillis() < at)
+                assertNull(manager.get(removed.id))
+                assertNull(alarmToken(removed))
+                view.assertAgenda(UI_LABEL, enabled = true, deletedLabel = UI_CANCELLED)
+            }
+            kept to removed.id
+        }
+        val arm = armedDelivery(task)
+        val result = evidence.step("P21_UI_ALARM_WITHOUT_ACTIVITY") {
+            assertNoResumedActivity()
+            assertTrue("MainActivity must be closed before the alarm", System.currentTimeMillis() < arm.at)
+            assertTrue(current(task).enabled)
+            assertTrue(current(task).runHistory.isEmpty())
+            checkNotNull(alarmToken(task))
+            assertWire(fixture)
+            val run = uiResult(fixture, task, arm.at, UI_REPLY)
+            assertNoResumedActivity()
+            // Observe the cancelled occurrence after its due time while the
+            // positive control (same minute, app, permission and fixture) did fire.
+            waitUntilDue(arm.at + 8_000)
+            assertEquals(0, fireCount(removedId))
+            assertNull(manager.get(removedId))
+            assertEquals(otherRows, rows(other))
+            assertWire(fixture, UI_PROMPT)
+            run
+        }
+        val session = checkNotNull(result.sessionId)
+        evidence.step("P21_UI_NOTICE_AUTHORIZED") { assertNotice(task, session, UI_REPLY) }
+        evidence.step("P21_UI_HISTORY_OPENS_CHAT") {
+            withRealMainActivity { view ->
+                view.openAgenda(hasVisibleRoutine = true)
+                view.assertAgenda(UI_LABEL, enabled = false, deletedLabel = UI_CANCELLED)
+                evidence.screen(ui, "p21-ui-agenda")
+                view.openHistory(UI_LABEL, UI_REPLY)
+                view.openChatFromRun(UI_PROMPT, UI_REPLY)
+                evidence.screen(ui, "p21-ui-chat")
+            }
+            assertWire(fixture, UI_PROMPT)
+        }
+        val stored = rows(session)
+        assertTurn(stored, task, arm.at, UI_REPLY)
+        assertTrue(uiMarker.edit().putInt("writer_pid", Process.myPid()).putString("task", task.id)
+            .putString("deleted_task", removedId).putString("session", session).putString("other", other)
+            .putString("arm", arm.id).putLong("at", arm.at).putString("user", stored[0].id)
+            .putString("assistant", stored[1].id).commit())
+    }
+
+    @Test fun mainActivityRecoversAgendaAndChatWithoutDuplicatingTheAlarm() = withFixture { fixture, _ ->
+        val evidence = ReferenceEmulatorEvidence(app, "p21-ui-reopen-steps.log")
+        // The home requires a configured model even to navigate to Goals.
+        // withFixture admitted only a new local endpoint. Do not grant cost or send.
+        val task = checkNotNull(manager.get(checkNotNull(uiMarker.getString("task", null))))
+        val session = checkNotNull(uiMarker.getString("session", null))
+        val other = checkNotNull(uiMarker.getString("other", null))
+        val deleted = checkNotNull(uiMarker.getString("deleted_task", null))
+        val arm = AlarmDelivery(checkNotNull(uiMarker.getString("arm", null)), uiMarker.getLong("at", -1L))
+        evidence.step("P21_UI_DISTINCT_PROCESS") {
+            val writer = uiMarker.getInt("writer_pid", -1)
+            assertTrue(writer > 0)
+            assertNotEquals(writer, Process.myPid())
+            assertFalse(ModelCostGuard.permits())
+            assertWire(fixture)
+        }
+        evidence.step("P21_UI_AGENDA_AFTER_RESTART") {
+            assertFalse(task.enabled)
+            assertNull(alarmToken(task))
+            assertNull(manager.get(deleted))
+            assertRun(task.runHistory.single(), session, arm.at, UI_REPLY)
+            val stored = rows(session)
+            assertTurn(stored, task, arm.at, UI_REPLY)
+            assertEquals(uiMarker.getString("user", null), stored[0].id)
+            assertEquals(uiMarker.getString("assistant", null), stored[1].id)
+        }
+        evidence.step("P21_UI_NO_DUPLICATE_AFTER_REPLAY") {
+            withRealMainActivity { view ->
+                view.openAgenda(hasVisibleRoutine = true)
+                view.assertAgenda(UI_LABEL, enabled = false, deletedLabel = UI_CANCELLED)
+                val stored = rows(session)
+                val sessions = query { app.chatRepository.dao.listSessions() }.map { it.id }.toSet()
+                replay(task, arm) // Negative control only: never replaces the real positive AlarmManager fire.
+                assertEquals(1, fireCount(task.id))
+                view.openHistory(UI_LABEL, UI_REPLY)
+                evidence.screen(ui, "p21-ui-reopened")
+                view.openChatFromRun(UI_PROMPT, UI_REPLY)
+                assertEquals(task, current(task))
+                assertEquals(stored, rows(session))
+                assertEquals(sessions, query { app.chatRepository.dao.listSessions() }.map { it.id }.toSet())
+                assertEquals(listOf(PRIOR_USER, PRIOR_REPLY), rows(other).map(::text))
+                assertWire(fixture)
+            }
+        }
+        manager.delete(task.id)
+        deleteSession(session)
+        deleteSession(other)
+        assertTrue(uiMarker.edit().clear().commit())
+    }
+
+    @Test fun mainActivityAlarmStillReachesChatWithNotificationsDenied() = withFixture(expectNotices = false) { fixture, _ ->
+        val evidence = ReferenceEmulatorEvidence(app, "p21-ui-denied-steps.log")
+        fixture.textChunks = listOf(UI_DENIED_REPLY)
+        ModelCostGuard.setAllowedForCurrentProcess(true)
+        evidence.step("P21_UI_NOTIFICATION_DENIED") { assertNoticePermission(false) }
+        val task = withRealMainActivity { view ->
+            view.openAgenda(hasVisibleRoutine = false)
+            val at = uiSlot()
+            view.createOnce(UI_DENIED, UI_DENIED_PROMPT, at)
+            uiArmedTask(UI_DENIED, UI_DENIED_PROMPT, at)
+        }
+        val at = armedDelivery(task).at
+        val result = evidence.step("P21_UI_ALARM_WITHOUT_NOTICE") {
+            assertNoResumedActivity()
+            assertTrue(System.currentTimeMillis() < at)
+            val run = uiResult(fixture, task, at, UI_DENIED_REPLY)
+            waitUntilDue(at + 8_000)
+            assertNoticePermission(false)
+            assertNull(activeNotice(task))
+            run
+        }
+        evidence.step("P21_UI_DENIED_HISTORY_OPENS_CHAT") {
+            withRealMainActivity { view ->
+                view.openAgenda(hasVisibleRoutine = true)
+                view.assertAgenda(UI_DENIED, enabled = false)
+                view.openHistory(UI_DENIED, UI_DENIED_REPLY)
+                view.openChatFromRun(UI_DENIED_PROMPT, UI_DENIED_REPLY)
+                evidence.screen(ui, "p21-ui-denied")
+            }
+            assertNoticePermission(false)
+            assertNull(activeNotice(task))
+            assertWire(fixture, UI_DENIED_PROMPT)
+        }
+        manager.delete(task.id)
+        deleteSession(checkNotNull(result.sessionId))
+    }
+
+    private fun <T> withRealMainActivity(exercise: (RoutineMainActivityProbe) -> T): T {
+        // Provider and onboarding setup are synthetic; all agenda mutations
+        // and the run-history-to-chat link below are real UI interactions.
+        FirstRunSetup.markDone(app)
+        FirstRunSetup.markHandsGuideSeen(app)
+        return ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { check(!it.isFinishing) }
+            exercise(scheduleUi)
+        }
+    }
+
+    private fun uiSlot(): Long = Calendar.getInstance().apply {
+        timeInMillis = System.currentTimeMillis() + 75_000
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+        add(Calendar.MINUTE, 1)
+    }.timeInMillis
+
+    private fun uiArmedTask(label: String, prompt: String, at: Long): ScheduledTask {
+        val task = manager.store().all().single { it.label == label }
+        assertTrue(task.enabled)
+        assertEquals(ScheduledRepeatMode.ONCE, task.repeatMode)
+        assertEquals(ScheduledTargetMode.NewSession, task.targetMode)
+        assertEquals(prompt, task.prompt)
+        assertEquals(at, armedDelivery(task).at)
+        checkNotNull(alarmToken(task))
+        assertTrue(task.runHistory.isEmpty())
+        return task
+    }
+
+    private fun uiResult(fixture: LocalOpenAiFixture, task: ScheduledTask, at: Long, reply: String): ScheduledRun {
+        awaitSlot(at, "real UI reminder delivery") { current(task).runHistory.isNotEmpty() }
+        val run = current(task).runHistory.single()
+        val session = checkNotNull(run.sessionId)
+        assertRun(run, session, at, reply)
+        assertEquals(1, fireCount(task.id))
+        assertFalse(current(task).enabled)
+        assertNull(alarmToken(task))
+        val storedSession = checkNotNull(query { app.chatRepository.getSession(session) })
+        assertEquals(task.label, storedSession.title)
+        assertEquals("scheduled", storedSession.source)
+        assertEquals(LocalOpenAiFixture.MODEL_ID, storedSession.modelId)
+        assertTurn(rows(session), task, at, reply)
+        assertWire(fixture, task.prompt)
+        assertFraming(posts(fixture).single(), task, at)
+        return run
+    }
+
+    private fun assertNoResumedActivity() {
+        assertTrue(main { ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).isEmpty() })
+    }
+
+    private fun assertNoticePermission(expected: Boolean) {
+        assertEquals(if (expected) PackageManager.PERMISSION_GRANTED else PackageManager.PERMISSION_DENIED,
+            app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS))
+        assertEquals(expected, notifications.areNotificationsEnabled())
+    }
+
     private data class AlarmDelivery(val id: String, val at: Long)
 
     private fun ready() = await("application and providers ready", 45_000) {
         app.subsystemsReady() && app.providerRepositoryOrNull?.configLoaded?.value == true
     }
 
-    private fun withFixture(exercise: (LocalOpenAiFixture, String) -> Unit): Unit = LocalOpenAiFixture().use { fixture ->
+    private fun withFixture(expectNotices: Boolean = true, exercise: (LocalOpenAiFixture, String) -> Unit): Unit = LocalOpenAiFixture().use { fixture ->
         ready()
         val providers = app.providerRepository
         assertNull(NanoMuseCloud.account(app))
@@ -452,7 +682,7 @@ class ScheduledRoutineInstrumentedTest {
         assertFalse(ModelCostGuard.permits())
         assertTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             checkNotNull(app.getSystemService(AlarmManager::class.java)).canScheduleExactAlarms())
-        assertTrue(notifications.areNotificationsEnabled())
+        assertNoticePermission(expectNotices)
         val endpoint = ProviderInstance(UUID.randomUUID().toString(), "P21 loopback fixture", ProviderType.openAI,
             ProviderCredential.apiKey, customBaseURL = fixture.baseUrl + "/v1")
         try {

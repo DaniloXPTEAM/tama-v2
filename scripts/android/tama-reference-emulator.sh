@@ -146,14 +146,16 @@ install_pair() {
 }
 fail=0
 run_test() {
-    local target="$1" clazz="$2" label="$3" run_status=0
+    local target="$1" clazz="$2" label="$3" run_status=0 limit=275
     shift 3
     check_fence || exit 1
     wake_guest || { printf '::error title=Emulator display::Could not wake the disposable guest before %s.\n' "$label"; exit 1; }
     local extra=()
     if [[ "$suite" == poco-functional ]]; then extra=(-e tama_poco_fenced true); fi
     if [[ $integration == true && "$label" == browser-* ]]; then extra+=(-e tama_browser_integration true); fi
-    timeout 275 adb -s "$serial" shell am instrument -w -r -e tama_isolated true "${extra[@]}" -e class "$clazz" "$@" \
+    # The UI writer saves and cancels via the real form before waiting for the guest minute.
+    if [[ $label == p21-ui-write ]]; then limit=330; fi
+    timeout "$limit" adb -s "$serial" shell am instrument -w -r -e tama_isolated true "${extra[@]}" -e class "$clazz" "$@" \
         "$target.test/androidx.test.runner.AndroidJUnitRunner" > "$raw/$label.log" 2>&1 || run_status=$?
     python3 - "$raw/$label.log" "$label" "$run_status" "$out/$label.log" <<'PY' || fail=1
 import re
@@ -246,7 +248,7 @@ target=ai.tama.assistant.tamav2test
 # their old scopes. No external relay or temporary ADB tunnel for these cases.
 run_p21_routines() (
     . scripts/android/tama-qa-evidence.sh || exit 1
-    local reverse forwards pid
+    local reverse forwards denied_status=0 image
     fail=0
     no_p21_ports() {
         reverse=$(adb_guest reverse --list 2>/dev/null) &&
@@ -257,26 +259,29 @@ run_p21_routines() (
         run_test "$target" "$base.ScheduledRoutineInstrumentedTest#$2" "$1" -e tama_p21_routines true || return 1
         copy_evidence "$target" "$1-steps.log" && [[ "$fail" == 0 ]]
     }
+    p21_force_stop() {
+        local label=$1 pid
+        # Instrumentation can finish its own process. Re-launch only if needed
+        # so there is a live process to stop; never clear data or reinstall.
+        pid=$(adb_guest shell pidof "$target" | tr -d '\r') || pid=''
+        if [[ -z $pid ]]; then
+            adb_guest shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
+                -n "$target/com.openminis.app.MainActivityIconAuto" > "$raw/$label-relaunch.log" 2>&1 || return 1
+            grep -Eq '^Status: ok\r?$' "$raw/$label-relaunch.log" || return 1
+            pid=$(adb_guest shell pidof "$target" | tr -d '\r') || return 1
+        fi
+        [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
+        adb_guest shell am force-stop "$target" > "$raw/$label-force-stop.log" 2>&1 || return 1
+        pid=$(adb_guest shell "pidof $target || true" | tr -d '\r') || return 1
+        [[ -z $pid ]]
+    }
     no_p21_ports || exit 1
     # Explicitly grant only on this fresh, already fenced API 35 guest. The
     # probe requires exact alarms; an inexact fallback isn't precise evidence.
     adb_guest shell appops set "$target" SCHEDULE_EXACT_ALARM allow > "$raw/p21-alarm-op.log" 2>&1 || exit 1
     adb_guest shell pm grant "$target" android.permission.POST_NOTIFICATIONS > "$raw/p21-notify-grant.log" 2>&1 || exit 1
     p21_test p21-once onceAlarmHandsOffAndNotifiesForItsOwnNewChat || exit 1
-
-    # Instrumentation can finish its own process. Re-launch only if needed
-    # so there is a live process to stop; never clear data or reinstall.
-    pid=$(adb_guest shell pidof "$target" | tr -d '\r') || pid=''
-    if [[ -z $pid ]]; then
-        adb_guest shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
-            -n "$target/com.openminis.app.MainActivityIconAuto" > "$raw/p21-relaunch.log" 2>&1 || exit 1
-        grep -qx 'Status: ok' "$raw/p21-relaunch.log" || exit 1
-        pid=$(adb_guest shell pidof "$target" | tr -d '\r') || exit 1
-    fi
-    [[ $pid =~ ^[1-9][0-9]*$ ]] || exit 1
-    adb_guest shell am force-stop "$target" > "$raw/p21-force-stop.log" 2>&1 || exit 1
-    pid=$(adb_guest shell "pidof $target || true" | tr -d '\r') || exit 1
-    [[ -z $pid ]] || exit 1
+    p21_force_stop p21 || exit 1
     echo 'p21_process_stop=pass' >> "$out/device.log"
     p21_test p21-reopen reopensOnceHistoryRoomAndWakeInAnotherProcess || exit 1
     p21_test p21-daily editsAndCancelsStaleAlarmsAndRearmsDailyAfterVeto || exit 1
@@ -285,6 +290,21 @@ run_p21_routines() (
     echo 'p21_loopback_ports=pass' >> "$out/device.log"
     p21_cases_passed "$out" || exit 1
     printf 'p21=4/4; app_sha256=%s; probe_sha256=%s\n' "$TAMA_EVAL_SHA256" "$TAMA_LOCAL_QA_PROBE_SHA256" > "$out/p21-receipt.txt"
+
+    p21_test p21-ui-write mainActivitySavesCancelsAndOpensTheRealAlarmChat || exit 1
+    p21_force_stop p21-ui || exit 1
+    echo 'p21_ui_process_stop=pass' >> "$out/device.log"
+    p21_test p21-ui-reopen mainActivityRecoversAgendaAndChatWithoutDuplicatingTheAlarm || exit 1
+    # Do not revoke inside instrumentation: the platform can kill its process.
+    adb_guest shell pm revoke "$target" android.permission.POST_NOTIFICATIONS > "$raw/p21-ui-notify-revoke.log" 2>&1 || exit 1
+    p21_test p21-ui-denied mainActivityAlarmStillReachesChatWithNotificationsDenied || denied_status=$?
+    adb_guest shell pm grant "$target" android.permission.POST_NOTIFICATIONS > "$raw/p21-ui-notify-restore.log" 2>&1 || exit 1
+    [[ $denied_status == 0 ]] || exit 1
+    for image in p21-ui-{agenda,chat,reopened,denied}.png; do copy_evidence "$target" "$image"; done
+    [[ $fail == 0 ]] && no_p21_ports || exit 1
+    echo 'p21_ui_loopback_ports=pass' >> "$out/device.log"
+    p21_ui_cases_passed "$out" || exit 1
+    printf 'p21_ui=3/3; app_sha256=%s; probe_sha256=%s\n' "$TAMA_EVAL_SHA256" "$TAMA_LOCAL_QA_PROBE_SHA256" > "$out/p21-ui-receipt.txt"
 )
 
 # Only a browser test can open one temporary reverse port.

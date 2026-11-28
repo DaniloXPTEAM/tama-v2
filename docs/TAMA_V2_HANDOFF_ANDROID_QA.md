@@ -8,7 +8,7 @@
 
 A pista `tama-android-real-qa.yml` só roda num push autorizado desta branch do repositório privado, com `[tama-android-real-qa]`. Ela reaproveita o mesmo build e as fases `clean35` e `focus35` do kit, sem a chave POCO. O `source=` do job é o commit executado, incluindo a adaptação de CI; não é um recibo retroativo para `dbe9b53`.
 
-A saída de cada fase fica no log e no resumo do job, sem logcat ou Gradle brutos. O artefato privado e temporário exige `[tama-android-qa-artifact]`, as duas fases completas em API 35, os oito casos de provedor, os quatro casos P21 e a releitura dos hashes dos dois APKs. A falta de imagem oficial compatível em API 26 fica separada. O download, quando existir, contém o APK experimental, não a sonda nem a chave. Falha ao reter o arquivo não apaga os recibos de teste. O caminho assinado legado, o upgrade da `.8` e a distribuição estável continuam separados e não são acionados por esses marcadores.
+A saída de cada fase fica no log e no resumo do job, sem logcat ou Gradle brutos. O artefato privado e temporário exige `[tama-android-qa-artifact]`, as duas fases completas em API 35, os oito casos de provedor, os quatro casos P21, a prova P21 na MainActivity e a releitura dos hashes dos dois APKs. A falta de imagem oficial compatível em API 26 fica separada. O download, quando existir, contém o APK experimental, não a sonda nem a chave. Falha ao reter o arquivo não apaga os recibos de teste. O caminho assinado legado, o upgrade da `.8` e a distribuição estável continuam separados e não são acionados por esses marcadores.
 
 ## 1. Entrada e ambiente para o executor
 
@@ -62,7 +62,7 @@ cd tama-qa
 bash scripts/android/tama-local-qa.sh run "$SOURCE"
 ```
 
-A entrada exige `HEAD` igual ao SHA informado, checkout limpo e ausência de ADB/configuração particular. Roda `preflight all`, um `build`, `clean35` e `focus35` completo, sem misturar recibos. `private_result_dir` contém `resultado.txt` (fonte, árvore e saídas por fase), `recibos.md` e logs locais por etapa. O portão exige o manifesto revalidado nas duas fases, hashes instalados do app e da sonda, SSE/403/reabertura na MainActivity, os quatro casos P21 e os demais focos. Exit zero do comando filho sem esses recibos não conta. API 26 é separada: falta de imagem oficial ou de arm64 não resulta em PASS, e uma falha inesperada nessa fase não apaga os recibos API 35.
+A entrada exige `HEAD` igual ao SHA informado, checkout limpo e ausência de ADB/configuração particular. Roda `preflight all`, um `build`, `clean35` e `focus35` completo, sem misturar recibos. `private_result_dir` contém `resultado.txt` (fonte, árvore e saídas por fase), `recibos.md` e logs locais por etapa. O portão exige o manifesto revalidado nas duas fases, hashes instalados do app e da sonda, SSE/403/reabertura na MainActivity, os quatro casos P21, a [jornada adicional de agenda na MainActivity](TAMA_V2_P21_MAINACTIVITY.md) e os demais focos. Exit zero do comando filho sem esses recibos não conta. API 26 é separada: falta de imagem oficial ou de arm64 não resulta em PASS, e uma falha inesperada nessa fase não apaga os recibos API 35.
 
 Para repetir as duas fases sem montar, use `bash scripts/android/tama-local-qa.sh run "$SOURCE" "$QA_BUILD_DIR"` no checkout original da montagem, com seus insumos nativos preservados. Não copie só o APK; a auditoria também exige a sonda e o Alpine de entrada. Cada tentativa ganha um diretório privado. `apk_delivery=NOT_PERFORMED` continua mesmo com aprovação. Não há publicação, upload ou cópia da chave.
 
@@ -75,7 +75,7 @@ bash "$qa" build                        # executar só se o preflight BUILD pass
 # Copie o caminho private_build_dir=... impresso pelo comando, só na VM:
 QA_BUILD_DIR=/caminho/privado/da/montagem
 bash "$qa" run "$QA_BUILD_DIR" clean35  # MainActivity, SSE, 403, Room e reabertura
-bash "$qa" run "$QA_BUILD_DIR" focus35  # oito provider, quatro P21, dez browser, dois editor, três Pip
+bash "$qa" run "$QA_BUILD_DIR" focus35  # provider, quatro P21 + três MainActivity, browser, editor, Pip
 # Só se a imagem oficial/API 26 for compatível; não substitui nenhum teste acima.
 bash "$qa" run "$QA_BUILD_DIR" api26
 # Um reteste de provedor, sempre relendo o selo de ambos os APKs:
@@ -96,8 +96,9 @@ bash "$qa" run "$QA_BUILD_DIR" focus35 provider-429-stop
 | Instalação e reabertura API 35 | `smoke-api35.txt`, `clean-api35.txt`, `clean-probe-api35.txt`, `reopen-api35.txt` em `tama-integration-evidence/` | MainActivity real, `checkpoints=12/12`, 8 contrastes, 0 marcadores crash/ANR; `LOOPBACK_STREAM_PARTIAL PASS` antes do final, histórico no segundo POST; `LOOPBACK_403_PREVIOUS_REPLY_UNCHANGED PASS`, sem linha nova de assistente. O runner comprova PID ativo antes de `am force-stop` e sua saída. Outro PID relê Room, resposta e estado do Pip; `http_403_history_reopened=pass`, sem limpar ou reinstalar. O SHA do app é relido depois da reabertura. |
 | Focos API 35 | `tama-reference-evidence/device.log`, `functional-receipt.txt`, recibos `browser-*.log`, `reference-*.log`, `pip-*.log` e `provider-*.log` | Dois hashes instalados, launcher/bootstrap bem-sucedidos, `browser=10/10; editor=2/2; habitat=3/3` e `provider=8/8`, sem marcador de crash/ANR e cerca ainda ativa. HTML/redirect/404/vazio/timeout/Stop/aba antiga devem produzir o efeito e o texto certos. Nos positivos, conferir JSON correlacionado, pixels e recibo `*_ROOM`. Em `browser-stop`, o reload da mesma URL deve negar leitura antes/depois de Stop e só ler o corpo novo após nova navegação; fila #1/#2 com consentimento individual, zero POST na recusa; não reescrever originais. As telas de foco usam a MainActivity como host de Compose, não substituem a jornada da MainActivity normal. |
 | P21, dentro de `focus35` | `tama-reference-evidence/p21-receipt.txt`, `p21-*.log` e `device.log` | Quatro casos no par selado, cada um com todas as etapas. Reabertura com processo distinto e portas ADB vazias antes/depois do grupo. O `functional-receipt.txt` de outros focos sozinho não serve. |
+| P21 em MainActivity | `p21-ui-receipt.txt`, `p21-ui-*.log`, `device.log` e as quatro capturas `p21-ui-*.png` | Três casos adicionais com os mesmos hashes: criar/cancelar pela UI e abrir chat pelo histórico, reabrir após parada de processo sem duplicação, e executar sem `POST_NOTIFICATIONS`. O recibo de quatro casos sozinho não serve. |
 | API 26 | `tama-integration-evidence/api26.txt` e, se compatível, `smoke-api26.txt`, `reopen-api26.txt` | Critério de ABI antes da instalação; smoke completo só se o mesmo APK relido passou. Um guest que só inicializou gera recibo de infraestrutura, não de Android Test. |
-| Abortos e mídia | `tama-reference-boot.log`, `tama-android-26-boot.log`, `handoff-status.txt`; `api35-{habitat,stream,reopened}.png` só se realmente copiadas | Registre a etapa, o exit e o que ficou sem resultado. PNG ou vídeo exige revisão visual de privacidade, não só CRC. Não envie logcat/instrumentação brutos, caminhos/serial, chaves, corpos de rede, `.apk`, `.jks` ou XMLs não revisados. |
+| Abortos e mídia | `tama-reference-boot.log`, `tama-android-26-boot.log`, `handoff-status.txt`; `api35-{habitat,stream,reopened}.png` só se realmente copiadas | Registre a etapa, o exit e o que ficou sem resultado. PNG ou vídeo exige revisão visual de privacidade, não só CRC. Não envie logcat/instrumentação brutos, caminhos/serial, chaves, corpos de rede, sonda, `.jks` ou XMLs não revisados. Arquive APK de QA somente após o portão e a conferência do SHA, em pasta privada autorizada. |
 
 ### Oito focos de provedor, todos `NOT_RUN` no Android desta revisão
 
@@ -141,7 +142,10 @@ selado em `0e78619` não contém este delta; não reaproveite seu par ou seus re
 Use a revisão exclusiva do P21 sobre `0e78619`, com `source` e `tree` conferidos no `ORIGEM.txt` do
 kit do P21. Ela não inclui os rascunhos de P17/P22. O kit restaura a fonte e o `proot` pinado, não um
 APK. Devolva `resultado.txt` e `recibos.md` do mesmo `private_result_dir`, mais `candidato.txt` se
-houver, somente após revisar os arquivos. Não envie APKs, chaves ou logs brutos.
+houver, somente após revisar os arquivos. Um selo de build sozinho não autoriza arquivar o APK.
+Não envie chaves ou logs brutos.
+O [complemento sobre `0bba8bc`](TAMA_V2_P21_MAINACTIVITY.md) conserva os quatro casos e exige a
+jornada real da agenda na MainActivity no novo par. O ZIP original sozinho não contém essa jornada.
 
 | Caso | Critério de aceite da sonda |
 |---|---|

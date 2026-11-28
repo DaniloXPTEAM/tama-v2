@@ -2,12 +2,13 @@
 """Synthetic checks of the CI routing and experimental artifact gate, never an Android run."""
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from tests.tama_qa_receipts import make_candidate, make_phase
+from tests.tama_qa_receipts import P21_UI_CASE_STEPS, P21_UI_IMAGES, make_candidate, make_phase
 
 ROOT = Path(__file__).resolve().parents[1]
 SHA = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
@@ -84,6 +85,11 @@ def test_disposable_ci_lane_requires_exact_workflow_and_rejects_private_signing(
         "p21-no-process-stop",
         "p21-duplicate-step",
         "p21-no-daily-log",
+        "p21-ui-missing-receipt",
+        "p21-ui-other-pair",
+        "p21-ui-no-process-stop",
+        "p21-ui-no-permission-denial",
+        "p21-ui-missing-picture",
     ],
 )
 def test_experimental_stage_requires_both_guest_runs_and_the_same_binary_pair(tmp_path, fault):
@@ -103,6 +109,26 @@ def test_experimental_stage_requires_both_guest_runs_and_the_same_binary_pair(tm
         focus,
     )
     assert (result.returncode == 0) == (fault is None), result.stderr
+
+
+def test_p21_mainactivity_probe_matches_receipt_and_picture_allowlist():
+    # Check the real source-to-runner contract, not just the manufactured receipts.
+    harness = (ROOT / "scripts/android/tama-reference-emulator.sh").read_text()
+    probes = ROOT / "android/src/android/app/src/androidTest/java/io/github/nanomuse/isolated"
+    source = (probes / "ScheduledRoutineInstrumentedTest.kt").read_text()
+    evidence = (probes / "ReferenceEmulatorEvidence.kt").read_text()
+    selected = re.findall(r"\bp21_test (p21-ui-[\w-]+) (\w+) \|\|", harness)
+    assert [case for case, _ in selected] == list(P21_UI_CASE_STEPS)
+    for case, method in selected:
+        body = source.split(f"@Test fun {method}()", 1)[1].split("\n    }\n", 1)[0]
+        assert re.findall(r'evidence\.step\("(P21_UI_\w+)"\)', body) == list(
+            P21_UI_CASE_STEPS[case]
+        )
+    assert 'dir.resolve("$name.png")' in evidence
+    stems = re.findall(r'evidence\.screen\(ui, "(p21-ui-[^"\n]+)"\)', source)
+    assert [f"{stem}.png" for stem in stems] == list(P21_UI_IMAGES)
+    brace_list = "p21-ui-{" + ",".join(stem.removeprefix("p21-ui-") for stem in stems) + "}.png"
+    assert f'for image in {brace_list}; do copy_evidence "$target" "$image"; done' in harness
 
 
 def test_logged_exit_is_the_child_exit_not_tee(tmp_path):
