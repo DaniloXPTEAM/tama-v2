@@ -1,5 +1,6 @@
 package com.openminis.app.scheduled
 
+import ai.tama.scheduled.TestRoutineDeliveryFence // nanoMuse: keep Test delivery receipts beside the routine list.
 import android.content.Context
 import com.openminis.app.logging.AppLogger
 import kotlinx.coroutines.channels.awaitClose
@@ -15,6 +16,9 @@ import org.json.JSONArray
 class ScheduledTaskStore(private val context: Context) {
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    // nanoMuse: receipt writes share this file, without changing routine JSON or export.
+    internal fun deliveryFence() = TestRoutineDeliveryFence(prefs)
 
     fun all(): List<ScheduledTask> {
         val raw = prefs.getString(KEY_TASKS, null) ?: return emptyList()

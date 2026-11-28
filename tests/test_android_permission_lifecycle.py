@@ -297,8 +297,8 @@ def test_parallel_send_checks_cancellation_between_refresh_edit_and_stream() -> 
         1
     ].split("val prepared = prepareUserAttachments", 1)[0]
     assert "if (promotionOwner != null) coroutineContext.ensureActive()" in edit
-    launch = body.split("val nmPromptInput = nmCapturePromptInput()", 1)[1].split(
-        "nmLaunchStream(this)", 1
+    launch = body.split("val nmPromptInput = nmCapturePromptInput(routineFraming)", 1)[1].split(
+        "nmLaunchStream(this, routinePrompt)", 1
     )[0]
     assert "if (promotionOwner != null) coroutineContext.ensureActive()" in launch
 

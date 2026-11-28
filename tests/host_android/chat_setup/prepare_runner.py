@@ -38,7 +38,10 @@ def prepare(output: Path) -> None:
         """package testfixtures.runner
 import com.openminis.app.data.db.MessageEntity
 import io.github.nanomuse.hub.HeadlessTurn
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -46,6 +49,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import testfixtures.headless.AdmissionFixture
 
 internal class Context
+internal object RoutineWakes { class Wake }
+@Suppress("UNUSED_PARAMETER")
+internal class TestRoutinePrompt(sessionId: String, wake: RoutineWakes.Wake, receipt: HeadlessTurn.Receipt)
 internal enum class ThinkingLevel { OFF }
 internal data class InputAttachment(val name: String)
 internal class FakeVm(var rows: List<MessageEntity>) {
@@ -66,6 +72,11 @@ internal class FakeVm(var rows: List<MessageEntity>) {
             receipt.complete(rows, HeadlessTurn.TerminalAssistant(rows.lastOrNull { it.role == "assistant" }?.id, "stop"))
         }
     }
+    fun nmAwaitRoutineSessionLoaded(): Unit = error("Unexpected alarm readiness")
+    @Suppress("UNUSED_PARAMETER")
+    fun nmSendRoutinePrompt(text: String, routine: TestRoutinePrompt): Unit = error("Unexpected alarm send")
+    @Suppress("UNUSED_PARAMETER")
+    fun nmCancelRoutinePrompt(routine: TestRoutinePrompt): Unit = error("Unexpected alarm cancel")
     fun nmCancelHeadless(receipt: HeadlessTurn.Receipt) {
         receipt.requestStop(); receipt.jobEnded(true)
     }

@@ -78,6 +78,12 @@ def test_disposable_ci_lane_requires_exact_workflow_and_rejects_private_signing(
         "wrong-scope",
         "only-provider",
         "same-run",
+        "p21-missing-receipt",
+        "p21-other-pair",
+        "p21-local-instead-of-socket",
+        "p21-no-process-stop",
+        "p21-duplicate-step",
+        "p21-no-daily-log",
     ],
 )
 def test_experimental_stage_requires_both_guest_runs_and_the_same_binary_pair(tmp_path, fault):

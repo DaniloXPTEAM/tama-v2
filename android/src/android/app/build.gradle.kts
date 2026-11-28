@@ -485,5 +485,7 @@ dependencies {
         add("tamaTestImplementation", "androidx.compose.ui:ui-test-manifest")
     }
     androidTestImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+    // nanoMuse: loopback WebSocket for the isolated Test routine/Hub Stop probe.
+    androidTestImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     androidTestImplementation("junit:junit:4.13.2")
 }

@@ -52,12 +52,13 @@ object TurnFeedback {
     /**
      * The turn in [sessionId] is over. A turn that was stopped was reported at the Stop; one
      * that ended in an error is reported here; a turn that finished says nothing. Either way
-     * the next turn is the person's again ([Provenance.turnEnded]).
+     * the next turn is the person's again ([Provenance.turnEnded]), unless the ending turn
+     * used its own provenance and did not consume the session's armed run.
      */
-    fun turnEnded(sessionId: String, errored: Boolean) {
+    fun turnEnded(sessionId: String, errored: Boolean, preserveArmedRun: Boolean = false) {
         val wasStopped = synchronized(lock) { stoppedSessions.remove(sessionId) }
         if (!wasStopped && errored) ClientEvents.turnEnded(sessionId, "error")
-        Provenance.turnEnded(sessionId)
+        if (!preserveArmedRun) Provenance.turnEnded(sessionId) // The verified alarm did not arm the session.
     }
 
     /** Whether the question after a Stop is still worth showing in [sessionId]. */

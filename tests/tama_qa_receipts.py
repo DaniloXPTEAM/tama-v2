@@ -31,6 +31,28 @@ CASE_STEPS = {
 }
 CASE_STEPS["provider-403"] += ("REOPENED_PRIOR_REPLY_CLEAN",)
 
+P21_CASE_STEPS = {
+    "p21-once": (
+        "P21_ALARM_ONCE_HANDOFF",
+        "P21_FOREGROUND_SERVICE",
+        "P21_ONCE_OWN_ROOM_AND_WAKE",
+        "P21_NOTICE_TEXT_AND_TARGET",
+        "P21_REPLAY_REJECTED",
+    ),
+    "p21-reopen": ("P21_DISTINCT_PROCESS", "P21_REOPENED_ROOM_HISTORY_WAKE"),
+    "p21-daily": (
+        "P21_EDIT_CANCEL_STALE_REJECTED",
+        "P21_COST_VETO_WITHOUT_POST_OR_QUEUE",
+        "P21_DAILY_REARM_DELIVERS_GOAL",
+    ),
+    "p21-stop": (
+        "P21_LOCAL_WRONG_TURN_STOP_REFUSED",
+        "P21_LOCAL_QUEUE_WAITS_FOR_ALARM",
+        "P21_HUB_SOCKET_STOP_ISOLATED",
+        "P21_QUEUE_STOP_KEEPS_OWN_HISTORY",
+    ),
+}
+
 
 def make_candidate(directory: Path, source: str) -> Path:
     candidate = Path(tempfile.mkdtemp(prefix="tama-handoff-qa.", dir=directory))
@@ -102,10 +124,19 @@ def make_phase(candidate: Path, phase: str, fault: str | None = None) -> Path:
         "translated_launcher=pass; command_exit=0\negress_fence_after_tests=pass\n"
         "app_crash_anr_markers=0\n"
     )
+    with (detailed / "device.log").open("a") as device:
+        device.write("p21_loopback_ports=pass\n")
+        if fault != "p21-no-process-stop":
+            device.write("p21_process_stop=pass\n")
     (detailed / "functional-receipt.txt").write_text(
         f"browser=10/10; editor=2/2; habitat=3/3; provider=8/8; sha256={app_sha}\n"
     )
-    for name, steps in CASE_STEPS.items():
+    if fault != "p21-missing-receipt":
+        p21_probe = "a" * 64 if fault == "p21-other-pair" else probe_sha
+        (detailed / "p21-receipt.txt").write_text(
+            f"p21=4/4; app_sha256={app_sha}; probe_sha256={p21_probe}\n"
+        )
+    for name, steps in (CASE_STEPS | P21_CASE_STEPS).items():
         if fault == "focus-7" and name == "provider-429-stop":
             continue
         (detailed / f"{name}.log").write_text(f"{name} PASS (AndroidJUnitRunner, 1 test)\n")
@@ -114,6 +145,12 @@ def make_phase(candidate: Path, phase: str, fault: str | None = None) -> Path:
                 steps = (*steps, "FIXTURE_SECOND")
             elif fault == "missing-room-step":
                 steps = ("UNRELATED_FIXTURE",)
+        if name == "p21-stop" and fault == "p21-local-instead-of-socket":
+            steps = tuple(step for step in steps if step != "P21_HUB_SOCKET_STOP_ISOLATED")
+        if name == "p21-reopen" and fault == "p21-duplicate-step":
+            steps = (*steps, steps[-1])
+        if name == "p21-daily" and fault == "p21-no-daily-log":
+            (detailed / f"{name}.log").unlink()
         suffix = "FIXTURE_SECOND FAIL\n" if "FIXTURE_SECOND" in steps else ""
         if steps:
             (detailed / f"{name}-steps.log").write_text(

@@ -19,6 +19,36 @@ clean_receipt_passed() {
         grep -Fxq "api=$api; process_stop=pass; room_stream_reopened=pass; habitat_care_reopened=pass$extra; sha256=$app_sha" "$dir/reopen-api$api.txt"
 }
 
+# P21 requires exactly the emitted START/PASS pairs in each one-test receipt.
+# No duplicate, unrelated PASS or partial/reused step file can stand in for a case.
+p21_case_passed() {
+    local dir=$1 name=$2 step
+    shift 2
+    [[ -f $dir/$name.log && ! -L $dir/$name.log && -f $dir/$name-steps.log && ! -L $dir/$name-steps.log ]] &&
+        cmp -s -- "$dir/$name.log" <(printf '%s PASS (AndroidJUnitRunner, 1 test)\n' "$name") &&
+        cmp -s -- "$dir/$name-steps.log" <(for step in "$@"; do printf '%s START\n%s PASS\n' "$step" "$step"; done)
+}
+
+p21_cases_passed() {
+    local dir=$1
+    grep -Fxq 'p21_loopback_ports=pass' "$dir/device.log" &&
+        grep -Fxq 'p21_process_stop=pass' "$dir/device.log" &&
+        p21_case_passed "$dir" p21-once P21_ALARM_ONCE_HANDOFF P21_FOREGROUND_SERVICE P21_ONCE_OWN_ROOM_AND_WAKE \
+            P21_NOTICE_TEXT_AND_TARGET P21_REPLAY_REJECTED &&
+        p21_case_passed "$dir" p21-reopen P21_DISTINCT_PROCESS P21_REOPENED_ROOM_HISTORY_WAKE &&
+        p21_case_passed "$dir" p21-daily P21_EDIT_CANCEL_STALE_REJECTED P21_COST_VETO_WITHOUT_POST_OR_QUEUE \
+            P21_DAILY_REARM_DELIVERS_GOAL &&
+        p21_case_passed "$dir" p21-stop P21_LOCAL_WRONG_TURN_STOP_REFUSED P21_LOCAL_QUEUE_WAITS_FOR_ALARM \
+            P21_HUB_SOCKET_STOP_ISOLATED P21_QUEUE_STOP_KEEPS_OWN_HISTORY
+}
+
+p21_receipt_passed() {
+    local dir=$1 app_sha=$2 probe_sha=$3
+    [[ -f $dir/p21-receipt.txt && ! -L $dir/p21-receipt.txt ]] &&
+        cmp -s -- "$dir/p21-receipt.txt" <(printf 'p21=4/4; app_sha256=%s; probe_sha256=%s\n' "$app_sha" "$probe_sha") &&
+        p21_cases_passed "$dir"
+}
+
 stage_passed() {
     local candidate=$1 clean=$2 focus=$3 source=$4 app_sha probe_sha size name
     local app=ai.tama.assistant.tamav2test
@@ -66,7 +96,8 @@ stage_passed() {
         grep -Fxq 'RATE_LIMIT_ONE_BOUNDED_RETRY PASS' "$focus_receipts/provider-429-retry-steps.log" &&
         grep -Fxq 'RATE_LIMIT_STOP_BEFORE_REDISPATCH PASS' "$focus_receipts/provider-429-stop-steps.log" &&
         grep -Fxq 'COST_VETO_ZERO_POSTS PASS' "$focus_receipts/provider-cost-steps.log" &&
-        grep -Fxq 'COST_VETO_BEFORE_REDISPATCH PASS' "$focus_receipts/provider-cost-retry-steps.log"
+        grep -Fxq 'COST_VETO_BEFORE_REDISPATCH PASS' "$focus_receipts/provider-cost-retry-steps.log" &&
+        p21_receipt_passed "$focus_receipts" "$app_sha" "$probe_sha"
 }
 
 # Used only after the full API 35 gate, with the same candidate.
@@ -102,7 +133,7 @@ print_receipts() {
     printf '\n#### %s\n\n```text\n' "$label" >> "$TAMA_QA_SUMMARY"
     for file in "$directory"/tama-integration-evidence/{handoff-status,smoke-api35,clean-api35,clean-probe-api35,reopen-api35,api26,smoke-api26,clean-api26,clean-probe-api26,reopen-api26}.txt \
         "$directory"/tama-reference-boot.log "$directory"/tama-android-26-boot.log \
-        "$directory"/tama-reference-evidence/{device.log,functional-receipt.txt,poco-bootstrap.log,provider-*.log,browser-*.log,reference-*.log,pip-*.log}; do
+        "$directory"/tama-reference-evidence/{device.log,functional-receipt.txt,p21-receipt.txt,p21-*.log,poco-bootstrap.log,provider-*.log,browser-*.log,reference-*.log,pip-*.log}; do
         [[ -f $file && ! -L $file && $(stat -c %s -- "$file") -le 16384 ]] || continue
         name=${file##*/}
         printf '%s:\n' "$name" >> "$TAMA_QA_SUMMARY"

@@ -8,7 +8,7 @@
 
 A pista `tama-android-real-qa.yml` só roda num push autorizado desta branch do repositório privado, com `[tama-android-real-qa]`. Ela reaproveita o mesmo build e as fases `clean35` e `focus35` do kit, sem a chave POCO. O `source=` do job é o commit executado, incluindo a adaptação de CI; não é um recibo retroativo para `dbe9b53`.
 
-A saída de cada fase fica no log e no resumo do job, sem logcat ou Gradle brutos. O artefato privado e temporário exige `[tama-android-qa-artifact]`, as duas fases completas em API 35, os oito casos de provedor e a releitura dos hashes dos dois APKs. A falta de imagem oficial compatível em API 26 fica separada. O download, quando existir, contém o APK experimental, não a sonda nem a chave. Falha ao reter o arquivo não apaga os recibos de teste. O caminho assinado legado, o upgrade da `.8` e a distribuição estável continuam separados e não são acionados por esses marcadores.
+A saída de cada fase fica no log e no resumo do job, sem logcat ou Gradle brutos. O artefato privado e temporário exige `[tama-android-qa-artifact]`, as duas fases completas em API 35, os oito casos de provedor, os quatro casos P21 e a releitura dos hashes dos dois APKs. A falta de imagem oficial compatível em API 26 fica separada. O download, quando existir, contém o APK experimental, não a sonda nem a chave. Falha ao reter o arquivo não apaga os recibos de teste. O caminho assinado legado, o upgrade da `.8` e a distribuição estável continuam separados e não são acionados por esses marcadores.
 
 ## 1. Entrada e ambiente para o executor
 
@@ -62,7 +62,7 @@ cd tama-qa
 bash scripts/android/tama-local-qa.sh run "$SOURCE"
 ```
 
-A entrada exige `HEAD` igual ao SHA informado, checkout limpo e ausência de ADB/configuração particular. Roda `preflight all`, um `build`, `clean35` e `focus35` completo, sem misturar recibos. `private_result_dir` contém `resultado.txt` (fonte, árvore e saídas por fase), `recibos.md` e logs locais por etapa. O portão exige o manifesto revalidado nas duas fases, hashes instalados do app e da sonda, SSE/403/reabertura na MainActivity, todos os focos e etapas específicas de cartão/Room, Stop, retry e custo. Exit zero do comando filho sem esses recibos não conta. API 26 é separada: falta de imagem oficial ou de arm64 não resulta em PASS, e uma falha inesperada nessa fase não apaga os recibos API 35.
+A entrada exige `HEAD` igual ao SHA informado, checkout limpo e ausência de ADB/configuração particular. Roda `preflight all`, um `build`, `clean35` e `focus35` completo, sem misturar recibos. `private_result_dir` contém `resultado.txt` (fonte, árvore e saídas por fase), `recibos.md` e logs locais por etapa. O portão exige o manifesto revalidado nas duas fases, hashes instalados do app e da sonda, SSE/403/reabertura na MainActivity, os quatro casos P21 e os demais focos. Exit zero do comando filho sem esses recibos não conta. API 26 é separada: falta de imagem oficial ou de arm64 não resulta em PASS, e uma falha inesperada nessa fase não apaga os recibos API 35.
 
 Para repetir as duas fases sem montar, use `bash scripts/android/tama-local-qa.sh run "$SOURCE" "$QA_BUILD_DIR"` no checkout original da montagem, com seus insumos nativos preservados. Não copie só o APK; a auditoria também exige a sonda e o Alpine de entrada. Cada tentativa ganha um diretório privado. `apk_delivery=NOT_PERFORMED` continua mesmo com aprovação. Não há publicação, upload ou cópia da chave.
 
@@ -75,7 +75,7 @@ bash "$qa" build                        # executar só se o preflight BUILD pass
 # Copie o caminho private_build_dir=... impresso pelo comando, só na VM:
 QA_BUILD_DIR=/caminho/privado/da/montagem
 bash "$qa" run "$QA_BUILD_DIR" clean35  # MainActivity, SSE, 403, Room e reabertura
-bash "$qa" run "$QA_BUILD_DIR" focus35  # oito provider, dez browser, dois editor, três Pip
+bash "$qa" run "$QA_BUILD_DIR" focus35  # oito provider, quatro P21, dez browser, dois editor, três Pip
 # Só se a imagem oficial/API 26 for compatível; não substitui nenhum teste acima.
 bash "$qa" run "$QA_BUILD_DIR" api26
 # Um reteste de provedor, sempre relendo o selo de ambos os APKs:
@@ -95,6 +95,7 @@ bash "$qa" run "$QA_BUILD_DIR" focus35 provider-429-stop
 | Build/identidade | `tama-integration-evidence/candidate.txt`, `handoff-status.txt` | SHA, tamanho, versão, ABI, cert, payload/probe separados; `delivery=forbidden`. |
 | Instalação e reabertura API 35 | `smoke-api35.txt`, `clean-api35.txt`, `clean-probe-api35.txt`, `reopen-api35.txt` em `tama-integration-evidence/` | MainActivity real, `checkpoints=12/12`, 8 contrastes, 0 marcadores crash/ANR; `LOOPBACK_STREAM_PARTIAL PASS` antes do final, histórico no segundo POST; `LOOPBACK_403_PREVIOUS_REPLY_UNCHANGED PASS`, sem linha nova de assistente. O runner comprova PID ativo antes de `am force-stop` e sua saída. Outro PID relê Room, resposta e estado do Pip; `http_403_history_reopened=pass`, sem limpar ou reinstalar. O SHA do app é relido depois da reabertura. |
 | Focos API 35 | `tama-reference-evidence/device.log`, `functional-receipt.txt`, recibos `browser-*.log`, `reference-*.log`, `pip-*.log` e `provider-*.log` | Dois hashes instalados, launcher/bootstrap bem-sucedidos, `browser=10/10; editor=2/2; habitat=3/3` e `provider=8/8`, sem marcador de crash/ANR e cerca ainda ativa. HTML/redirect/404/vazio/timeout/Stop/aba antiga devem produzir o efeito e o texto certos. Nos positivos, conferir JSON correlacionado, pixels e recibo `*_ROOM`. Em `browser-stop`, o reload da mesma URL deve negar leitura antes/depois de Stop e só ler o corpo novo após nova navegação; fila #1/#2 com consentimento individual, zero POST na recusa; não reescrever originais. As telas de foco usam a MainActivity como host de Compose, não substituem a jornada da MainActivity normal. |
+| P21, dentro de `focus35` | `tama-reference-evidence/p21-receipt.txt`, `p21-*.log` e `device.log` | Quatro casos no par selado, cada um com todas as etapas. Reabertura com processo distinto e portas ADB vazias antes/depois do grupo. O `functional-receipt.txt` de outros focos sozinho não serve. |
 | API 26 | `tama-integration-evidence/api26.txt` e, se compatível, `smoke-api26.txt`, `reopen-api26.txt` | Critério de ABI antes da instalação; smoke completo só se o mesmo APK relido passou. Um guest que só inicializou gera recibo de infraestrutura, não de Android Test. |
 | Abortos e mídia | `tama-reference-boot.log`, `tama-android-26-boot.log`, `handoff-status.txt`; `api35-{habitat,stream,reopened}.png` só se realmente copiadas | Registre a etapa, o exit e o que ficou sem resultado. PNG ou vídeo exige revisão visual de privacidade, não só CRC. Não envie logcat/instrumentação brutos, caminhos/serial, chaves, corpos de rede, `.apk`, `.jks` ou XMLs não revisados. |
 
@@ -130,10 +131,37 @@ custo zero. O cliente OpenAI real no JVM, com stubs Android, separa timeout depo
 os timeouts do app. Os recortes de Retry/Resume e SQLite host não cobrem todo o fluxo de retry manual,
 rotação, morte no meio de commit de ferramentas ou confirmação de efeitos remotos.
 
+### Quatro focos P21, ainda `NOT_RUN` no Android
+
+A sonda `ScheduledRoutineInstrumentedTest` integra só o `focus35` completo da pista descartável,
+depois dos casos de provedor e antes da ponte PyPI. Usa a mesma instalação de `-poco-qa-local` e
+sonda, com IPv4 e IPv6 limitados a loopback, sem porta ADB reversa/forward, conta ou chave real.
+O runner concede alarme exato e notificação somente no guest descartável já cercado. O kit
+selado em `0e78619` não contém este delta; não reaproveite seu par ou seus recibos para P21.
+Use a revisão exclusiva do P21 sobre `0e78619`, com `source` e `tree` conferidos no `ORIGEM.txt` do
+kit do P21. Ela não inclui os rascunhos de P17/P22. O kit restaura a fonte e o `proot` pinado, não um
+APK. Devolva `resultado.txt` e `recibos.md` do mesmo `private_result_dir`, mais `candidato.txt` se
+houver, somente após revisar os arquivos. Não envie APKs, chaves ou logs brutos.
+
+| Caso | Critério de aceite da sonda |
+|---|---|
+| `p21-once` | Entrega pelo `AlarmManager` no relógio real do guest, sem Activity retomada. O log do receiver confirma `finish()` antes do terminal SSE, com FGS comprovado na notificação do sistema. ONCE se desabilita, um POST e histórico do mesmo horário, `NewSession` com vínculo e marca próprios, outro chat intacto. Preview e destino checados na notificação real (`PendingIntent` existente, componente e URI), sem simular toque. Cópia repetida não altera o resultado. |
+| `p21-reopen` | Para o processo e usa outro PID sem reinstalar nem limpar dados. Confere o mesmo ID de sessão, as mesmas linhas Room, histórico, modelo e marca, sem provedor/consentimento ativo. Não é reboot do guest. |
+| `p21-daily` | Edição troca o alarme; pausa cancela o alarme da segunda rotina. Entregas antigas injetadas por broadcast são **controles negativos**, não prova de alarme positivo. Dois horários DAILY realmente entregues, inclusive o do rearme após veto. No veto: zero POST, zero linha nova e zero fila, rascunho e meta intactos. Após permitir a fixture, só a resposta própria atualiza a meta de teste. |
+| `p21-stop` | Fila textual espera o alarme e sai sem sua marca ou contexto de rotina. Stop local com ID incompatível é recusado; Stop local da fila não altera histórico/aviso do alarme. Separadamente, o `HubClient` recebe `stop {call}` por WebSocket loopback, recusa outro remetente e devolve `cancelled` no próprio task, sem parar alarme/fila. |
+
+O portão pede `p21-receipt.txt` com os dois hashes instalados, quatro resultados JUnit de um teste cada,
+`p21-*-steps.log` com pares de etapas exatos, `p21_process_stop=pass` e `p21_loopback_ports=pass`.
+Logs brutos, PIDs, sessões e corpos não entram no resumo. O reteste provider-only e o caminho
+assinado legado não rodam P21. O Stop socket cobre `call` com dispositivos sintéticos, não a trilha
+persistente autenticada (`turn_id`), relay externo ou outro aparelho. Retry/timeout de agenda têm
+recortes no host, não esta sonda. Nada aqui promete exatamente uma vez no provedor, estorno de
+requisição, reboot/Doze completo, aprovação de tarefa Java, P38 ou instalação no POCO.
+
 ### Triagem e correções num executor autorizado
 
 1. `source.sha` e `handoff-status.txt`: confirme `source`, `app_sha256`, `probe_sha256` em `tama-integration-evidence/`. Um `blocked=…` antes do install é ambiente/identidade, não falha de produto. Se precisar conferir o selo à parte, use `sha256sum "$QA_BUILD_DIR"/{candidate.apk,guest-androidTest.apk}` e `"$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$QA_BUILD_DIR/candidate.apk"` na VM.
-2. Se a etapa limpa falhar, use `clean35` depois de corrigir; se só um dos oito focos de provedor falhar, use `focus35 "$CASO"` com um dos nomes acima. Esse seletor não liga a ponte PyPI, não roda navegador/editor/Pip e emite `provider-only-receipt.txt` para o único caso (não gera `functional-receipt.txt`). Para os outros focos de UI use o grupo `focus35`; preserve os recibos que efetivamente rodaram. Não invoque a instrumentação com ADB fora do runner isolado.
+2. Se a etapa limpa falhar, use `clean35` depois de corrigir; se só um dos oito focos de provedor falhar, use `focus35 "$CASO"` com um dos nomes acima. Esse seletor não liga a ponte PyPI, não roda P21/navegador/editor/Pip e emite `provider-only-receipt.txt` para o único caso (não gera `functional-receipt.txt`). Para P21 e os outros focos use o grupo `focus35` completo; preserve os recibos que efetivamente rodaram. Não invoque a instrumentação com ADB fora do runner isolado.
 3. Erro de Kotlin/Room, contador, modelo ou renderização: devolva o ponto/fase, método/linha, código de saída, os dois digests e o mínimo de frames sintéticos revisados. Não envie dumps ou bodies. Corrija na mesma PR, monte novo APK e nova sonda, audite e repita as regressões afetadas. Registre explicitamente as não repetidas no novo SHA; não componha um PASS do pacote novo com recibos de outro.
 
 ### Verificações reproduzíveis fora do guest

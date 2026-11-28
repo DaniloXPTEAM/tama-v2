@@ -60,7 +60,7 @@ expect_failure missing-witness io.github.nanomuse.hub.HeadlessFixtureHostTest aS
 # A result with the right id but wrong name must not be paired with the call.
 python3 "$HOST/prepare_serialization.py" "$OUT/serialization"
 cp "$MAIN/io/github/nanomuse/hub/HeadlessTurn.kt" "$OUT/no-pairing.kt"
-mutate "$OUT/no-pairing.kt" 'if (remaining[id] != name) { fail(); return }' 'if (false) { fail(); return }'
+mutate "$OUT/no-pairing.kt" 'if (remaining[id] != name) { fail(); return null }' 'if (false) { fail(); return null }'
 compile "$OUT/no-pairing.jar" "$MAIN/com/openminis/app/data/db/MessageEntity.kt" \
     "$MAIN"/ai/tama/router/{ReferenceEditIntent,ShortcutParser}.kt \
     "$MAIN/com/openminis/app/data/model/AgentContentPart.kt" "$MAIN/ai/tama/tools/BrowserFollowThrough.kt" \

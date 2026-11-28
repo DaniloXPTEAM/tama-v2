@@ -3,7 +3,15 @@
 All notable changes to nanoMuse. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/). Unreleased changes are on `main`.
 
 ## [Unreleased]
+- Kept the reply preview and Stop feedback for queued Android Test chat messages separate from the alarm that ran before them.
+- Made Android Test alarm prompts report only their own saved reply. A refused alarm no longer queues a chat message or leaves a routine mark for someone else's turn.
+- Kept Android Test alarm retries from reporting another chat turn's reply. Refused, stopped or unfinished retries no longer appear as successful runs.
+- Made Android Test skip an alarm run if its model-cost settings changed before it reached the chat, and show the refusal in the run history.
+- Made Android Test check each armed routine alarm before dispatch, so repeated or superseded deliveries do not start another run.
+- Separated Android Test routine alarms whose old request codes matched, so pausing or deleting one does not cancel the other's alarm.
+- Kept Android Test routine completions from undoing a concurrent deletion or pause, and kept run history when saving an edited routine.
 - Added a local command to check the same Android Test APK pair in two disposable guests, without GitHub Actions or upload.
+- Added Android Test routine probes for alarm delivery, foreground service, persisted history, cost veto and loopback Hub Stop. The full API 35 QA gate requires their receipts for the same app and probe APKs.
 - Kept Android Test chat errors with the turn that produced them. A failed request without a saved reply no longer marks an earlier answer.
 - Blocked retries that use a revoked cost grant in Android Test, even after a later opt-in. Kept a reply attributed to the model that received its request.
 - Required a confirmed document before Android Test can use extracted browser text. A stopped or failed load no longer reuses the previous page as evidence.

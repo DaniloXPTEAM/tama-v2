@@ -242,6 +242,51 @@ PY
 base=io.github.nanomuse.isolated
 target=ai.tama.assistant.tamav2test
 
+# Local full focus only. The legacy signed lane and provider-only retry keep
+# their old scopes. No external relay or temporary ADB tunnel for these cases.
+run_p21_routines() (
+    . scripts/android/tama-qa-evidence.sh || exit 1
+    local reverse forwards pid
+    fail=0
+    no_p21_ports() {
+        reverse=$(adb_guest reverse --list 2>/dev/null) &&
+            forwards=$(timeout 6 adb forward --list 2>/dev/null) &&
+            [[ -z $reverse && -z $forwards ]] && check_fence
+    }
+    p21_test() {
+        run_test "$target" "$base.ScheduledRoutineInstrumentedTest#$2" "$1" -e tama_p21_routines true || return 1
+        copy_evidence "$target" "$1-steps.log" && [[ "$fail" == 0 ]]
+    }
+    no_p21_ports || exit 1
+    # Explicitly grant only on this fresh, already fenced API 35 guest. The
+    # probe requires exact alarms; an inexact fallback isn't precise evidence.
+    adb_guest shell appops set "$target" SCHEDULE_EXACT_ALARM allow > "$raw/p21-alarm-op.log" 2>&1 || exit 1
+    adb_guest shell pm grant "$target" android.permission.POST_NOTIFICATIONS > "$raw/p21-notify-grant.log" 2>&1 || exit 1
+    p21_test p21-once onceAlarmHandsOffAndNotifiesForItsOwnNewChat || exit 1
+
+    # Instrumentation can finish its own process. Re-launch only if needed
+    # so there is a live process to stop; never clear data or reinstall.
+    pid=$(adb_guest shell pidof "$target" | tr -d '\r') || pid=''
+    if [[ -z $pid ]]; then
+        adb_guest shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
+            -n "$target/com.openminis.app.MainActivityIconAuto" > "$raw/p21-relaunch.log" 2>&1 || exit 1
+        grep -qx 'Status: ok' "$raw/p21-relaunch.log" || exit 1
+        pid=$(adb_guest shell pidof "$target" | tr -d '\r') || exit 1
+    fi
+    [[ $pid =~ ^[1-9][0-9]*$ ]] || exit 1
+    adb_guest shell am force-stop "$target" > "$raw/p21-force-stop.log" 2>&1 || exit 1
+    pid=$(adb_guest shell "pidof $target || true" | tr -d '\r') || exit 1
+    [[ -z $pid ]] || exit 1
+    echo 'p21_process_stop=pass' >> "$out/device.log"
+    p21_test p21-reopen reopensOnceHistoryRoomAndWakeInAnotherProcess || exit 1
+    p21_test p21-daily editsAndCancelsStaleAlarmsAndRearmsDailyAfterVeto || exit 1
+    p21_test p21-stop socketStopAndLocalQueueDoNotTakeTheAlarmTurn || exit 1
+    no_p21_ports || exit 1
+    echo 'p21_loopback_ports=pass' >> "$out/device.log"
+    p21_cases_passed "$out" || exit 1
+    printf 'p21=4/4; app_sha256=%s; probe_sha256=%s\n' "$TAMA_EVAL_SHA256" "$TAMA_LOCAL_QA_PROBE_SHA256" > "$out/p21-receipt.txt"
+)
+
 # Only a browser test can open one temporary reverse port.
 # IPv4/IPv6 guest fences stay installed; no provider credentials or general proxy.
 run_public_browser() (
@@ -375,6 +420,10 @@ case "$suite" in
                         "$provider_focus" "$TAMA_EVAL_SHA256" "$TAMA_LOCAL_QA_PROBE_SHA256" > "$out/provider-only-receipt.txt"
                 fi
                 exit "$fail"
+            fi
+            if ! run_p21_routines; then
+                echo '::error title=P21 Android QA::Missing handoff, process reopen, schedule or Stop evidence.'
+                fail=1
             fi
         fi
         run_test "$target" "$base.BrowserChatInstrumentedTest#explicitUrlReturnsPageTextInChat" browser-loopback

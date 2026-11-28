@@ -23,6 +23,8 @@ import ai.tama.media.ConversationImages
 import ai.tama.router.ReferenceEditIntent
 import ai.tama.router.ImageConversationQuestion
 import ai.tama.router.Shortcut
+import ai.tama.scheduled.TestRoutinePrompt // nanoMuse: scope a fresh alarm prompt to its own setup and stream.
+import ai.tama.scheduled.TestRoutineRetry // nanoMuse: anchor unattended replay to an existing row.
 import ai.tama.tools.BrowserFollowThrough
 import com.openminis.app.tools.VisionGroupResolver
 import com.openminis.app.browser.BrowserTabPool
@@ -112,6 +114,7 @@ import com.openminis.app.service.SessionActivityTracker
 import com.openminis.app.service.SessionConcurrencyManager
 import kotlin.coroutines.EmptyCoroutineContext // nanoMuse: scoped provider dispatch guards
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -1205,12 +1208,13 @@ class ChatViewModel(
 
     // nanoMuse: publish the child before starting it and keep it under the setup job.
     private fun nmLaunchStream(
-        scope: kotlinx.coroutines.CoroutineScope,
-        block: suspend kotlinx.coroutines.CoroutineScope.() -> Unit,
+        scope: CoroutineScope,
+        routine: TestRoutinePrompt? = null, // nanoMuse: owned provenance without a shared session pin.
+        block: suspend CoroutineScope.() -> Unit,
     ): Job = ai.tama.chat.ChatSetupLaunch.launchStream(
-        scope = scope,
+        scope = if (routine == null) scope else CoroutineScope(scope.coroutineContext + routine.provenance(context, scope.coroutineContext)),
         enabled = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test",
-        onOwner = { streamJob = it },
+        onOwner = { streamJob = it; routine?.ownStream(it) },
         onFinished = ::nmFinishChatStream,
         block = block,
     )
@@ -3993,7 +3997,19 @@ class ChatViewModel(
                 if (!streaming) io.github.nanomuse.sync.ConversationSync.turnEnded(realSessionId.ifEmpty { sessionId })
                 // …and the record hears how it ended, when it ended short (TurnFeedback: a Stop was told at the Stop);
                 // only a turn that ran here counts, not the flag's first value when the chat opens
-                if (!streaming && nmWasStreaming) io.github.nanomuse.ui.feedback.TurnFeedback.turnEnded(realSessionId.ifEmpty { sessionId }, errored = _messages.value.lastOrNull { !it.id.startsWith("nm_auto_image_") }?.let { it.role == "assistant" && !it.error.isNullOrBlank() } == true)
+                if (!streaming && nmWasStreaming) {
+                    val routine = nmRoutinePrompt?.takeIf { it.owns(streamJob) }
+                    if (routine != null) nmRoutinePrompt = null // nanoMuse: do not classify subsequent idle transitions as this run.
+                    // nanoMuse: if a local batch was saved, report its end, not the alarm's.
+                    val alarmOnly = routine != null && routine.queuedTurn == null
+                    val reportFeedback = routine == null || routine.canReportQueuedFeedback()
+                    val tail = if (routine == null) _messages.value else nmRoutineReplyRows(routine)
+                    io.github.nanomuse.ui.feedback.TurnFeedback.turnEnded(
+                        realSessionId.ifEmpty { sessionId },
+                        errored = reportFeedback && tail.lastOrNull { !it.id.startsWith("nm_auto_image_") }?.let { it.role == "assistant" && !it.error.isNullOrBlank() } == true,
+                        preserveArmedRun = alarmOnly, // nanoMuse: this alarm never armed the session.
+                    )
+                }
                 nmWasStreaming = streaming
                 if (!streaming && nmPulledWhileStreaming) {
                     // a breath after the end: the turn's last rows are still being written
@@ -6026,56 +6042,78 @@ class ChatViewModel(
      * (including the assistant response), rebuild agent history, and resend.
      * Mirrors iOS's edit/retry behavior — no duplicate user messages.
      */
-    fun retryFromMessage(messageId: String) {
+    fun retryFromMessage(messageId: String) = nmRetryFromMessage(messageId) // nanoMuse: manual retry keeps its path.
+
+    // nanoMuse: a Test alarm must not take over an active turn or a local draft.
+    internal fun nmRetryRoutine(retry: TestRoutineRetry) {
+        if (!ai.tama.scheduled.TestRoutineWrites.enabled || nmHeadlessReceipt?.pending == true ||
+            !nmRoutineRetryCanTakeChat()) return
+        nmRetryFromMessage(retry.anchor.id, retry)
+    }
+
+    // nanoMuse: a timeout may only stop this replay's setup or its own stream child.
+    internal fun nmCancelRoutineRetry(retry: TestRoutineRetry) {
+        if (retry.owns(streamJob)) nmCancelHeadless(retry.receipt)
+    }
+
+    private fun nmRoutineRetryCanTakeChat(): Boolean = !_isCompacting.value &&
+        pendingSendText == null && _promptQueue.value.isEmpty() && !nmHeadlessHasLocalComposerState()
+
+    private fun nmRetryFromMessage(messageId: String, routine: TestRoutineRetry? = null) {
         if (_isStreaming.value) return
         if (_messages.value.any { it.id == messageId && it.isLocalReferenceEdit }) return // nanoMuse
-        _canResume.value = false
-        _nmContinueAsk.value = null // nanoMuse
+        if (routine == null) {
+            _canResume.value = false
+            _nmContinueAsk.value = null // nanoMuse
+        }
         val messages = _messages.value
         val index = messages.indexOfFirst { it.id == messageId }
         if (index < 0) return
         val message = messages[index]
         // [T-android-tool-autoscroll] Start-of-turn snap — see resume().
-        _forceScrollToBottom.tryEmit(Unit)
+        if (routine == null) _forceScrollToBottom.tryEmit(Unit)
         if (message.role != "user" || message.content.isBlank()) return
 
         val initialProvider = currentProvider
         if (initialProvider == null) {
-            _error.value = context.getString(R.string.nm_chat_no_model) // nanoMuse: where to fix it, in the person's language
+            if (routine == null) _error.value = context.getString(R.string.nm_chat_no_model) // nanoMuse
             return
         }
         val provider: LLMProvider = initialProvider
-        _error.value = null
 
-        // T149: snapshot messages about to be truncated so we can revoke any
-        // memory_write tool blocks they contain. Without this, a retry leaves
-        // the on-disk daily log with entries the user has just rewound past.
-        val deletedMessages = messages.subList(index + 1, messages.size).toList()
+        fun rewindUi() {
+            _error.value = null
+            // T149: snapshot messages about to be truncated so we can revoke any
+            // memory_write tool blocks they contain. Without this, a retry leaves
+            // the on-disk daily log with entries the user has just rewound past.
+            val deletedMessages = messages.subList(index + 1, messages.size).toList()
 
-        // Truncate UI messages: keep up to and including this user message.
-        // T189: if the retried bubble was still in the queued state (manual
-        // retry of a queued message before resumeQueueAfterCancel's grace
-        // window — or fallback when auto-resume is disabled), flip it out of
-        // queued visuals and drop its queue entry so the upcoming send
-        // doesn't double up against a later auto-drain.
-        val retainedHead = messages.subList(0, index + 1).map { m ->
-            if (m.id == messageId && m.isQueued) {
-                m.queuedPromptId?.let { pid ->
-                    _promptQueue.value = _promptQueue.value.filterNot { it.id == pid }
-                }
-                m.copy(isQueued = false, queuedPromptId = null)
-            } else m
+            // Truncate UI messages: keep up to and including this user message.
+            // T189: if the retried bubble was still in the queued state (manual
+            // retry of a queued message before resumeQueueAfterCancel's grace
+            // window — or fallback when auto-resume is disabled), flip it out of
+            // queued visuals and drop its queue entry so the upcoming send
+            // doesn't double up against a later auto-drain.
+            val retainedHead = messages.subList(0, index + 1).map { m ->
+                if (m.id == messageId && m.isQueued) {
+                    m.queuedPromptId?.let { pid ->
+                        _promptQueue.value = _promptQueue.value.filterNot { it.id == pid }
+                    }
+                    m.copy(isQueued = false, queuedPromptId = null)
+                } else m
+            }
+            _messages.value = retainedHead
+            // T-streaming-side-channel: scrub stream deltas pointing at
+            // messages we just truncated so they can't resurface later.
+            val keptIds = retainedHead.mapTo(mutableSetOf()) { it.id }
+            retainStreamFlushStates(keptIds)
+            if (_streamingById.value.isNotEmpty()) {
+                _streamingById.value = _streamingById.value.filterKeys { it in keptIds }
+            }
+
+            revokeMemoryWritesInDeletedMessages(deletedMessages)
         }
-        _messages.value = retainedHead
-        // T-streaming-side-channel: scrub stream deltas pointing at
-        // messages we just truncated so they can't resurface later.
-        val keptIds = retainedHead.mapTo(mutableSetOf()) { it.id }
-        retainStreamFlushStates(keptIds)
-        if (_streamingById.value.isNotEmpty()) {
-            _streamingById.value = _streamingById.value.filterKeys { it in keptIds }
-        }
-
-        revokeMemoryWritesInDeletedMessages(deletedMessages)
+        if (routine == null) rewindUi()
 
         // T145: claim the streaming flag SYNCHRONOUSLY so a rapid second tap
         // (or any concurrent send/retry attempt) is rejected by the entry
@@ -6086,75 +6124,106 @@ class ChatViewModel(
         // then flip the UI to "stopped" while the second job was still running.
         AppLogger.info(TAG_STREAM, "retry _isStreaming=true (sync, sid=$activeSessionId)")
         _isStreaming.value = true
+        val receipt = routine?.receipt
+        if (receipt != null) {
+            nmHeadlessReceipt = receipt // nanoMuse: Stop follows this accepted replay, not the session's last answer.
+            receipt.start()
+        }
 
         // nanoMuse: deletion and Stop own the retry setup, not only its later stream.
-        ai.tama.chat.ChatSetupLaunch.launch(
+        val retryJob = ai.tama.chat.ChatSetupLaunch.launch(
             viewModelScope, activeSessionId,
             enabled = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test",
-            onOwner = { streamJob = it }, onNeverStarted = ::nmIdleWhenOwnerEnds,
+            onOwner = { owner ->
+                routine?.ownSetup(owner)
+                streamJob = owner
+            }, onNeverStarted = ::nmIdleWhenOwnerEnds,
         ) {
-            // If setup throws before the inner streamJob is launched, the
-            // streaming flag would be stuck true forever. Reset on the
-            // unhappy paths; happy path resets in the streamJob's tail.
+            // Only an aborted setup still owns retirement here. A launched child
+            // retires its own stream flag when it finishes.
             var streamLaunched = false
             try {
-            if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") coroutineContext.ensureActive()
-            val sid = realSessionId.takeIf { it.isNotEmpty() } ?: sessionId
-
-            // Find the DB sort_order cutoff for this user message.
-            // UI visible user messages are the N-th user msg with actual text content.
-            // Count which visible user message this is (0-based).
-            val visibleUserIndex = messages.subList(0, index + 1).count { it.role == "user" } - 1
-            val dbMessages = chatRepository.loadMessages(sid)
-            // Walk DB rows, counting visible user messages (those with non-toolResult text)
-            var visibleUserCount = 0
-            var cutoffSortOrder = -1
-            for (entity in dbMessages) {
-                if (entity.role == "user") {
-                    // Check if this user message has visible text (not toolResult-only).
-                    // [T-ios-retry-anchor-synthetic-user] Synthetic user rows the
-                    // agent loop persists WITHOUT a UI bubble — resume()'s
-                    // stop-continue "<system-reminder>" message — must not count,
-                    // or the cutoff anchors one user message too early and the
-                    // retried bubble (plus the whole last turn) is silently
-                    // dropped from the rebuilt history (mirrors the iOS fix).
-                    val hasText = try {
-                        val arr = org.json.JSONArray(entity.partsJson)
-                        (0 until arr.length()).any { i ->
-                            val o = arr.getJSONObject(i)
-                            val v = o.optString("value", "")
-                            o.optString("type") == "text" && v.isNotBlank() &&
-                                !v.trimStart().startsWith("<system-reminder>")
+                if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") coroutineContext.ensureActive()
+                val sid = realSessionId.takeIf { it.isNotEmpty() } ?: sessionId
+                val dbMessages = chatRepository.loadMessages(sid)
+                val cutoffSortOrder = if (routine != null) {
+                    val cutoff = routine.rewindCutoff(sid, dbMessages) ?: return@launch
+                    coroutineContext.ensureActive()
+                    // nanoMuse: don't cut a newer snapshot or a draft added while loading the anchor.
+                    if (_messages.value !== messages || !nmRoutineRetryCanTakeChat() || !nmMayFinishSetup(coroutineContext[Job])) return@launch
+                    _canResume.value = false
+                    _nmContinueAsk.value = null
+                    _forceScrollToBottom.tryEmit(Unit)
+                    rewindUi()
+                    cutoff
+                } else {
+                    // Find the DB sort_order cutoff for this user message.
+                    // UI visible user messages are the N-th user msg with actual text content.
+                    // Count which visible user message this is (0-based).
+                    val visibleUserIndex = messages.subList(0, index + 1).count { it.role == "user" } - 1
+                    // Walk DB rows, counting visible user messages (those with non-toolResult text)
+                    var visibleUserCount = 0
+                    var cutoffSortOrder = -1
+                    for (entity in dbMessages) {
+                        if (entity.role == "user") {
+                            // Check if this user message has visible text (not toolResult-only).
+                            // [T-ios-retry-anchor-synthetic-user] Synthetic user rows the
+                            // agent loop persists WITHOUT a UI bubble — resume()'s
+                            // stop-continue "<system-reminder>" message — must not count,
+                            // or the cutoff anchors one user message too early and the
+                            // retried bubble (plus the whole last turn) is silently
+                            // dropped from the rebuilt history (mirrors the iOS fix).
+                            val hasText = try {
+                                val arr = org.json.JSONArray(entity.partsJson)
+                                (0 until arr.length()).any { i ->
+                                    val o = arr.getJSONObject(i)
+                                    val v = o.optString("value", "")
+                                    o.optString("type") == "text" && v.isNotBlank() &&
+                                        !v.trimStart().startsWith("<system-reminder>")
+                                }
+                            } catch (_: Exception) { true }
+                            if (hasText) {
+                                if (visibleUserCount == visibleUserIndex) {
+                                    cutoffSortOrder = entity.sortOrder + 1
+                                    break
+                                }
+                                visibleUserCount++
+                            }
                         }
-                    } catch (_: Exception) { true }
-                    if (hasText) {
-                        if (visibleUserCount == visibleUserIndex) {
-                            cutoffSortOrder = entity.sortOrder + 1
-                            break
-                        }
-                        visibleUserCount++
                     }
+                    cutoffSortOrder
                 }
-            }
-            if (cutoffSortOrder >= 0) {
-                chatRepository.deleteMessagesAfter(sid, cutoffSortOrder)
-            }
+                if (cutoffSortOrder >= 0) {
+                    chatRepository.deleteMessagesAfter(sid, cutoffSortOrder)
+                }
 
-            // Rebuild agentHistory from remaining DB messages
-            agentHistory.clear()
-            toolLoopDetector.reset()
-            val remaining = chatRepository.loadMessages(sid)
-            for (entity in remaining) {
-                agentHistory.add(entity.toLLMMessage())
-            }
+                // Rebuild agentHistory from remaining DB messages.
+                if (routine == null) {
+                    agentHistory.clear()
+                    toolLoopDetector.reset()
+                }
+                val remaining = chatRepository.loadMessages(sid)
+                if (routine != null) {
+                    coroutineContext.ensureActive()
+                    if (!routine.bindAfterRewind(remaining)) return@launch
+                    agentHistory.clear()
+                    toolLoopDetector.reset()
+                }
+                for (entity in remaining) {
+                    agentHistory.add(entity.toLLMMessage())
+                }
 
-            streamLaunched = runRerunStreamTail(provider, "retryFromMessage")
+                streamLaunched = runRerunStreamTail(provider, "retryFromMessage", receipt)
             } finally {
                 if (!streamLaunched && nmMayFinishSetup(coroutineContext[Job])) { // nanoMuse
                     AppLogger.info(TAG_STREAM, "retry _isStreaming=false (setup aborted)")
                     _isStreaming.value = false
                 }
             }
+        }
+        receipt?.let { owner ->
+            // nanoMuse: an aborted setup or a stopped child cannot certify success.
+            retryJob.invokeOnCompletion { cause -> owner.jobEnded(cause is CancellationException) }
         }
     }
 
@@ -6313,6 +6382,7 @@ class ChatViewModel(
     private suspend fun runRerunStreamTail(
         initialProvider: LLMProvider,
         label: String,
+        headlessRetry: io.github.nanomuse.hub.HeadlessTurn.Receipt? = null, // nanoMuse: only a Test alarm waits for a verified replay.
     ): Boolean {
         var provider = initialProvider
         // Refresh OAuth token if needed
@@ -6369,24 +6439,41 @@ class ChatViewModel(
                             ?: com.openminis.app.data.model.FallbackStrategy.default
                     }
                     val fallbackProviders = buildFallbackProviders(launchedProvider)
+                    // nanoMuse: capture the replay loop's own terminal write before any queue drain.
+                    var retryFailed = false
+                    var retryTerminal: io.github.nanomuse.hub.HeadlessTurn.TerminalAssistant? = null
                     AppLogger.info(TAG_STREAM, "$label runAgentLoop CALL")
                     val handledLocally = runAgentLoop(
                         provider = launchedProvider,
                         promptInput = nmPromptInput,
                         fallbackProviders = fallbackProviders,
                         fallbackStrategy = activeFallbackStrategy,
-                        onTerminalFailure = { SessionActivityTracker.markStreamError(trackedSessionId, trackedTurnId) },
+                        allowQueuedInterruption = headlessRetry == null,
+                        onTerminalFailure = {
+                            retryFailed = true
+                            SessionActivityTracker.markStreamError(trackedSessionId, trackedTurnId)
+                        },
+                        onTerminalAssistantSaved = { id, reason ->
+                            if (headlessRetry != null) retryTerminal = io.github.nanomuse.hub.HeadlessTurn.TerminalAssistant(id, reason)
+                        },
                     )
+                    if (headlessRetry != null) {
+                        coroutineContext.ensureActive()
+                        if (retryFailed || handledLocally || _canResume.value) headlessRetry.fail()
+                        else headlessRetry.complete(chatRepository.loadMessages(trackedSessionId), retryTerminal)
+                    }
                     // Do not strand prompts queued while a local terminal result was pending.
-                    if (handledLocally || _promptQueue.value.any { it.referenceEdit != null }) drainQueuedPrompts(launchedProvider, activeFallbackStrategy) {
+                    if (headlessRetry != null || handledLocally || _promptQueue.value.any { it.referenceEdit != null }) drainQueuedPrompts(launchedProvider, activeFallbackStrategy) {
                         SessionActivityTracker.markStreamError(trackedSessionId, trackedTurnId)
                     }
                     AppLogger.info(TAG_STREAM, "$label runAgentLoop RETURN normal")
                 } catch (e: CancellationException) {
+                    headlessRetry?.requestStop() // nanoMuse: the owning job will settle cancellation.
                     SessionActivityTracker.markReplyIncomplete(trackedSessionId, trackedTurnId) // nanoMuse
                     AppLogger.info(TAG_STREAM, "$label runAgentLoop CANCELLED")
                     Log.d(TAG, "Agent loop cancelled")
                 } catch (e: Exception) {
+                    headlessRetry?.fail() // nanoMuse: an exception cannot turn a partial replay into success.
                     logTurnFailure("$label runAgentLoop EXCEPTION ${e.javaClass.simpleName}: ${e.message}",
                         "Agent loop error ($label)", e)
                     setInlineError(e) // nanoMuse: preserve the failing call's diagnostic
@@ -6412,6 +6499,7 @@ class ChatViewModel(
                     AppLogger.info(TAG_STREAM, "$label streamJob FINALLY exit")
                 }
             } catch (e: CancellationException) {
+                headlessRetry?.requestStop() // nanoMuse: a cancelled slot wait did not run the replay.
                 AppLogger.info(TAG_STREAM, "$label streamJob CANCELLED waiting for slot")
                 Log.d(TAG, "Cancelled while waiting for concurrency slot")
             }
@@ -6948,6 +7036,7 @@ class ChatViewModel(
     private suspend fun drainQueuedPrompts(
         provider: LLMProvider,
         fallbackStrategy: com.openminis.app.data.model.FallbackStrategy,
+        routinePrompt: TestRoutinePrompt? = null, // nanoMuse: local batches following a verified alarm.
         onTerminalFailure: () -> Unit,
     ) {
         while (_promptQueue.value.isNotEmpty()) {
@@ -7010,6 +7099,10 @@ class ChatViewModel(
                 bodyPartsJson = drainPaste?.partsJson,
             )
             val queuedRow = chatRepository.appendMessage(sid, "user", userPartsJson) // nanoMuse: identify the saved batch.
+            if (routinePrompt != null) { // nanoMuse: no handoff for an unpersisted batch or a queued reference edit.
+                kotlin.coroutines.coroutineContext.ensureActive()
+                routinePrompt.queuedTurnSaved(_messages.value.lastOrNull { it.role == "assistant" }?.id)
+            }
             // nanoMuse: count only queued person messages, after persistence, without their text.
             io.github.nanomuse.pet.PetEvents.queuedChats(context, queuedRow.id, queued.map {
                 io.github.nanomuse.pet.PetQueuedOrigin(it.id, it.petGeneration)
@@ -7100,6 +7193,7 @@ class ChatViewModel(
 
     // nanoMuse: cancellation targets the receipt belonging to the current stream.
     private var nmHeadlessReceipt: io.github.nanomuse.hub.HeadlessTurn.Receipt? = null
+    private var nmRoutinePrompt: TestRoutinePrompt? = null // nanoMuse: timeout/Stop also require the alarm's job.
 
     // nanoMuse: a remote prompt must not consume a person's unsent media, paste or edit.
     private fun nmHeadlessHasLocalComposerState(): Boolean =
@@ -7107,14 +7201,34 @@ class ChatViewModel(
             (_attachments.value.isNotEmpty() || _pastedTexts.value.isNotEmpty() ||
                 _editingMessageId.value != null || _hasInjectedShareContent.value)
 
+    private fun nmHeadlessCanTakeChat(text: String): Boolean =
+        !_isStreaming.value && !_isCompacting.value && nmHeadlessReceipt?.pending != true &&
+            text.isNotBlank() && !nmHeadlessHasLocalComposerState()
+
     // nanoMuse: persistent remote turns must start now and own their saved user row.
     internal fun nmSendHeadless(text: String, receipt: io.github.nanomuse.hub.HeadlessTurn.Receipt) {
-        if (_isStreaming.value || _isCompacting.value || nmHeadlessReceipt?.pending == true ||
-            text.isBlank() || nmHeadlessHasLocalComposerState()) return
-        if (checkContextBeforeSend() == PreSendContextAction.ASK_USER) return
+        if (!nmHeadlessCanTakeChat(text) || checkContextBeforeSend() == PreSendContextAction.ASK_USER) return
         // Auto-compaction still runs in the normal outgoing-request guard. Do not
         // enqueue or leave a prompt for a later dialog after reporting refusal.
         sendMessage(text, skipContextCheck = true, headless = receipt)
+    }
+
+    // nanoMuse: a new Test alarm has no right to a local draft, parked send or queued edit.
+    internal suspend fun nmAwaitRoutineSessionLoaded() { sessionLoaded.first { it } }
+
+    private fun nmRoutinePromptCanTakeChat(routine: TestRoutinePrompt): Boolean =
+        ai.tama.scheduled.TestRoutineWrites.enabled && sessionLoaded.value && activeSessionId == routine.sessionId &&
+            _inputText.value.isEmpty() && pendingSendText == null && _promptQueue.value.isEmpty()
+
+    internal fun nmSendRoutinePrompt(text: String, routine: TestRoutinePrompt) {
+        if (!nmRoutinePromptCanTakeChat(routine) || !nmHeadlessCanTakeChat(text) ||
+            checkContextBeforeSend() == PreSendContextAction.ASK_USER) return
+        sendMessage(text, skipContextCheck = true, headless = routine.receipt, routinePrompt = routine)
+    }
+
+    internal fun nmCancelRoutinePrompt(routine: TestRoutinePrompt) {
+        val owner = streamJob
+        if (owner?.isActive == true && routine.owns(owner)) nmCancelHeadless(routine.receipt)
     }
 
     // nanoMuse: an expired wait cannot cancel a later local or remote turn.
@@ -8088,22 +8202,25 @@ class ChatViewModel(
     }
 
     // nanoMuse: the result's goal event belongs to this exact tracker job, not a replacement.
-    private suspend fun nmAfterTurn() {
+    private suspend fun nmAfterTurn(routinePrompt: TestRoutinePrompt? = null, verifiedReply: String? = null) {
         val petGeneration = nmPetGenerationForJob(kotlin.coroutines.coroutineContext[Job])
-        val sid = realSessionId.ifEmpty { sessionId }
+        val sid = routinePrompt?.sessionId ?: realSessionId.ifEmpty { sessionId }
         // Goal blocks in the reply just finished, and the turn budget of any
         // prompt addendum, are settled first — they apply to every session.
-        io.github.nanomuse.chat.SessionAddenda.onTurnFinished(sid)
+        io.github.nanomuse.chat.SessionAddenda.onTurnFinished(
+            sid, exceptTag = if (routinePrompt != null) io.github.nanomuse.chat.RoutineWakes.ADDENDUM_TAG else null,
+        )
         nmAllowanceHeadsUp()
         // Only the reply this turn produced: a turn that failed before its own assistant
         // message existed leaves the previous reply as the last one, with the error pinned on
         // it, and a feed run that read that reply wrote yesterday's posts again under today's
         // date (#637). The reply counts when it follows the turn's user message and carries
         // no error.
-        val reply = nmReplyOfThisTurn()
+        val reply = if (routinePrompt == null) nmReplyOfThisTurn() else verifiedReply
         reply?.let { text ->
             io.github.nanomuse.goals.GoalFlow.afterTurn(context, sid, text, petGeneration) // nanoMuse: bind the completed goal to this run.
-            io.github.nanomuse.feed.FeedFlow.afterTurn(context, sid, text)
+            // nanoMuse: the verified alarm worker uses the same terminal text for its own Feed notice.
+            if (routinePrompt == null) io.github.nanomuse.feed.FeedFlow.afterTurn(context, sid, text)
         }
         val fc = nmFirstConversation
         if (!fc.isBoundTo(sid)) return
@@ -8144,6 +8261,7 @@ class ChatViewModel(
         skipContextCheck: Boolean,
         headless: io.github.nanomuse.hub.HeadlessTurn.Receipt? = null,
         petGeneration: Long? = null, // nanoMuse: null means an automated prompt, not a person.
+        routinePrompt: TestRoutinePrompt? = null, // nanoMuse: no session-wide wake for this send.
     ) {
         // [T-android-paste-mediaref] `[Pasted#N]` markers are NOT expanded here
         // any more.
@@ -8175,6 +8293,7 @@ class ChatViewModel(
         // A composer change since the first headless check must not be consumed
         // or used as an edit by this remote turn.
         if (parallelHeadless && nmHeadlessHasLocalComposerState()) return
+        if (routinePrompt != null && !nmRoutinePromptCanTakeChat(routinePrompt)) return // nanoMuse
         // T180: allow attachments-only sends (no caption). Mirrors iOS, where
         // an empty text + non-empty attachments still produces a valid user
         // message. Without this an image-only "look at this" send dropped.
@@ -8279,6 +8398,7 @@ class ChatViewModel(
         AppLogger.info(TAG_STREAM, "send _isStreaming=true (sync, sid=$activeSessionId)")
         _isStreaming.value = true
         nmHeadlessReceipt = headless // nanoMuse: a local turn replaces the previous receipt.
+        nmRoutinePrompt = routinePrompt
         headless?.start() // nanoMuse: record acceptance before asynchronous setup can finish.
 
         // [T-android-thinking-indicator-linger] Invariant sweep: a fresh send
@@ -8310,7 +8430,7 @@ class ChatViewModel(
         val headlessJob = ai.tama.chat.ChatSetupLaunch.launch(
             viewModelScope, activeSessionId,
             enabled = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test",
-            onOwner = { streamJob = it },
+            onOwner = { streamJob = it; routinePrompt?.ownSetup(it) },
             onNeverStarted = { owner -> viewModelScope.launch {
                 if (streamJob === owner) {
                     if (headless == null && _inputText.value.isEmpty()) _inputText.value = text // nanoMuse: a remote prompt is not the person's draft.
@@ -8331,6 +8451,7 @@ class ChatViewModel(
                 requireNotNull(coroutineContext[Job]) else null
             val activeSessionId = ensureSession(promotionOwner)
             if (promotionOwner != null) coroutineContext.ensureActive()
+            if (routinePrompt != null && routinePrompt.sessionId != activeSessionId) return@launch // nanoMuse
 
             // nanoMuse: refuse a stale manual OAuth client before truncating an edit,
             // consuming attachments or writing the person's message. Automatic mode
@@ -8384,7 +8505,9 @@ class ChatViewModel(
             }
             headless?.saved(persistedUser.id) // nanoMuse: publish identity only after persistence.
             io.github.nanomuse.sync.ConversationSync.sent(activeSessionId) // nanoMuse: the person's line reaches the other devices at send (C8), then "working" (C9)
-            io.github.nanomuse.chat.RoutineWakes.claim(activeSessionId, persistedUser.id) // nanoMuse: a routine's prompt is marked as such on its row
+            // nanoMuse: bind the verified wake to this row before capturing the system prompt.
+            val routineFraming = routinePrompt?.markSaved(context, persistedUser)
+            if (routinePrompt == null) io.github.nanomuse.chat.RoutineWakes.claim(activeSessionId, persistedUser.id)
             // nanoMuse: only a person's saved line counts, not a scheduled or headless prompt.
             petChatGeneration?.let { generation ->
                 io.github.nanomuse.pet.PetEvents.chat(context, persistedUser.id, generation)
@@ -8481,11 +8604,11 @@ class ChatViewModel(
 
             // nanoMuse: capture the session once; prefix and profile follow the actual provider.
             // nanoMuse: rebuild the provider-specific prefix for each actual request.
-            val nmPromptInput = nmCapturePromptInput()
+            val nmPromptInput = nmCapturePromptInput(routineFraming)
 
             // Start agent loop with fallback. _isStreaming was set synchronously at top.
             if (promotionOwner != null) coroutineContext.ensureActive()
-            nmLaunchStream(this) { // nanoMuse: retain the setup as the child's parent.
+            nmLaunchStream(this, routinePrompt) { // nanoMuse: retain the setup as the child's parent.
                 AppLogger.info(TAG_STREAM, "send streamJob ENTER sid=$activeSessionId")
                 try {
                     // [T-STALL-DIAG] Snapshot BEFORE the (possibly blocking)
@@ -8544,16 +8667,27 @@ class ChatViewModel(
                         )
                         AppLogger.info(TAG_STREAM, "send runAgentLoop RETURN normal")
                         // nanoMuse: settle this turn before draining unrelated queued prompts.
-                        if (headless != null) {
+                        if (routinePrompt != null) {
+                            coroutineContext.ensureActive()
+                            val terminalText = if (headlessLoopFailed || handledLocally) {
+                                routinePrompt.receipt.fail()
+                                null
+                            } else {
+                                val savedRows = chatRepository.dao.loadMessages(activeSessionId)
+                                coroutineContext.ensureActive()
+                                routinePrompt.finish(savedRows, headlessTerminal)
+                            }
+                            nmAfterTurn(routinePrompt, terminalText) // nanoMuse: never parse partial or unrelated UI text.
+                        } else if (headless != null) {
                             val strictFailure = headlessLoopFailed &&
                                 com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test"
                             if (strictFailure || _canResume.value || !_messages.value.lastOrNull { it.role == "assistant" }?.error.isNullOrBlank()) headless.fail()
                             else headless.complete(chatRepository.dao.loadMessages(activeSessionId), headlessTerminal) // nanoMuse: strict receipts require this witness.
                         }
-                        if (!handledLocally) nmAfterTurn() // model-specific completion hooks
+                        if (routinePrompt == null && !handledLocally) nmAfterTurn() // model-specific completion hooks
                         // Drain any prompts the user queued while this loop was running.
                         // Skipped on cancel: cancelled job won't reach here.
-                        drainQueuedPrompts(provider, activeFallbackStrategy) {
+                        drainQueuedPrompts(provider, activeFallbackStrategy, routinePrompt = routinePrompt) { // nanoMuse: the saved batch owns its own UI outcome.
                             SessionActivityTracker.markStreamError(trackedSessionId, trackedTurnId)
                         }
                         AppLogger.info(TAG_STREAM, "send drainQueuedPrompts RETURN")
@@ -8580,7 +8714,7 @@ class ChatViewModel(
                         // the stream has already flushed its last delta.
 
                         try {
-                            finishTrackedReply(trackedSessionId, trackedTurnId)
+                            finishTrackedReply(trackedSessionId, trackedTurnId, routine = routinePrompt) // nanoMuse: only the current turn's visible text.
                         } finally {
                             SessionConcurrencyManager.releaseSlot(trackedSlot)
                         }
@@ -14062,9 +14196,9 @@ class ChatViewModel(
     }
 
     // nanoMuse: retries and fallbacks derive their prompt from this exact session snapshot.
-    private fun nmCapturePromptInput(): PromptProfiles.Input {
+    private fun nmCapturePromptInput(routineFraming: String? = null): PromptProfiles.Input {
         var snapshot: PromptProfiles.Input? = null
-        buildSystemPrompt(onSnapshot = { snapshot = it })
+        buildSystemPrompt(onSnapshot = { snapshot = it }, routineFraming = routineFraming)
         return checkNotNull(snapshot)
     }
 
@@ -14072,6 +14206,7 @@ class ChatViewModel(
     private fun buildSystemPrompt(
         onSnapshot: ((ai.tama.chat.PromptProfiles.Input) -> Unit)? = null,
         onMeasured: ((List<PromptSize.Measure<PromptSize.Section>>, Boolean?) -> Unit)? = null,
+        routineFraming: String? = null, // nanoMuse: captured from the owning alarm, not from session addenda.
     ): String? {
         // Cache-friendly layout: keep `base` byte-stable by stripping out anything
         // that varies per request, then append a "Runtime context" suffix at the
@@ -14179,7 +14314,9 @@ class ChatViewModel(
             PromptSize.Section.NAMING to namingAddendum,
             PromptSize.Section.MEDIA to io.github.nanomuse.media.MediaModels.promptParagraph(context),
             PromptSize.Section.COMPUTERS to io.github.nanomuse.reach.Computers.promptParagraph(context),
-            PromptSize.Section.SESSION to io.github.nanomuse.chat.SessionAddenda.forPrompt(sessionKey),
+            PromptSize.Section.SESSION to io.github.nanomuse.chat.SessionAddenda.forPrompt(
+                sessionKey, exceptTag = if (routineFraming != null) io.github.nanomuse.chat.RoutineWakes.ADDENDUM_TAG else null,
+            ),
             PromptSize.Section.GOALS to io.github.nanomuse.goals.GoalFlow.systemAddendum(context, sessionKey),
             PromptSize.Section.FEED to io.github.nanomuse.feed.FeedFlow.systemAddendum(context, sessionKey),
             PromptSize.Section.MEMORY_TOOLS to toolListMemoryBullets,
@@ -14187,7 +14324,7 @@ class ChatViewModel(
             PromptSize.Section.GLOBAL_MEMORY to globalMemoryFragment,
             PromptSize.Section.DAILY_MEMORY to dailyMemoryFragment,
             PromptSize.Section.USER_FILE to io.github.nanomuse.sysfiles.UserFile.promptFragment(context),
-        )
+        ) + listOfNotNull(routineFraming?.let { PromptSize.Section.ROUTINE to it })
         // nanoMuse: capture the exact session fragments once; retries derive smaller profiles
         // from this snapshot instead of re-reading memory or rebuilding completed tool results.
         val profileInput = ai.tama.chat.PromptProfiles.Input(identitySection, base, stable, volatile, runtimeContext)
@@ -15312,13 +15449,33 @@ class ChatViewModel(
      * after the stream completes. No-op when no assistant message has
      * content yet (e.g. fail during the very first turn).
      */
-    private fun publishOverlayReplyExcerpt(sessionId: String) {
-        val snapshot = _messages.value
+    private fun publishOverlayReplyExcerpt(sessionId: String, routine: TestRoutinePrompt? = null) {
+        val snapshot = if (routine == null) _messages.value else nmRoutineReplyRows(routine) // nanoMuse
         val text = snapshot.asReversed().firstOrNull { msg ->
             msg.role == "assistant" && msg.content.isNotBlank()
         }?.content
         SessionActivityTracker.publishLastReply(sessionId, text)
     }
+
+    // nanoMuse: neither an empty thinking bubble nor an old reply should become the current excerpt.
+    private fun nmRoutineReplyRows(routine: TestRoutinePrompt): List<ChatMessage> {
+        val messages = _messages.value
+        val user = messages.indexOfLast { it.role == "user" && !it.isQueued }
+        if (user < 0) return emptyList()
+        val queued = routine.queuedTurn
+        val boundary = if (queued == null) {
+            if (messages[user].id != routine.receipt.userId) return emptyList()
+            user
+        } else {
+            // The queued user bubble may predate the alarm's last assistant bubble in the UI.
+            val prior = queued.previousAssistantId?.let { id ->
+                messages.indexOfLast { it.id == id }.takeIf { it >= 0 } ?: return emptyList()
+            } ?: -1
+            maxOf(user, prior)
+        }
+        return messages.subList(boundary + 1, messages.size)
+    }
+
     // nanoMuse: read only this job's still-current tracker run; -1 cannot pay any generation.
     private fun nmPetGenerationForJob(job: Job?): Long {
         val binding = job?.let { nmTrackedLocalRuns.current(it) } ?: return -1L
@@ -15348,26 +15505,28 @@ class ChatViewModel(
         finishStoppedReply(binding, publishReply = false)
     }
 
-    private fun finishStoppedReply(binding: io.github.nanomuse.pet.PetRunBinding?, publishReply: Boolean) {
+    private fun finishStoppedReply(
+        binding: io.github.nanomuse.pet.PetRunBinding?, publishReply: Boolean, routine: TestRoutinePrompt? = null,
+    ) {
         if (binding == null) return
         val (id, turnId) = binding
         SessionActivityTracker.markReplyIncomplete(id, turnId)
         if (SessionActivityTracker.isCurrentRun(id, turnId)) {
-            if (publishReply) publishOverlayReplyExcerpt(id)
+            if (publishReply) publishOverlayReplyExcerpt(id, routine)
             SessionActivityTracker.clearToolRunning(com.openminis.app.service.ToolOutcome.Cancelled)
         }
         SessionActivityTracker.setInactive(id, turnId)
     }
 
     // nanoMuse: every stream path shares completion classification before publishing its badge.
-    private suspend fun finishTrackedReply(id: String, turnId: String) {
+    private suspend fun finishTrackedReply(id: String, turnId: String, routine: TestRoutinePrompt? = null) {
         val job = kotlin.coroutines.coroutineContext[Job] ?: return
         val binding = nmTrackedLocalRuns.finish(job) ?: return
         if (binding.sessionId != id || binding.turnId != turnId) return
         if (!SessionActivityTracker.isCurrentRun(id, turnId)) return
         if (job.isCancelled) SessionActivityTracker.markReplyIncomplete(id, turnId)
         if (!SessionActivityTracker.isCurrentRun(id, turnId)) return
-        publishOverlayReplyExcerpt(id)
+        publishOverlayReplyExcerpt(id, routine)
         SessionActivityTracker.setInactive(id, turnId)
     }
 
@@ -15375,9 +15534,15 @@ class ChatViewModel(
     fun cancelStream() {
         // nanoMuse: Stop belongs to the remote call; no local shell was started.
         if (nmRemoteBridge.cancel()) return
-        nmHeadlessReceipt?.requestStop() // nanoMuse: request local Stop before publishing idle.
+        // nanoMuse: request local Stop before publishing idle, but only for the alarm's own job.
+        val routine = nmRoutinePrompt?.takeIf { it.owns(streamJob) }
+        val stoppingRoutine = routine != null && routine.queuedTurn == null
+        if (routine == null || stoppingRoutine) nmHeadlessReceipt?.requestStop()
         AppLogger.info(TAG_STREAM, "cancelStream invoked _isStreaming=false (sid=$activeSessionId)")
-        if (_isStreaming.value) io.github.nanomuse.ui.feedback.TurnFeedback.stopped(activeSessionId) // nanoMuse: the record hears the Stop; the chat asks why, once (relay 0.31)
+        // nanoMuse: neither settling the alarm nor saving a queued row refreshes the last relay ref.
+        if (_isStreaming.value && (routine == null || routine.canReportQueuedFeedback()))
+            io.github.nanomuse.ui.feedback.TurnFeedback.stopped(activeSessionId)
+        val hasStoppedReply = routine == null || nmRoutineReplyRows(routine).any { it.role == "assistant" }
         // nanoMuse: block registrations while retiring BOTH the old chat job and
         // its managed shell peer. An offload worker can arrive after the first scan.
         val stoppedJob = streamJob
@@ -15439,7 +15604,7 @@ class ChatViewModel(
         // Cancelled so the overlay's glyph reflects the actual end
         // state (⊘) instead of carrying over the prior tool's outcome.
         // nanoMuse: never tear down another job's tracker run, even after draft promotion.
-        finishStoppedReply(stoppedBinding, publishReply = !stoppedImageShortcut && !stoppedImageCall)
+        finishStoppedReply(stoppedBinding, publishReply = hasStoppedReply && !stoppedImageShortcut && !stoppedImageCall, routine = routine) // nanoMuse
         if (stoppedImageShortcut) {
             // There may not yet be a placeholder. Generic model cleanup would
             // otherwise mistake the previous reply for this interrupted turn.
@@ -15456,7 +15621,7 @@ class ChatViewModel(
                     ExecutionCoordinator.stopCurrentCommand(sessionId)
                 }
             }
-            handleUserCancelledCleanup()
+            if (hasStoppedReply) handleUserCancelledCleanup()
         }
         if (stoppedImageShortcut || stoppedImageCall || stoppedImageMayHaveSubmitted) {
             // The remote service may already have received the request, even when Stop wins locally.

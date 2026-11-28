@@ -97,7 +97,8 @@ internal class LocalOpenAiFixture : AutoCloseable {
 
     sealed interface ChatReply {
         data class Text(val chunks: List<String>) : ChatReply
-        data class PacedText(val chunks: List<String>, val finish: CountDownLatch) : ChatReply
+        // A cancelled client must not receive a fixture terminal when its gate is released for cleanup.
+        data class PacedText(val chunks: List<String>, val finish: CountDownLatch, val sendTerminal: Boolean = true) : ChatReply
         data class Browser(val id: String, val arguments: JSONObject) : ChatReply
     }
 
@@ -181,7 +182,7 @@ internal class LocalOpenAiFixture : AutoCloseable {
                 requests.add("${request.firstOrNull()} $path")
                 var extraHeaders = "" // nanoMuse: controlled Retry-After for the rate-limit fixture.
                 val redirect = path?.let(redirects::get)
-                var finish: CountDownLatch? = null
+                var pace: ChatReply.PacedText? = null
                 if (request.firstOrNull() == "GET" && path in stalledPages) {
                     // Accept the request but never produce a document. Bound the
                     // wait even if a client neglects to close the connection.
@@ -241,7 +242,7 @@ internal class LocalOpenAiFixture : AutoCloseable {
                             }
                             else -> {
                                 val reply = chatScript?.invoke(post) ?: ChatReply.Text(textChunks)
-                                if (reply is ChatReply.PacedText) finish = reply.finish
+                                if (reply is ChatReply.PacedText) pace = reply
                                 Triple("200 OK", "text/event-stream", stream(reply))
                             }
                         }
@@ -251,13 +252,13 @@ internal class LocalOpenAiFixture : AutoCloseable {
                 val bytes = payload.toByteArray(Charsets.UTF_8)
                 socket.getOutputStream().use { output ->
                     output.write("HTTP/1.1 $status\r\nContent-Type: $contentType; charset=utf-8\r\nContent-Length: ${bytes.size}\r\n${extraHeaders}Connection: close\r\n\r\n".toByteArray(Charsets.US_ASCII)) // nanoMuse: fixture header
-                    finish?.let { gate ->
+                    pace?.let { paced ->
                         val first = payload.indexOf("\n\n").let { check(it >= 0); it + 2 }
                         val offsetInBytes = payload.substring(0, first).toByteArray(Charsets.UTF_8).size
                         output.write(bytes, 0, offsetInBytes)
                         output.flush()
-                        check(gate.await(30, TimeUnit.SECONDS)) { "fixture stream was not released" }
-                        output.write(bytes, offsetInBytes, bytes.size - offsetInBytes)
+                        check(paced.finish.await(30, TimeUnit.SECONDS)) { "fixture stream was not released" }
+                        if (paced.sendTerminal) output.write(bytes, offsetInBytes, bytes.size - offsetInBytes)
                     } ?: output.write(bytes)
                     output.flush()
                 }

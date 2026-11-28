@@ -195,7 +195,20 @@ object FeedFlow {
      * limit leaves the generic completion notice available.
      */
     fun afterTurn(context: Context, sessionId: String, assistantText: String?) {
-        if (assistantText.isNullOrEmpty() || !assistantText.contains("```$BLOCK")) return
+        writePosts(context, sessionId, assistantText, rememberNotice = true)
+    }
+
+    // nanoMuse: a verified alarm gets only a notice produced by its own terminal reply.
+    // Keep the last-run slot for the manual and normal-package paths.
+    internal fun afterAlarmPrompt(context: Context, task: ScheduledTask, sessionId: String, reply: String): Boolean {
+        val notice = writePosts(context, sessionId, reply, rememberNotice = false) ?: return false
+        return task.id == taskId(context) && postNotice(context, notice.titles, notice.droppedByLimit)
+    }
+
+    private data class Notice(val titles: List<String>, val droppedByLimit: Int)
+
+    private fun writePosts(context: Context, sessionId: String, assistantText: String?, rememberNotice: Boolean): Notice? {
+        if (assistantText.isNullOrEmpty() || !assistantText.contains("```$BLOCK")) return null
         val parsed = block.findAll(assistantText).mapNotNull { m -> parseDraft(m.groupValues[1]) }.toList()
         val today = FeedStore.posts.value.filter { it.day == SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
         val afterTitle = parsed.filter { d -> today.none { it.title.equals(d.title.trim().take(80), ignoreCase = true) } }
@@ -205,29 +218,35 @@ object FeedFlow {
         val bodyDropped = afterTitle.size - drafts.size
         if (bodyDropped > 0) AppLogger.warning(TAG, "feed run dropped $bodyDropped draft(s) with a body already posted")
         if (drafts.isEmpty()) {
-            if (isFeedSession(context, sessionId)) {
+            if (rememberNotice && isFeedSession(context, sessionId)) {
                 lastWritten = emptyList()
                 lastDroppedByLimit = 0
             }
-            return
+            return null
         }
         val result = FeedStore.append(drafts)
-        if (!isFeedSession(context, sessionId)) return
+        if (!isFeedSession(context, sessionId)) return null
         if (result.written.isEmpty() && result.droppedByLimit == 0) {
-            lastWritten = emptyList()
-            lastDroppedByLimit = 0
+            if (rememberNotice) {
+                lastWritten = emptyList()
+                lastDroppedByLimit = 0
+            }
             AppLogger.warning(TAG, "feed run in $sessionId wrote 0 of ${drafts.size} post(s)")
-            return
+            return null
         }
         AppLogger.info(TAG, "feed run in $sessionId wrote ${result.written.size} post(s), ${result.droppedByLimit} omitted by daily limit")
-        lastWritten = result.written.map { it.title }
-        lastDroppedByLimit = result.droppedByLimit
-        lastWrittenAt = System.currentTimeMillis()
+        val notice = Notice(result.written.map { it.title }, result.droppedByLimit)
+        if (rememberNotice) {
+            lastWritten = notice.titles
+            lastDroppedByLimit = notice.droppedByLimit
+            lastWrittenAt = System.currentTimeMillis()
+        }
         if (result.droppedByLimit > 0 && ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             Handler(Looper.getMainLooper()).post {
                 Toast.makeText(context, context.getString(R.string.nm_feed_limit_notice, result.droppedByLimit), Toast.LENGTH_LONG).show()
             }
         }
+        return notice
     }
 
     /** A body's shape for duplicate checks: trimmed, with runs of whitespace collapsed. */
@@ -255,6 +274,10 @@ object FeedFlow {
         if (titles.isEmpty() && droppedByLimit == 0) return false
         lastWritten = emptyList()
         lastDroppedByLimit = 0
+        return postNotice(context, titles, droppedByLimit)
+    }
+
+    private fun postNotice(context: Context, titles: List<String>, droppedByLimit: Int): Boolean {
         if (ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return true
         val titleText = titles.take(3).joinToString(" · ")
         val body = if (droppedByLimit > 0) {

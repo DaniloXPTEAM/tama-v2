@@ -146,7 +146,10 @@ def test_one_private_build_is_shared_and_reuse_does_not_recompile(work: Workspac
     assert f"source={work.sha}\ntree={git(work.path, 'rev-parse', 'HEAD^{tree}')}\n" in status
     assert "api35=PASS\napi26=NOT_RUN_NO_PREPARED_OFFICIAL_IMAGE\nexit=0\n" in status
     assert "apk_delivery=NOT_PERFORMED\n" in status
-    assert "REOPENED_PRIOR_REPLY_CLEAN PASS" in (second / "recibos.md").read_text()
+    receipts = (second / "recibos.md").read_text()
+    assert "REOPENED_PRIOR_REPLY_CLEAN PASS" in receipts
+    assert "P21_HUB_SOCKET_STOP_ISOLATED PASS" in receipts
+    assert "P21_REOPENED_ROOM_HISTORY_WAKE PASS" in receipts
 
 
 @pytest.mark.parametrize(
@@ -162,6 +165,9 @@ def test_one_private_build_is_shared_and_reuse_does_not_recompile(work: Workspac
         ("no-focus-dir", 1, "INCOMPLETE", ["clean35", "focus35"]),
         ("double-focus-dir", 1, "INCOMPLETE", ["clean35", "focus35"]),
         ("phase-failure", 1, "INCOMPLETE", ["clean35", "focus35"]),
+        ("p21-missing-receipt", 1, "INCOMPLETE", ["clean35", "focus35"]),
+        ("p21-other-pair", 1, "INCOMPLETE", ["clean35", "focus35"]),
+        ("p21-local-instead-of-socket", 1, "INCOMPLETE", ["clean35", "focus35"]),
     ],
 )
 def test_local_runner_keeps_failure_and_does_not_claim_pass(

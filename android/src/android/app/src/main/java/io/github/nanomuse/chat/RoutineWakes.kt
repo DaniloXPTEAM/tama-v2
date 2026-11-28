@@ -22,8 +22,8 @@ import java.util.Locale
  * `ScheduledAgentRunner` calls [arm] just before the prompt is sent; the chat pipeline calls
  * [claim] for the user row it persists, which binds the label to that row's id for good (a small
  * JSON map in SharedPreferences, bounded). The chat screen reads [wakes] to draw the row. An
- * armed wake nobody claimed within a minute is dropped, so a line the person types later in the
- * same conversation is never mistaken for a routine's.
+ * armed wake nobody claimed within a minute is dropped. A verified Test alarm instead marks
+ * the row it saved directly, with no pending wake or session addendum.
  */
 object RoutineWakes {
     data class Wake(val label: String, val at: Long) {
@@ -35,7 +35,7 @@ object RoutineWakes {
     private const val KEY = "routines.wakes"
     private const val KEEP = 400
     private const val CLAIM_WINDOW_MS = 60_000L
-    private const val ADDENDUM_TAG = "nm-routine-wake"
+    internal const val ADDENDUM_TAG = "nm-routine-wake"
 
     private val lock = Any()
     /** Session id → the wake armed there and not yet bound to a row. */
@@ -52,7 +52,7 @@ object RoutineWakes {
 
     /** The runner is about to send a routine's prompt into [sessionId]: the next user row there is the routine's. */
     fun arm(context: Context, sessionId: String, label: String) {
-        val wake = Wake(label.trim().take(60), System.currentTimeMillis())
+        val wake = wake(label)
         synchronized(lock) { pending[sessionId] = wake }
         SessionAddenda.add(sessionId, ADDENDUM_TAG, framing(wake), turns = 1)
         if (app == null) app = context.applicationContext
@@ -79,17 +79,28 @@ object RoutineWakes {
     fun claim(sessionId: String, messageId: String) {
         val wake = synchronized(lock) { pending.remove(sessionId) } ?: return
         if (System.currentTimeMillis() - wake.at > CLAIM_WINDOW_MS) return
+        remember(messageId, wake, app)
+    }
+
+    // nanoMuse: new Test alarms mark only their own persisted row, never consume a pending wake.
+    internal fun wake(label: String, at: Long? = null) = Wake(label.trim().take(60), at ?: System.currentTimeMillis())
+
+    internal fun markSaved(context: Context, messageId: String, wake: Wake) {
+        remember(messageId, wake, context.applicationContext)
+    }
+
+    private fun remember(messageId: String, wake: Wake, context: Context?) = synchronized(lock) {
         val next = LinkedHashMap(_wakes.value)
         next[messageId] = wake
         while (next.size > KEEP) next.remove(next.keys.first())
         _wakes.value = next
-        app?.let { save(it, next) }
+        context?.let { save(it, next) }
     }
 
     fun wakeFor(messageId: String): Wake? = _wakes.value[messageId]
 
     /** What the model is told for this one turn (not shown to the person; English like the rest of the system prompt). */
-    private fun framing(wake: Wake): String = buildString {
+    internal fun framing(wake: Wake): String = buildString {
         appendLine("## This turn is a routine's, not a message the person typed (TAMA AI)")
         append("The routine \"${wake.label}\" they set up fired at ${wake.time} and sent the next message on their behalf. ")
         append("Do what it asks, then write to them as the one who brings it up: open with the result or the point itself, ")
