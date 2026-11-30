@@ -163,6 +163,8 @@ class MuseAgent:
         note = "[Attached files]\n" + "\n".join(lines)
         if any(a.kind != "image" for a in files):
             note += "\nRead them with `files` action=read."
+        if any(a.kind == "pdf" for a in files):
+            note += " For a specific PDF page, pass its 1-based number as `page`."
         content = f"{text}\n\n{note}" if text.strip() else note
         workspace = Path(self.settings.agent.workspace).expanduser()
         images = [str(workspace / a.path) for a in files if a.kind == "image"]

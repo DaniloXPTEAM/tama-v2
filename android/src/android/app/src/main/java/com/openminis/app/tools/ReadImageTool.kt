@@ -24,6 +24,14 @@ object ReadImageTool {
         propertyOrdering = listOf("tool_title", "path", "prompt"),
     )
 
+    // nanoMuse: share the path preflight with attachment planning; no bitmap decode or network here.
+    internal fun testSessionFile(path: String, sessionId: String, context: Context): java.io.File? {
+        if (sessionId.isBlank()) return null
+        val linux = ai.tama.chat.AttachmentVision.linuxPath(path) ?: return null
+        val resolved = PRootKernel.resolveSessionHostPath(sessionId, linux, context) ?: return null
+        return ai.tama.chat.AttachmentVision.sessionFile(context.filesDir.resolve("minis-sessions"), sessionId, linux, resolved)
+    }
+
     /**
      * T178: when the caller knows the owning session, prefer
      * [PRootKernel.resolveSessionHostPath] so per-session subdirs
@@ -53,12 +61,16 @@ object ReadImageTool {
                 "/var/minis/" + java.net.URLDecoder.decode(rawPath.removePrefix("minis://"), "UTF-8")
             } else rawPath
 
-            val file = (
-                if (sessionId != null && context != null) {
+            val parallel = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test"
+            val file = if (parallel) {
+                // nanoMuse: no global bind fallback for an unresolved Test session.
+                if (sessionId != null && context != null) testSessionFile(rawPath, sessionId, context) else null
+            } else {
+                (if (sessionId != null && context != null) {
                     PRootKernel.resolveSessionHostPath(sessionId, path, context)
-                } else null
-            ) ?: PRootKernel.resolveHostPath(path)
-                ?: return ToolExecutionResult("Error: Cannot resolve path: $path", false, toolTitle = toolTitle)
+                } else null) ?: PRootKernel.resolveHostPath(path)
+            } ?: return ToolExecutionResult(if (parallel) "Error: No readable image file at this session path."
+                else "Error: Cannot resolve path: $path", false, toolTitle = toolTitle)
 
             if (!file.exists()) {
                 return ToolExecutionResult("Error: File not found: $path", false, toolTitle = toolTitle)
@@ -67,6 +79,8 @@ object ReadImageTool {
             val original = BitmapFactory.decodeFile(file.absolutePath)
                 ?: return ToolExecutionResult("Error: Cannot decode image: $path", false, toolTitle = toolTitle)
 
+            val width = original.width
+            val height = original.height
             val maxEdge = 2000
             val scaled = if (original.width > maxEdge || original.height > maxEdge) {
                 val scale = maxEdge.toFloat() / maxOf(original.width, original.height)
@@ -78,13 +92,17 @@ object ReadImageTool {
             }
 
             val out = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
+            val encoded = scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
             val imageBytes = out.toByteArray()
 
             if (scaled !== original) scaled.recycle()
             original.recycle()
 
-            val metadata = "[$path | ${original.width}x${original.height} | ${file.length()} bytes]"
+            // nanoMuse: an empty encode is not a successful file read.
+            if (parallel && (!encoded || imageBytes.isEmpty())) {
+                return ToolExecutionResult("Error: Could not encode the file as an image.", false, toolTitle = toolTitle)
+            }
+            val metadata = "[$path | ${width}x$height | ${file.length()} bytes]"
             ToolExecutionResult(
                 output = metadata,
                 success = true,

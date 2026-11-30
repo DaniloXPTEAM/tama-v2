@@ -32,7 +32,7 @@ def prepare(output: Path) -> None:
     admission = section(
         source,
         "    internal fun nmSendHeadless(text: String, receipt: io.github.nanomuse.hub.HeadlessTurn.Receipt) {",
-        "    // nanoMuse: an expired wait cannot cancel a later local or remote turn.",
+        "    // nanoMuse: a new Test alarm has no right to a local draft, parked send or queued edit.",
     )
     send_prefix = section(
         source,
@@ -59,7 +59,7 @@ def prepare(output: Path) -> None:
     if len(tail) != 2:
         raise RuntimeError("Cannot uniquely locate the send loop")
     send_loop = tail[1].split(
-        "                        if (!completedImageShortcut) nmAfterTurn()", 1
+        "                        if (routinePrompt == null && !handledLocally) nmAfterTurn()", 1
     )[0]
     callback_start = "                            onTerminalFailure = {"
     callback_end = (
@@ -68,10 +68,10 @@ def prepare(output: Path) -> None:
     if send_loop.count(callback_start) != 1 or send_loop.count(callback_end) != 1:
         raise RuntimeError("Cannot uniquely locate the send failure callback")
     callback = send_loop.split(callback_start, 1)[1].split(callback_end, 1)[0]
-    settle_start = "                        if (headless != null) {"
+    settle_start = "                        } else if (headless != null) {"
     if send_loop.count(settle_start) != 1:
         raise RuntimeError("Cannot uniquely locate receipt settlement")
-    settle = settle_start + send_loop.split(settle_start, 1)[1]
+    settle = "                        if (headless != null) {" + send_loop.split(settle_start, 1)[1]
     declaration = "                        var headlessLoopFailed = false"
     terminal_declaration = "                        var headlessTerminal: io.github.nanomuse.hub.HeadlessTurn.TerminalAssistant? = null"
     terminal_callback = "                            onTerminalAssistantSaved = { id, reason ->"
@@ -90,6 +90,9 @@ import com.openminis.app.data.db.MessageEntity
 import io.github.nanomuse.hub.HeadlessTurn
 import kotlinx.coroutines.flow.MutableStateFlow
 
+// This suite exercises Hub and composer behavior. The alarm case uses a separate fixture.
+private class TestRoutinePrompt
+
 internal class AdmissionFixture {
     val _isStreaming = MutableStateFlow(false)
     val _isCompacting = MutableStateFlow(false)
@@ -107,6 +110,7 @@ internal class AdmissionFixture {
     var afterGuard: () -> Unit = {}
     var capturedAttachments: List<String>? = null
     var capturedEditId: String? = null
+    private fun nmRoutinePromptCanTakeChat(routine: TestRoutinePrompt): Boolean = error("Unexpected alarm")
     private fun clearAttachments() { _attachments.value = emptyList() }
     private fun nmEnqueuePrompt(text: String, generation: Long?) { queued.add(text to generation) }
     fun sendLocal(text: String, generation: Long?) = sendMessage(text, false, petGeneration = generation)

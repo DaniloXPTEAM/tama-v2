@@ -32,6 +32,8 @@ def test_report_has_no_data_access_or_open_ended_text_fields() -> None:
         assert forbidden not in capture
     snapshot = report.split("    data class Snapshot(", 1)[1].split("\n    )", 1)[0]
     assert ": String" not in snapshot
+    for label in ("    data class EligibilityRow(", "    class Eligibility("):
+        assert ": String" not in report.split(label, 1)[1].split("\n    )", 1)[0]
     assert "val lastFailure: Failure?" in snapshot
     assert "BuildConfig.APPLICATION_ID" in capture
     assert "BuildConfig.VERSION_NAME" in capture
@@ -52,7 +54,11 @@ def test_slash_command_opens_preview_before_any_send_path() -> None:
     )
     assert screen.count("if (viewModel.tryExecuteInputAsSlashCommand(") >= 2
     assert "ai.tama.diagnostics.DiagnosticDialog(" in screen
-    assert "DiagnosticCapture.chat(selected, last, isStreaming, compacting, failure)" in screen
+    assert (
+        "DiagnosticCapture.chat(selected, last, isStreaming, compacting, failure, imageAttempt)"
+        in screen
+    )
+    assert "it.report === imageAttempt?.eligibility" in screen
     assert "DiagnosticCapture.failure(reach?.kind, reach?.httpStatus)" in vm
     assert "_nmDiagnosticFailure.value = null" in vm.split("fun clearChat()", 1)[1]
 
@@ -79,6 +85,9 @@ def test_diagnostic_strings_exist_in_every_locale() -> None:
         "nm_diagnostic_copy",
         "nm_diagnostic_copied",
         "nm_diagnostic_copy_failed",
+        "nm_diagnostic_models_local",
+        "nm_auto_reason_transport",
+        "nm_vision_free_only",
     }
     files = sorted(RES.glob("values*/nm_strings.xml"))
     assert len(files) >= 17

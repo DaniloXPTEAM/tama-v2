@@ -67,6 +67,15 @@ class TurnFeedbackTest {
         assertEquals("aborted", events().single().second.getString("ended"))
     }
 
+    @Test fun `retiring a scoped alarm leaves another turn's armed run intact`() {
+        Provenance.arm("s6", Provenance.RUN_HUB)
+        TurnFeedback.turnEnded("s6", errored = false, preserveArmedRun = true)
+        assertEquals(Provenance.RUN_HUB, Provenance.runOf("s6"))
+        assertEquals(emptyList<Pair<String, JSONObject>>(), events())
+        TurnFeedback.turnEnded("s6", errored = false)
+        assertEquals(Provenance.RUN_PERSON, Provenance.runOf("s6"))
+    }
+
     @Test fun `a turn that ends in an error is reported, a finished one is not`() {
         TurnFeedback.turnEnded("s4", errored = false)
         TurnFeedback.turnEnded("s4", errored = true)

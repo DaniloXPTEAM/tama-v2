@@ -36,6 +36,7 @@ class DiagnosticDialogInstrumentedTest {
     @Test fun previewDoesNotCopyUntilTheButtonIsTapped() {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val sentinel = "synthetic clipboard sentinel"
+        val localLabel = "synthetic local model label"
         val snapshot = DiagnosticReport.Snapshot(
             version = DiagnosticReport.version("1.0.9-tama.1"),
             versionCode = 530,
@@ -54,7 +55,7 @@ class DiagnosticDialogInstrumentedTest {
         var open by mutableStateOf(true)
         compose.setContent {
             MinisTheme {
-                if (open) DiagnosticDialog(snapshot, onDismiss = { open = false })
+                if (open) DiagnosticDialog(snapshot, onDismiss = { open = false }, localModels = listOf(1 to localLabel))
             }
         }
         compose.onNodeWithTag("tama-diagnostic-dialog").assertIsDisplayed()
@@ -65,6 +66,7 @@ class DiagnosticDialogInstrumentedTest {
             assertEquals(DiagnosticReport.format(snapshot), copied)
             assertTrue(copied.contains("last_error_http=429"))
             assertFalse(copied.contains(sentinel))
+            assertFalse(copied.contains(localLabel))
         }
     }
 }

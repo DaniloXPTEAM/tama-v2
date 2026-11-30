@@ -8,6 +8,7 @@ import json
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -30,25 +31,33 @@ from nanomuse.llm.vision import (
     says_no_images,
     without_images,
 )
-from nanomuse.schema import Attachment, Function, LLMResponse, Message, ToolCall
+from nanomuse.schema import Attachment, Function, LLMResponse, Message, Role, ToolCall
 from nanomuse.sentinel import AuditLog, Sentinel
+from nanomuse.server import tickets
 from nanomuse.server.api import create_app
 from nanomuse.server.service import MuseService
 from nanomuse.tools import Files, Terminate, ToolCollection
 from nanomuse.ui import HeadlessUI
 
 
-def make_pdf(text: str) -> bytes:
-    """A one-page PDF with a text layer, by hand, with a proper xref."""
-    content = f"BT /F1 18 Tf 20 100 Td ({text}) Tj ET".encode()
+def make_pdf(text: str, *more_pages: str) -> bytes:
+    """Small synthetic PDF with one text string per page and a proper xref."""
+    texts = (text, *more_pages)
+    kids = " ".join(f"{4 + 2 * i} 0 R" for i in range(len(texts)))
     objs = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Contents 4 0 R "
-        b"/Resources << /Font << /F1 5 0 R >> >> >>",
-        b"<< /Length " + str(len(content)).encode() + b" >>\nstream\n" + content + b"\nendstream",
+        f"<< /Type /Pages /Kids [{kids}] /Count {len(texts)} >>".encode(),
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
     ]
+    for i, line in enumerate(texts):
+        content = f"BT /F1 18 Tf 20 100 Td ({line}) Tj ET".encode()
+        objs.extend(
+            [
+                f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 460 144] /Contents {5 + 2 * i} 0 R "
+                "/Resources << /Font << /F1 3 0 R >> >> >>".encode(),
+                f"<< /Length {len(content)} >>\nstream\n".encode() + content + b"\nendstream",
+            ]
+        )
     out = bytearray(b"%PDF-1.4\n")
     offsets = []
     for i, body in enumerate(objs, start=1):
@@ -555,6 +564,159 @@ def test_upload_and_send_with_attachments(settings: Settings):
             )
             wait_for(lambda: len(events_of(client, kind="assistant")) == 2)
         assert llm.calls[1]["messages"][-1].images
+
+
+def file_call(**args: Any) -> LLMResponse:
+    return LLMResponse(
+        tool_calls=[ToolCall(function=Function(name="files", arguments=json.dumps(args)))]
+    )
+
+
+@pytest.mark.parametrize("approved", [True, False], ids=["allow-once", "deny"])
+def test_late_pdf_page_reaches_model_and_artifact_requires_approval(
+    settings: Settings, approved: bool
+):
+    settings.server.token = "test-token"
+    settings.sentinel.mode = "strict"
+    marker = "The last inspection cleared 7 crates."
+    pdf = make_pdf("Cover sheet", *([""] * 59), marker)
+    report = "inspection.md"
+    llm = MockLLM()
+    with TestClient(create_app(settings, MuseService(settings, llm=llm))) as client:
+        client.headers["Authorization"] = "Bearer test-token"
+        doc = client.post("/api/files/upload", params={"name": "Revisão (final).pdf"}, content=pdf)
+        assert doc.status_code == 200, doc.text
+        path = doc.json()["path"]
+
+        def read_page(messages: list[Message]) -> LLMResponse:
+            assert path in messages[-1].content and "as `page`" in messages[-1].content
+            return file_call(action="read", path=path, page=61)
+
+        def make_report(messages: list[Message]) -> LLMResponse:
+            # Derive the report from the real tool result, not the upload or a canned answer.
+            result = messages[-1]
+            heading, _, text = result.content.partition("\n")
+            if result.role != Role.TOOL or heading != "--- page 61 of 61 ---" or text != marker:
+                return LLMResponse(content=f"The requested page did not reach the model: {heading}")
+            return file_call(action="write", path=report, content=f"# Page 61\n\n{text}\n")
+
+        llm.script.extend(
+            [read_page, make_report, LLMResponse(content="Finished with the document.")]
+        )
+        sent = client.post(
+            "/api/threads/main/send",
+            json={"text": "Summarize page 61 in a report.", "files": [path]},
+        )
+        assert sent.status_code == 200, sent.text
+        user_id = sent.json()["event"]["id"]
+        event = wait_for(
+            lambda: events_of(client, kind="approval") or events_of(client, kind="assistant")
+        )[0]
+        assert event["type"] == "approval" and event["status"] == "pending", event
+        assert event["tool"] == "files" and not (settings.agent.workspace / report).exists()
+        decision = client.post(f"/api/approvals/{event['id']}", json={"approved": approved})
+        assert decision.status_code == 200, decision.text
+        wait_for(lambda: events_of(client, kind="assistant"))
+        assert client.get(f"/api/files/{path}").content == pdf
+        if not approved:
+            assert not (settings.agent.workspace / report).exists()
+            assert not events_of(client, kind="artifact")
+            return
+        [artifact] = events_of(client, kind="artifact")
+        assert artifact["path"] == report
+
+    # Restart the actual runtime on the same local store, without another model response.
+    with TestClient(create_app(settings, MuseService(settings, llm=MockLLM()))) as reopened:
+        reopened.headers["Authorization"] = "Bearer test-token"
+        [user] = events_of(reopened, kind="user")
+        assert user["id"] == user_id and user["files"][0]["path"] == path
+        assert [e["id"] for e in events_of(reopened, kind="artifact")] == [artifact["id"]]
+        download = reopened.get(f"/api/files/{report}", params={"download": 1})
+        assert download.headers["content-disposition"].startswith("attachment;")
+        assert download.text == f"# Page 61\n\n{marker}\n"
+
+
+def test_pdf_text_api_pages_and_bearer_scope(settings: Settings, monkeypatch: pytest.MonkeyPatch):
+    settings.server.token = "test-token"
+    ws = settings.agent.workspace
+    name = "Revisão #1.PDF"
+    source = make_pdf("First page", "", "Last page")
+    (ws / name).write_bytes(source)
+    app = create_app(settings, MuseService(settings, llm=MockLLM()))
+    with TestClient(app) as client:
+        url = "/api/pdf-text"
+        args = {"path": name, "page": 3}
+        # The bytes remain available via the same signed file route, not the text endpoint.
+        exp = tickets.expiry()
+        sig = tickets.sign(settings.server.token, f"/api/files/{name}", exp)
+        assert (
+            client.get(f"/api/files/{quote(name)}", params={"exp": exp, "sig": sig}).content
+            == source
+        )
+        assert client.get(url, params=args).status_code == 401
+        assert client.get(url, params={**args, "exp": exp, "sig": sig}).status_code == 401
+        client.headers["Authorization"] = "Bearer test-token"
+
+        page = client.get(url, params=args)
+        assert page.status_code == 200, page.text
+        assert page.headers["cache-control"] == "private, no-store"
+        assert page.json() == {"page": 3, "pages": 3, "text": "Last page", "truncated": False}
+        blank = client.get(url, params={**args, "page": 2})
+        assert blank.json() == {"page": 2, "pages": 3, "text": "", "truncated": False}
+        for invalid in (0, 4, "1.5"):
+            assert client.get(url, params={**args, "page": invalid}).status_code == 422
+        monkeypatch.setattr("nanomuse.tools.files.MAX_READ_CHARS", 4)
+        assert client.get(url, params=args).json() == {
+            "page": 3,
+            "pages": 3,
+            "text": "Last",
+            "truncated": True,
+        }
+
+        (ws.parent / "outside.pdf").write_bytes(source)
+        assert client.get(url, params={"path": "../outside.pdf"}).status_code == 403
+        assert client.get(url, params={"path": str(ws / name)}).status_code == 403
+        assert client.get(url, params={"path": "missing.pdf"}).status_code == 404
+        (ws / "notes.txt").write_text("notes", encoding="utf-8")
+        assert client.get(url, params={"path": "notes.txt"}).status_code == 415
+
+
+async def test_pdf_preview_and_invalid_tool_page(settings: Settings):
+    ws = settings.agent.workspace
+    (ws / "long.pdf").write_bytes(make_pdf("", *([""] * 59), "Appendix"))
+    (ws / "note.md").write_text("Old note", encoding="utf-8")
+    tool = Files(workspace=ws)
+    preview = await tool.execute(action="read", path="long.pdf")
+    assert preview.ok and "no text layer in the previewed pages" in preview.output
+    assert "more pages not shown" in preview.output and "`page`" in preview.output
+    assert "Appendix" not in preview.output
+    for invalid in (0, -1, True, 1.5, "61", 62):
+        # These are untrusted JSON arguments, even though the tool schema says integer.
+        assert not (await tool.execute(action="read", path="long.pdf", page=invalid)).ok
+    assert not (await tool.execute(action="read", path="note.md", page=1)).ok
+    assert not (await tool.execute(action="write", path="note.md", page=1, content="new")).ok
+    assert (ws / "note.md").read_text(encoding="utf-8") == "Old note"
+
+
+def test_pdf_text_api_reports_bad_documents(settings: Settings):
+    from pypdf import PdfReader, PdfWriter
+
+    ws = settings.agent.workspace
+    (ws / "broken.pdf").write_bytes(b"not a PDF")
+    writer = PdfWriter()
+    writer.add_page(PdfReader(io.BytesIO(PDF)).pages[0])
+    writer.encrypt("fixture-password")
+    with (ws / "locked.pdf").open("wb") as file:
+        writer.write(file)
+    settings.server.token = "test-token"
+    with TestClient(create_app(settings, MuseService(settings, llm=MockLLM()))) as client:
+        client.headers["Authorization"] = "Bearer test-token"
+        for path, detail in [
+            ("broken.pdf", "This PDF could not be read."),
+            ("locked.pdf", "This PDF is password-protected."),
+        ]:
+            result = client.get("/api/pdf-text", params={"path": path})
+            assert result.status_code == 422 and result.json() == {"detail": detail}
 
 
 def test_vision_setting_layers_from_the_app(settings: Settings):

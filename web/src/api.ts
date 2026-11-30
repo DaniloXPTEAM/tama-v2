@@ -28,6 +28,7 @@ import type {
   MemoryChange,
   MemoryItem,
   NudgesView,
+  PdfPage,
   ProvidersView,
   PushInfo,
   Reminder,
@@ -314,6 +315,8 @@ export const api = {
   fireTrigger: (id: string) => request<Trigger>(`/api/triggers/${id}/fire`, { method: "POST" }),
   cancelTrigger: (id: string) => request<Trigger>(`/api/triggers/${id}`, { method: "DELETE" }),
   files: (limit = 300) => request<FileInfo[]>(`/api/files?limit=${limit}`),
+  pdfPage: (path: string, page: number, signal?: AbortSignal) =>
+    request<PdfPage>(`/api/pdf-text?${new URLSearchParams({ path, page: String(page) })}`, { signal }),
   /** Raw contents of a workspace file, fetched with the token in a header (never in a URL). */
   fileText: async (path: string): Promise<string> => {
     const headers: Record<string, string> = {};

@@ -94,7 +94,9 @@ nanomuse serve --port 9000 --no-qr
 
 hub 自动重连时，设备触发器会保留上次观察到的在线状态。上次离线的设备若在重连后的首个设备列表中变为在线，仍会触发。退出登录、切换账号或关闭 hub 会清除这份记录，重新加入后的首个列表只记录状态，已有在线设备不会触发。
 
-**资源库**。列出工作区全部文件，最新在前，支持搜索和按页面、文档、图片、数据、代码筛选。页面可实时查看，Markdown 格式化显示，CSV 变为表格，图片和 PDF 内嵌展示。智能体生成的页面在沙箱 iframe（隔离的嵌入页面）中运行，采用 opaque origin，即不共享主页面身份，不能读取访问令牌或调用 API。每个 HTML 响应也附 `Content-Security-Policy: sandbox` 实施相同隔离。
+**资源库**。列出应用可打开的工作区文件，最新在前，支持搜索和按页面、文档、图片、数据、代码筛选。页面可实时查看，Markdown 格式化显示，CSV 变为表格，图片和 PDF 内嵌展示。智能体生成的页面在沙箱 iframe（隔离的嵌入页面）中运行，采用 opaque origin，即不共享主页面身份，不能读取访问令牌或调用 API。每个 HTML 响应也附 `Content-Security-Policy: sandbox` 实施相同隔离。
+
+资源库、文件预览、聊天附件和新生成的构件卡片采用相同的文件范围。隐藏路径、主机浏览器的 `browser-profile`、`node_modules`、`__pycache__`、`venv`，以及位于工作区内的运行时 `data_dir` 均不在此范围内。应用只提供普通文件，不提供符号链接、硬链接或目录联接。如果 `data_dir` 就是工作区，请改用单独的工作区；默认的 `<data_dir>/workspace` 不受影响。旧卡片和签名文件链接也不能绕过这些规则。智能体本地工具仍按各自的策略访问文件。
 
 **形象**。聊天顶部的龙下方显示当前聊天状态：正在做什么，或等待你回答。各状态图位于 `web/public/avatars/dragon-*.webp`，待命时静候，工作时戴耳机在小电脑前输入，等待时看水晶球，完成时抱星星，工具失败或拒绝时出现汗滴。点击形象也会有回应。[形象工作室](avatar.md)绘制的面孔使用相同状态；设置中可换成整体呼吸、摇摆或跳动的 emoji。Android 还可用自己的短视频作形象，仅保留在该手机，见 [avatar.md](avatar.md#your-own-clip)。开启 `prefers-reduced-motion` 后全部动画停止。
 
@@ -140,6 +142,12 @@ App 支持英语和简体中文。设置 → 应用语言保存在本设备浏�
 推送必须在 `https://` 或 `localhost` 的安全环境中使用。局域网明文 `http://` 下，其他功能正常，开关会解释推送不可用的原因。TLS 配置见[部署](deployment.md#reaching-it-from-outside-your-network)。其他 App 内嵌浏览器通常不支持推送，应使用 Chrome、Edge、Firefox 或 Safari 16.4+；iOS 仅主屏幕安装的网页 App 支持。
 
 「连接」中的非机密选项保存到 `<data_dir>/app-settings.json`，每次启动覆盖 `config.toml` 对应设置，命令行也沿用，因此手机操作配置无需手改文件。机密在文件中只保留 `{{vault:NAME}}` 引用。
+
+### 阅读 PDF {#reading-pdfs}
+
+打开 PDF 附件、构件或资源库里的 PDF，选择「页面文字」，即可阅读或选取单页文字。输入页码可以直接跳转。「PDF 原件」、在新标签页打开和下载仍使用原始文件。空白页或扫描页可能没有文字层，此视图不做文字识别。单页文字过长或 PDF 无法读取时，界面会说明。
+
+如果要在报告里引用某一页，可以直接告诉智能体页码。现有 `files` 工具读取 PDF 时支持可选的 `page` 参数，从 1 开始计数，因此也能读到第 60 页之后。不指定 `page` 时，只预览前 60 页或 60,000 个字符，截断时会提示。指定页码时，每页最多返回 60,000 个文字字符。写入报告仍遵循原有的哨兵规则。
 
 ### 打开指定对话并预填内容 {#opening-the-app-on-something}
 
@@ -206,7 +214,8 @@ App 支持英语和简体中文。设置 → 应用语言保存在本设备浏�
 | GET / POST | `/api/triggers` | 列出触发器及各类型连接器是否可用；或创建 `{kind (mail · event · hook · device), text, match, lead_minutes, thread}`。hook 类型返回其 `url`。 |
 | POST / DELETE | `/api/triggers/{id}/fire`、`/api/triggers/{id}` | 通过样例事件立即执行触发器；或取消它。 |
 | POST | `/api/hooks/{id}?key=` | 接收 webhook，无需 App 令牌，以 key 验证，也接受 `X-Hook-Key`。请求体最多 64 KB，JSON 会格式化后作为任务背景。ID 或 key 错误都返回 404；已取消返回 409；请求过密返回 429。 |
-| GET | `/api/files` · `/api/files/{path}?download=1` | 列出或读取工作区文件。HTML、SVG 响应附 `Content-Security-Policy: sandbox`。 |
+| GET | `/api/files` · `/api/files/{path}?download=1` | 列出或读取应用可见的工作区文件，范围同上文的资源库。启用验证时，读取文件既要通过 Bearer 令牌或签名链接验证，路径也必须是允许的工作区相对路径。超出范围返回 403，文件不存在或不是文件返回 404。HTML、SVG 响应附 `Content-Security-Policy: sandbox`。 |
+| GET | `/api/pdf-text?path=&page=1` | 根据工作区相对路径读取 PDF 单页文字，页码从 1 起。返回 `{page, pages, text, truncated}`；`text` 为空表示此页没有可提取的文字。启用验证时需 Bearer 令牌，不接受文件签名链接，响应附 `Cache-Control: private, no-store`。超出范围返回 403，文件不存在 404，不是 PDF 文件 415，页码无效或 PDF 无法读取 422。 |
 | GET | `/api/data/export` | 以 ZIP 导出智能体数据，见 [parity.md](parity.md#open-for-a-decision-the-next-next-list) 备注 37。包含配置档案、侧栏各房间、联系人、授权、`threads/`、`sessions/`、数据目录技能、上传联系人、手机与电脑轨迹、定时投递、nudges 和逐项说明的 README。不含 `vault.enc`、`vault.key`、`server_token`、`push-vapid.json`、设置文件、`logs/`、`workspace/`。数据根若为符号链接或 Windows 联接，先解析一次并固定目标；其内符号链接、硬链接、Windows 重解析点、读取时改变的文件和超过 64 MB 的文件会跳过。数据库通过运行时已打开的连接执行 SQLite 在线备份，包含已提交 WAL 事务，不重新打开源路径。缺少活跃存储、未提交事务、数据库忙碌或过大时跳过，并写入 ZIP README。备份最多重试五秒，临时输出在响应前移除。ZIP 时间戳限制于 1980-2107 年，其他文件通过已验证句柄读取，父目录同时固定。作为附件返回，并附 `Cache-Control: private, no-store`。 |
 | GET / PUT | `/api/settings` | 获取或修改 `{profile{name (≤ 20), avatar, emoji, color, tagline (≤ 60), tone, communication, style, user_name, proactive, goal_interval_minutes}, sentinel_mode, sentinel_review{mode, provider, model, base_url, api_key}, show_thinking, language}`。审核模式为 `off` 或 `observe`。读取结果另含 `onboarded`、`llm_ready` 和 `sentinel.review`，只返回 `has_api_key`，不返回审核 key。 |
 | GET | `/api/connections` | 获取模型、服务商预设、邮件、浏览器、MCP、保险库名称和 `onboarded`。模型含 `key_source`，值为 vault · config · missing · none，引用接口列表时带 `endpoint`。`endpoints` 列出自定义 OpenAI 兼容接口 `{id, label, base_url, key_source, models, slots}`，不含 key。MCP 包含 `connected`、`tools`、`from_app`。 |

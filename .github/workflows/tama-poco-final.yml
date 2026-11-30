@@ -1,0 +1,328 @@
+name: TAMA Test .9 POCO private validation
+run-name: TAMA Test .9 POCO, pinned private delivery checks
+
+on:
+  push:
+    branches: ['arena/a4704b56-tama-v2']
+    paths:
+      - .github/workflows/tama-poco-final.yml
+      - scripts/android/poco-final-drive.py
+      - scripts/android/seal-poco-final.py
+      - scripts/android/tama-reference-emulator.sh
+      - scripts/android/tama-poco-smoke.sh
+      - scripts/android/start-reference-guest.sh
+      - android/src/android/app/src/androidTestTamaTest/java/io/github/nanomuse/isolated/**
+
+permissions:
+  contents: read
+
+jobs:
+  drive-preflight:
+    if: >-
+      ${{ github.event_name == 'push' && github.event.repository.private
+          && github.repository == 'DaniloXPTEAM/tama-v2'
+          && github.ref == 'refs/heads/arena/a4704b56-tama-v2'
+          && contains(github.event.head_commit.message, '[tama-poco-drive-preflight]')
+          && github.run_attempt == '1' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/android
+      - name: Check the registered owner-only destination without writing
+        env:
+          TAMA_TEST_DRIVE_OAUTH_JSON: ${{ secrets.TAMA_TEST_DRIVE_OAUTH_JSON }}
+        run: |
+          set +x
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 scripts/android/poco-final-drive.py destination
+      - name: Check only the authorized original .8 Drive bytes
+        env:
+          TAMA_TEST_DRIVE_OAUTH_JSON: ${{ secrets.TAMA_TEST_DRIVE_OAUTH_JSON }}
+        run: |
+          set +x
+          set -euo pipefail
+          trap 'rm -rf -- "$RUNNER_TEMP/tama-poco-original"' EXIT
+          status=0
+          python3 scripts/android/poco-final-drive.py preflight || status=$?
+          case "$status" in
+            0) ;;
+            3) echo '::notice title=Original .8 pending::No authenticated original bytes. A future delivery may only be for a clean installation.' ;;
+            *) exit "$status" ;;
+          esac
+      - name: Create and read back one disposable file in the registered folder
+        env:
+          TAMA_TEST_DRIVE_OAUTH_JSON: ${{ secrets.TAMA_TEST_DRIVE_OAUTH_JSON }}
+        run: |
+          set +x
+          set -euo pipefail
+          python3 scripts/android/poco-final-drive.py probe
+
+  poco-final:
+    if: >-
+      ${{ github.event_name == 'push' && github.event.repository.private
+          && github.repository == 'DaniloXPTEAM/tama-v2'
+          && github.ref == 'refs/heads/arena/a4704b56-tama-v2'
+          && contains(github.event.head_commit.message, '[tama-poco-final]')
+          && !contains(github.event.head_commit.message, '[tama-poco-drive-preflight]')
+          && github.run_attempt == '1' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 115
+    permissions:
+      contents: read
+      actions: read
+    env:
+      TAMA_REBUILD_SOURCE: 'b0ed4a8d40dd42b4bf0c6eb4e0eb0d0b36923c53'
+      TAMA_FOCUSED_RUN: '45834464197'
+      TAMA_FOCUSED_SHA: '2a50d005027fcfd07de64b81c25d04459bec134d'
+      TAMA_BASELINE_SOURCE: '00039bc7385dc2c580502b30c064219802ab200c'
+      TAMA_DELIVERED_8_SHA256: 'fcb8b8dc580b629e994bfd46becefe46cbde227787982a7afa204477fead23ca'
+      NDK_VERSION: '27.2.12479018'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify focused reference provenance and unchanged application sources
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          test ! -e android/src/android/app/provider-customization.properties
+          test ! -e android/keystore.properties
+          api="repos/$GITHUB_REPOSITORY/actions/runs/$TAMA_FOCUSED_RUN"
+          gh api "$api" | jq -e --arg branch "${GITHUB_REF#refs/heads/}" --arg sha "$TAMA_FOCUSED_SHA" '
+            .event == "push" and .head_branch == $branch and .workflow_id == 427049908 and
+            .run_attempt == 1 and .head_sha == $sha and .status == "completed" and .conclusion == "success"' >/dev/null
+          gh api "$api/jobs" | jq -e --arg sha "$TAMA_FOCUSED_SHA" '
+            .jobs as $jobs |
+            ($jobs|length) == 4 and
+            ([$jobs[]|select(.name == "preview-reference" and .head_sha == $sha and
+              .conclusion == "skipped")]|length) == 1 and
+            ([$jobs[]|select(.name != "preview-reference" and .head_sha == $sha and .conclusion == "success")
+              |.name]|sort) == ["isolated-reference (chat-follow)","isolated-reference (photo-queue)","isolated-reference (smoke)"]' >/dev/null
+          [[ $(gh api "$api/artifacts" --jq .total_count) == 0 ]]
+          git merge-base --is-ancestor "$TAMA_FOCUSED_SHA" HEAD
+          git merge-base --is-ancestor "$TAMA_BASELINE_SOURCE" HEAD
+          # A fallback rebuild must keep the app, approved assets and full probes
+          # from the qualified Android source. Its binary still needs fresh receipts.
+          git merge-base --is-ancestor "$TAMA_REBUILD_SOURCE" HEAD
+          git diff --exit-code "$TAMA_REBUILD_SOURCE" -- android/src android/deps android/scripts scripts/android/build-natives.sh
+          # Only edition metadata, the additive upgrade probe and the runner harness differ.
+          git diff --exit-code "$TAMA_FOCUSED_SHA" -- android/src android/deps scripts/android/build-natives.sh \
+            ':(exclude)android/src/android/app/build.gradle.kts' \
+            ':(exclude)android/src/android/app/src/androidTestTamaTest/java/io/github/nanomuse/isolated/PocoUpgradeInstrumentedTest.kt' \
+            ':(exclude)android/src/android/app/src/androidTestTamaTest/java/io/github/nanomuse/isolated/PipCareArtInstrumentedTest.kt' \
+            ':(exclude)android/src/android/app/src/androidTest/java/io/github/nanomuse/isolated/ReferenceComposeHost.kt' \
+            ':(exclude)android/src/android/app/src/androidTest/java/io/github/nanomuse/isolated/BrowserChatInstrumentedTest.kt' \
+            ':(exclude)android/src/android/app/src/androidTest/java/io/github/nanomuse/isolated/MultiReferenceEditInstrumentedTest.kt'
+          git diff --exit-code "$TAMA_BASELINE_SOURCE" -- android/deps scripts/android/build-natives.sh \
+            android/src/android/app/src/main/{cpp,jniLibs,assets,res,AndroidManifest.xml} \
+            android/src/android/app/src/tamaTest/AndroidManifest.xml android/src/android/app/src/tamaHabitatCarePreview \
+            ':(exclude,glob)android/src/android/app/src/main/res/**/nm_strings.xml'
+          printf '::notice title=POCO validation source gate::Run %s passed on source %s. Same app and smoke sources.\n' "$TAMA_FOCUSED_RUN" "$TAMA_FOCUSED_SHA"
+      - name: Require private Drive create and byte readback before building an APK
+        env:
+          TAMA_TEST_DRIVE_OAUTH_JSON: ${{ secrets.TAMA_TEST_DRIVE_OAUTH_JSON }}
+        run: |
+          set +x
+          set -euo pipefail
+          python3 scripts/android/poco-final-drive.py probe
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache-jdk: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26'
+          cache: false
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platforms;android-36 build-tools;35.0.0 cmake;3.22.1 ndk;${{ env.NDK_VERSION }} emulator system-images;android-35;google_apis;x86_64
+      - name: Build the same full Android native dependencies
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          export GOROOT="$(go env GOROOT)" GOPATH="$(go env GOPATH)"
+          export PATH="$GOPATH/bin:$PATH"
+          bash scripts/android/build-natives.sh
+      - name: Assemble the .9 candidate and its separate test APK
+        timeout-minutes: 32
+        env:
+          TAMA_TEST_KEYSTORE_BASE64: ${{ secrets.TAMA_TEST_KEYSTORE_BASE64 }}
+          TAMA_TEST_STORE_PASSWORD: ${{ secrets.TAMA_TEST_STORE_PASSWORD }}
+          TAMA_TEST_KEY_ALIAS: ${{ secrets.TAMA_TEST_KEY_ALIAS }}
+          TAMA_TEST_KEY_PASSWORD: ${{ secrets.TAMA_TEST_KEY_PASSWORD }}
+        run: bash scripts/android/build-poco-upgrade.sh candidate
+      - name: Verify the exact candidate and its payload
+        id: candidate
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/tama-poco-validation"
+          apk="$stage/candidate.apk"
+          probe="$stage/guest-androidTest.apk"
+          python3 scripts/android/verify-poco-evaluation.py --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --source "$GITHUB_SHA" --edition 9 "$apk" "$probe" | tee "$stage/candidate.log"
+          sha=$(sed -n 's/^apk_sha256=//p' "$stage/candidate.log")
+          [[ $sha =~ ^[0-9a-f]{64}$ ]]
+          printf 'TAMA_EVAL_APK=%s\nTAMA_EVAL_PROBE=%s\nTAMA_EVAL_SHA256=%s\n' "$apk" "$probe" "$sha" >> "$GITHUB_ENV"
+          # The audited copies stay in private runner storage for both guests.
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          rm -rf -- android/src/android/app/build/{intermediates,outputs,tmp}
+      - name: Read the registered original from its owner-only Drive file
+        id: original
+        env:
+          TAMA_TEST_DRIVE_OAUTH_JSON: ${{ secrets.TAMA_TEST_DRIVE_OAUTH_JSON }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          stage="$RUNNER_TEMP/tama-poco-validation"
+          status=0
+          python3 scripts/android/poco-final-drive.py baseline || status=$?
+          case "$status" in
+            0)
+              install -m 0600 "$RUNNER_TEMP/tama-poco-original/upgrade-baseline.apk" "$stage/upgrade-baseline.apk"
+              python3 scripts/android/verify-poco-evaluation.py --source "$TAMA_BASELINE_SOURCE" --edition 8 \
+                --build-tools "$ANDROID_HOME/build-tools/35.0.0" "$stage/upgrade-baseline.apk" "$TAMA_EVAL_PROBE"
+              printf 'TAMA_BASELINE_SHA256=%s\n' "$TAMA_DELIVERED_8_SHA256" >> "$GITHUB_ENV"
+              printf 'available\n' > "$stage/baseline-status.txt"
+              printf 'status=available\n' >> "$GITHUB_OUTPUT"
+              ;;
+            3)
+              printf 'external-access-blocked\n' > "$stage/baseline-status.txt"
+              printf 'status=external-access-blocked\n' >> "$GITHUB_OUTPUT"
+              echo '::notice title=Original .8 not tested::No authenticated original Drive bytes; no rebuild substituted.'
+              ;;
+            *) exit "$status" ;;
+          esac
+          rm -rf -- "$RUNNER_TEMP/tama-poco-original"
+      - name: Reserve KVM and disk for fresh disposable guests
+        id: guest
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          available() { df -PB1 "$RUNNER_TEMP" | awk 'NR == 2 {print $4}'; }
+          floor=$((10 * 1024 ** 3))
+          if (( $(available) < floor )); then
+            test "$(realpath "$ANDROID_HOME")" = /usr/local/lib/android/sdk
+            rm -rf -- "$HOME/.gradle/caches" "$HOME/.gradle/wrapper/dists"
+            go clean -cache -modcache
+            sudo rm -rf -- "$ANDROID_HOME/ndk"
+          fi
+          free=$(available)
+          printf '::notice title=POCO guest disk::available_bytes=%s required_bytes=%s\n' "$free" "$floor"
+          (( free >= floor ))
+      - name: Boot fresh guest and confirm all 11 clean checkpoints
+        id: clean
+        timeout-minutes: 13
+        run: bash scripts/android/start-reference-guest.sh poco-clean
+      - name: Verify focused chat, browser, photo consent and Pip on the same sealed APK
+        id: focused
+        timeout-minutes: 39
+        run: bash scripts/android/start-reference-guest.sh poco-functional
+      - name: Summarize focused receipts without content, screenshots or raw logs
+        if: ${{ always() && steps.focused.outcome != 'skipped' }}
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/tama-reference-evidence"
+          receipt() {
+            local kind="$1" v file
+            shift
+            v=$(for file in "$@"; do if [[ -f "$file" ]]; then cat -- "$file"; fi; done)
+            [[ -z "$v" ]] || printf '::notice title=POCO focused %s::%s\n' "$kind" "${v//$'\n'/%0A}"
+          }
+          groups=(poco-bootstrap browser-loopback browser-history browser-public browser-anime browser-http-error
+            reference-gallery reference-refusals pip-pack pip-pause pip-reduced)
+          # The runner forwards at most ten notices per step. Keep every verdict in
+          # one annotation, and the full sanitized details in the job summary.
+          matrix=$(for suite in "${groups[@]}"; do
+            if [[ -s "$evidence/$suite.log" ]]; then
+              head -n 1 "$evidence/$suite.log"
+            else
+              printf '%s NO RECEIPT\n' "$suite"
+            fi
+          done)
+          printf '::notice title=POCO focused verdicts::%s\n' "${matrix//$'\n'/%0A}"
+          receipt guest "$evidence/device.log"
+          receipt bootstrap "$evidence/poco-bootstrap.log"
+          for family in browser reference pip; do
+            files=()
+            for suite in "${groups[@]}"; do
+              [[ "$suite" != "$family"-* ]] || files+=("$evidence/$suite.log" "$evidence/$suite-steps.log")
+            done
+            receipt "$family" "${files[@]}"
+          done
+          sealed="$RUNNER_TEMP/tama-poco-validation/functional-receipt.txt"
+          receipt sealed "$sealed"
+          {
+            printf '### POCO focused validation (sanitized)\n\n```text\n%s\n' "$matrix"
+            if [[ -f "$evidence/device.log" ]]; then cat -- "$evidence/device.log"; fi
+            for suite in "${groups[@]}"; do
+              for file in "$evidence/$suite.log" "$evidence/$suite-steps.log"; do
+                if [[ -f "$file" ]]; then cat -- "$file"; fi
+              done
+            done
+            if [[ -f "$sealed" ]]; then cat -- "$sealed"; fi
+            printf '\n```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upgrade the original .8 in its own fresh guest; no rebuild or cleanup in the guest
+        if: ${{ success() && steps.original.outputs.status == 'available' }}
+        timeout-minutes: 13
+        run: bash scripts/android/start-reference-guest.sh poco-upgrade
+      - name: Send only the qualified candidate and read the full file back from Drive
+        id: delivery
+        env:
+          TAMA_TEST_DRIVE_OAUTH_JSON: ${{ secrets.TAMA_TEST_DRIVE_OAUTH_JSON }}
+        run: |
+          set +x
+          set -euo pipefail
+          status=0
+          python3 scripts/android/poco-final-drive.py deliver || status=$?
+          case "$status" in
+            0) echo 'status=delivered' >> "$GITHUB_OUTPUT" ;;
+            3) echo 'status=external-access-blocked' >> "$GITHUB_OUTPUT" ;;
+            *) exit "$status" ;;
+          esac
+      - name: Keep only the qualified APK sealed when private Drive readback is blocked
+        id: retention
+        if: >-
+          ${{ success() && steps.clean.outcome == 'success' && steps.focused.outcome == 'success'
+              && steps.original.outputs.status == 'external-access-blocked'
+              && steps.delivery.outputs.status == 'external-access-blocked' }}
+        run: python3 scripts/android/seal-poco-final.py
+      - name: Retain ciphertext only, for two days in the private repository
+        if: ${{ !cancelled() && steps.retention.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tama-poco-pending-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/tama-poco-pending/candidate.cms
+            ${{ runner.temp }}/tama-poco-pending/receipt.txt
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
+      - name: Require Drive byte verification before declaring private delivery
+        if: ${{ success() && steps.delivery.outputs.status != 'delivered' }}
+        run: |
+          echo '::error title=POCO delivery blocked::Runner has no authorized Drive readback. No installation is approved.'
+          exit 1
+      - name: Remove locally staged APKs and raw evidence
+        if: ${{ always() }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          rm -rf -- "$RUNNER_TEMP/tama-poco-original" "$RUNNER_TEMP/tama-poco-validation" \
+            "$RUNNER_TEMP/tama-poco-pending" "$RUNNER_TEMP/tama-reference-evidence" android/src/android/app/build/outputs/apk
+          rm -f -- "$RUNNER_TEMP/tama-reference-boot.log"

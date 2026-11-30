@@ -14,23 +14,23 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 
-from cloud.nanomuse_cloud.hub import Hub  # noqa: E402
+from cloud.nanomuse_cloud.hub import Connection, Hub  # noqa: E402
 
 
-class FakeDevice:
+class FakeDevice(Connection):
     def __init__(self, device_id: str, kind: str) -> None:
-        self.account_id = "synthetic-account"
-        self.device_id = device_id
-        self.name = device_id
-        self.kind = kind
-        self.closed = False
+        super().__init__(
+            ws=None,
+            account_id="synthetic-account",
+            key_hash="",
+            device_id=device_id,
+            name=device_id,
+            kind=kind,
+        )
         self.frames: list[dict] = []
 
     async def send(self, frame: dict) -> None:
         self.frames.append(frame)
-
-    def brief(self) -> dict:
-        return {"id": self.device_id, "name": self.name, "kind": self.kind}
 
 
 async def probe() -> bool:
@@ -52,6 +52,7 @@ async def probe() -> bool:
     hub.online[old.account_id].pop(old.device_id)
     await hub._fail_pending_for(old)
     await hub._call(new, frame)
+    assert len(target.frames) == 2, "The replacement synthetic call must reach the target"
     # The old target worker is still running and answers after the id was reused.
     await hub._answer(
         target,

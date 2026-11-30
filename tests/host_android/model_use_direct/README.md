@@ -9,19 +9,34 @@ in selected cases, a peer stopped at the callback, and a stop after submission
 before an image download or raw/text output write. A conservative submission
 marker is not evidence that a request reached the provider or was charged.
 
-Four additional tests exercise the real provider stream parsers for simulated
-OpenAI Chat Completions, OpenAI Responses, Anthropic and Gemini SSE. The emitted
-finish reasons and tool ids are fed into the real strict `HeadlessTurn` and the
-actual extracted assistant/tool-result serializers. A fake assembles and stores
-the rows: neither `ChatViewModel` nor an Android/Room agent loop runs. These
-fixtures check clean, partial, refused and missing terminal events and a fake
-tool round-trip. In the normal identity, Gemini still synthesizes `end_turn`
-when no reason arrives; this legacy behavior is explicitly retained and the
-normal app does not use the strict receipt. The result is not a real provider
-or full end-to-end test.
+The loopback tests drive the actual OpenAI Chat Completions, OpenAI Responses,
+Anthropic and Gemini parsers. Their finish reasons and tool IDs feed the real
+strict `HeadlessTurn` and the extracted saved-row serializers. They cover the
+Laguna typed tool call and continuation, text pretending to be a tool call,
+text-only cost refusal before a pixel request, byte-preserving native vision
+versus text projection, and injected exception/cancellation of the extracted
+collection path. The saved-row decoder keeps the photos of marked edits and old,
+unmarked standalone edits in the UI without including them in later vision
+requests. A caption that asks to describe the photo still reaches native vision.
+The agent loop assembles nothing in these fixtures; tool results, UI and writes are substituted. In the normal
+identity, the marker does not change history and Gemini's legacy `end_turn`
+when the reason is missing remains a control.
 
-The latest run executed **51 tests per identity**, with one `Assume` in the
-parallel identity and 11 in the normal identity, and no failures.
+`OpenAIRejectionWireTest` inspects the actual Chat Completions POST for each
+401/402/403/404/429. A connection refusal or a read timeout before headers has
+no HTTP status, even when the timeout followed a sent POST. The tests check
+whether the observed `Retry-After` qualifies for agent recovery; they do not
+run the agent's wait or Stop. A revoke/re-enable checks the old grant at the
+client right before I/O; a new grant can start a separate request. The 503
+`Retry-After: 0` control checks that the guarded Test transport cannot silently
+replay while Normal still follows the legacy client policy.
+`LocalOpenAiFixtureHostTest` runs the same fixture
+as the isolated guest: a prompt in history, a title summary and a non-streamed
+request do not use up its rejection queue.
+
+The latest run reported **130 passes in Test and 93 in Normal**, with 1 and 14
+assumption skips respectively, and no JUnit failures. The total `run` counts are
+131 and 107; they include skipped cases.
 
 **This is not an Android build or end-to-end test.** Android Context, preferences,
 `BuildConfig`, the provider repository, `ProviderFactory`, offload socket, PRoot,
@@ -31,22 +46,17 @@ records the `record` argument; it does not exercise the real `OwnTurns` wrapper,
 OAuth, network proxy, Room, UI or Android lifecycle. The peer is injected by the
 test, not obtained from Android `LocalSocket.getPeerCredentials()`.
 
-The latest host run used Java 17 and Kotlin 2.1.20 with coroutines from that Kotlin
-installation. `TAMA_JARS_DIR` must supply JUnit 4.13.2, Hamcrest 1.3, Okio 3.6.0,
+The latest host run used Java 21, Kotlin 2.1.0 and the Kotlin 1.9 distribution's
+compatible coroutines JAR. If `kotlinc` runs out of heap, the suite ran with
+`JAVA_OPTS='-Xmx768m -Xms64m'`.
+`TAMA_JARS_DIR` must supply JUnit 4.13.2, Hamcrest 1.3, Okio 3.6.0,
 OkHttp and MockWebServer 4.12.0, and org.json 20231013. Individual paths can be
 set with `JUNIT_JAR`, `HAMCREST_JAR`, `OKIO_JAR`, `OKHTTP_JAR`, `MOCKWEB_JAR`,
 `JSON_JAR` and `COROUTINES_JAR`; see `run.sh` for default filenames. No JAR is
 checked in or downloaded by this script.
 
-In the latest run, OkHttp 4.12.0 and Okio 3.6.0 JARs were obtained from a
-third-party GitHub Maven cache; their SHA-1 digests matched the checksums in
-Apache Solr's `releases/solr/9.7.0` tag. Their SHA-256 values were respectively
-`b1050081b14bb7a3a7e55a4d3ef01b5dcfabc453b4573a4fc019767191d5f4e0` and
-`67543f0736fc422ae927ed0e504b98bc5e269fda0d3500579337cb713da28412`.
-No publisher signatures were verified. MockWebServer was compiled from the
-OkHttp 4.12.0 tagged source after replacing one deprecated `toLowerCase` call;
-JSON and JUnit were compiled from tagged sources and Hamcrest came from the
-JUnit source tree. An earlier host run used more heavily adapted OkHttp/Okio
-sources. None of these runs is an Android dependency or compatibility check.
-Re-run the Gradle Android tests with verified dependencies and test on a device
-before treating this as a release result.
+The JVM-only Okio, OkHttp and MockWebServer JARs in this run were built from
+tagged source with JVM compatibility adjustments, not verified official
+binaries. JSON and JUnit came from tagged source and Hamcrest from the JUnit
+source tree. Use the Gradle Android tests with verified dependencies and test
+on a device before treating this as a release result.

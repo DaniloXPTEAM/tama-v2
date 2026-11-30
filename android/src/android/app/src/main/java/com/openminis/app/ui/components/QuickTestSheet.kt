@@ -1,5 +1,7 @@
 package com.openminis.app.ui.components
 
+import ai.tama.media.AgnesImages
+import ai.tama.media.AgnesQuickImageTest
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -41,7 +43,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,7 +53,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.openminis.app.BuildConfig
 import com.openminis.app.R
+import com.openminis.app.offload.OffloadPermissionManager
+import com.openminis.app.ui.chat.OffloadPermissionDialog
 import com.openminis.app.data.model.LLMMessage
 import com.openminis.app.data.model.LLMMediaAttachment
 import com.openminis.app.data.model.ModelEntry
@@ -106,6 +110,7 @@ enum class QuickTestKind {
 
 /** Result state of a single test run. */
 sealed class QuickTestState {
+    object Ready : QuickTestState()
     object Running : QuickTestState()
     data class TextReply(val text: String) : QuickTestState()
     data class ImageReply(val data: ByteArray) : QuickTestState()
@@ -128,6 +133,8 @@ private class QuickTestRun(val kind: QuickTestKind) {
  */
 internal fun applicableKinds(entry: ModelEntry): List<QuickTestKind> {
     val model = entry.model
+    // nanoMuse: the two exact image IDs cannot be probed via chat, even with legacy metadata.
+    if (AgnesImages.imageOnlyInTest(model.id)) return listOf(QuickTestKind.IMAGE_GEN)
     val outputs = (model.outputModalities ?: emptyList()).map { it.normalizeModalityName() }
     val inputs = (model.inputModalities ?: emptyList()).map { it.normalizeModalityName() }
     val kinds = mutableListOf<QuickTestKind>()
@@ -150,16 +157,25 @@ fun QuickTestSheet(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val testApp = BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test"
+    val imageTestSessionId = remember(entry.id) {
+        if (testApp) AgnesQuickImageTest.SESSION_PREFIX + java.util.UUID.randomUUID() else null
+    }
+    androidx.compose.runtime.DisposableEffect(imageTestSessionId) {
+        onDispose { imageTestSessionId?.let(OffloadPermissionManager::clearSessionGrants) }
+    }
     val runs = remember(entry.id) {
         mutableStateListOf<QuickTestRun>().apply {
-            applicableKinds(entry).forEach { add(QuickTestRun(it)) }
+            applicableKinds(entry).forEach { kind ->
+                add(QuickTestRun(kind).also { if (testApp && kind == QuickTestKind.IMAGE_GEN) it.state = QuickTestState.Ready })
+            }
         }
     }
     val isRunning by remember { derivedStateOf { runs.any { it.state is QuickTestState.Running } } }
 
-    // Kick off all tests on first show (once per entry).
+    // nanoMuse: opening a sheet isn't a request to buy an image. Run that lane only on a tap.
     androidx.compose.runtime.LaunchedEffect(entry.id) {
-        runAll(scope, context, entry, providerRepository, runs)
+        runAll(scope, context, entry, providerRepository, runs.filterNot { it.state == QuickTestState.Ready }, imageTestSessionId)
     }
 
     ModalBottomSheet(
@@ -185,12 +201,13 @@ fun QuickTestSheet(
                     modifier = Modifier.weight(1f),
                 )
                 IconButton(
-                    onClick = { runAll(scope, context, entry, providerRepository, runs) },
+                    onClick = { runAll(scope, context, entry, providerRepository, runs, imageTestSessionId) },
                     enabled = !isRunning,
                 ) {
                     Icon(
                         Icons.Filled.Refresh,
-                        contentDescription = stringResource(R.string.quicktest_run_again),
+                        contentDescription = stringResource(if (runs.any { it.state == QuickTestState.Ready })
+                            R.string.nm_quick_image_run else R.string.quicktest_run_again),
                     )
                 }
                 MinisTextButton(onClick = onDismiss) {
@@ -235,15 +252,18 @@ fun QuickTestSheet(
             Spacer(Modifier.height(14.dp))
 
             runs.forEach { run ->
-                TestCard(run)
+                TestCard(run, if (run.state != QuickTestState.Ready) null else {
+                    { runAll(scope, context, entry, providerRepository, listOf(run), imageTestSessionId) }
+                })
                 Spacer(Modifier.height(10.dp))
             }
         }
     }
+    if (imageTestSessionId != null) OffloadPermissionDialog(quickTestSessionId = imageTestSessionId)
 }
 
 @Composable
-private fun TestCard(run: QuickTestRun) {
+private fun TestCard(run: QuickTestRun, start: (() -> Unit)? = null) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -271,12 +291,14 @@ private fun TestCard(run: QuickTestRun) {
         }
         Spacer(Modifier.height(8.dp))
         TestContent(run)
+        if (start != null) MinisButton(onClick = start) { Text(stringResource(R.string.nm_quick_image_run)) }
     }
 }
 
 @Composable
 private fun StatusBadge(run: QuickTestRun) {
     when (val s = run.state) {
+        QuickTestState.Ready -> Unit
         is QuickTestState.Running -> CircularProgressIndicator(
             modifier = Modifier.size(18.dp),
             strokeWidth = 2.dp,
@@ -309,6 +331,7 @@ private fun StatusBadge(run: QuickTestRun) {
 @Composable
 private fun TestContent(run: QuickTestRun) {
     when (val s = run.state) {
+        QuickTestState.Ready -> Text(stringResource(R.string.nm_image_call_consent), style = MaterialTheme.typography.bodySmall)
         is QuickTestState.Running -> Text(
             stringResource(R.string.quicktest_testing),
             style = MaterialTheme.typography.bodySmall,
@@ -414,14 +437,16 @@ private fun runAll(
     context: android.content.Context,
     entry: ModelEntry,
     providerRepository: ProviderRepository,
-    runs: SnapshotStateList<QuickTestRun>,
+    requested: List<QuickTestRun>,
+    imageTestSessionId: String?,
 ) {
+    val runs = requested.filterNot { it.state == QuickTestState.Running && imageTestSessionId != null && it.kind == QuickTestKind.IMAGE_GEN }
     runs.forEach { it.state = QuickTestState.Running; it.elapsedMs = 0 }
     runs.forEach { run ->
         AppLogger.info(TAG, "[QuickTest] start model=${entry.model.id} kind=${run.kind}")
         scope.launch {
             val start = System.currentTimeMillis()
-            val result = performTest(run.kind, entry, providerRepository, context)
+            val result = performTest(run.kind, entry, providerRepository, context, imageTestSessionId)
             run.elapsedMs = System.currentTimeMillis() - start
             run.state = result
             when (result) {
@@ -440,6 +465,7 @@ internal suspend fun performTest(
     entry: ModelEntry,
     providerRepository: ProviderRepository,
     context: android.content.Context,
+    imageTestSessionId: String? = null,
 ): QuickTestState = withContext(Dispatchers.IO) {
     // nanoMuse: provider errors can echo prompts or credentials. Keep only known
     // local messages in the parallel app; an image failure may still be billable.
@@ -464,6 +490,25 @@ internal suspend fun performTest(
             error is kotlinx.coroutines.CancellationException) throw error
         return failure(if (ai.tama.pricing.ModelCostGuard.causedByBlock(error))
             context.getString(R.string.nm_model_cost_blocked) else error.message ?: fallback)
+    }
+    // nanoMuse: resolve the exact Agnes account and capability before asking for
+    // one call. Billing refusals come from the dedicated image client.
+    if (kind != QuickTestKind.IMAGE_GEN && AgnesImages.imageOnlyInTest(entry.model.id)) {
+        return@withContext QuickTestState.Failure(context.getString(R.string.nm_image_capability_missing))
+    }
+    if (kind == QuickTestKind.IMAGE_GEN && BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") {
+        val saved = providerRepository.instance(entry.providerInstanceId)
+        if (AgnesImages.imageOnlyInTest(entry.model.id) || saved?.let(AgnesImages::account) == true) {
+            return@withContext when (val result = AgnesQuickImageTest.run(context, providerRepository, entry, imageTestSessionId)) {
+                is AgnesQuickImageTest.Result.Picture -> QuickTestState.ImageReply(result.bytes)
+                is AgnesQuickImageTest.Result.Blocked -> QuickTestState.Failure(
+                    ai.tama.media.CustomImageRoute.withRetryHint(context, context.getString(result.message), result.retryAfterSeconds),
+                )
+            }
+        }
+        val imageGen = io.github.nanomuse.avatar.ImageGen
+        if (imageGen.freeImagesOnly(context) || imageGen.freeImagesOnly(context, entry.providerInstanceId))
+            return@withContext QuickTestState.Failure(context.getString(R.string.nm_image_free_only_action))
     }
     if (!ai.tama.pricing.ModelCostGuard.permits())
         return@withContext failure(context.getString(R.string.nm_model_cost_blocked))

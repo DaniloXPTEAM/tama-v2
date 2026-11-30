@@ -68,6 +68,12 @@ object Provenance {
         @Volatile var turns: (() -> Int)? = null
     }
 
+    /** nanoMuse: a Test alarm tags its own request without pinning the session's next turn. */
+    internal class RoutineRun(val sessionId: String, val kind: String, val userId: () -> String?) :
+        AbstractCoroutineContextElement(RoutineRun) {
+        companion object Key : CoroutineContext.Key<RoutineRun>
+    }
+
     /** A screen task under way on this thread: its id and the step the model is asked about. */
     class Hands(trajectory: String, @Volatile var step: Int = 0) : AbstractCoroutineContextElement(Hands) {
         companion object Key : CoroutineContext.Key<Hands>
@@ -199,6 +205,10 @@ object Provenance {
         if (session == null) {
             return Fields(RUN_PERSON, turnOf(messages), stepOf(messages), trajectory, trajectoryStep)
         }
+        val routineRun = context[RoutineRun]?.takeIf { it.sessionId == session.sessionId }
+        val scopedRun = routineRun?.userId?.invoke()?.let { id ->
+            routineRun.kind.takeIf { messages.lastOrNull(::isPersonMessage)?.dbMessageId == id }
+        }
         val counted = session.turns?.let { count -> runCatching { count() }.getOrDefault(0) } ?: 0
         synchronized(lock) {
             val row = row(session.sessionId)
@@ -213,7 +223,7 @@ object Provenance {
             }
             row.step++
             if (!conversation.isNullOrEmpty()) row.conversation = conversation
-            return Fields(row.run, turn, row.step, trajectory, trajectoryStep)
+            return Fields(scopedRun ?: row.run, turn, row.step, trajectory, trajectoryStep)
         }
     }
 

@@ -272,6 +272,7 @@ import com.openminis.app.data.repository.MemoryRepository
 import com.openminis.app.data.repository.ProviderRepository
 import com.openminis.app.ui.browser.BrowserSheet
 import com.openminis.app.ui.theme.ChatColors
+import com.openminis.app.ui.components.ImageGalleryItem
 import com.openminis.app.ui.components.MinisTextButton
 
 // ─── User Message (right-aligned, iOS: tertiarySystemFill bubble, 18dp radius) ─
@@ -295,6 +296,7 @@ internal fun UserMessageBubble(
     onDeleteFromHere: (() -> Unit)? = null,
     onWithdraw: (() -> Unit)? = null,
     onPreviewFile: (Uri, String) -> Unit = { _, _ -> },
+    onOpenImageGallery: ((List<ImageGalleryItem>, Int) -> Unit)? = null, // nanoMuse
 ) {
     var showMenu by remember { mutableStateOf(false) }
     val isQueued = message.isQueued
@@ -361,6 +363,8 @@ internal fun UserMessageBubble(
                         allFileNames = message.attachmentNames,
                         nonImageUris = message.attachmentUris,
                         onPreviewFile = onPreviewFile,
+                        referenceMessageId = message.id.takeIf { !message.isQueued && onOpenImageGallery != null }, // nanoMuse
+                        onOpenImageGallery = onOpenImageGallery,
                     )
                 }
 
@@ -557,8 +561,19 @@ internal fun UserAttachmentList(
     allFileNames: List<String>,
     nonImageUris: List<Uri> = emptyList(),
     onPreviewFile: (Uri, String) -> Unit = { _, _ -> },
+    referenceMessageId: String? = null,
+    onOpenImageGallery: ((List<ImageGalleryItem>, Int) -> Unit)? = null, // nanoMuse
 ) {
     var previewImageIndex by remember { mutableStateOf<Int?>(null) }
+    // nanoMuse: carry the displayed row's provenance, never infer it by
+    // filename. The Test VM rechecks the local file, row and active session.
+    fun galleryItems() = imageUris.mapIndexed { i, uri ->
+        ImageGalleryItem(
+            model = uri,
+            caption = allFileNames.getOrNull(i),
+            referenceMessageId = referenceMessageId.takeIf { uri.scheme == "file" },
+        )
+    }
 
     // attachmentNames[0..imageUris.size-1] correspond to images; rest are non-image files.
     val imageCount = imageUris.size
@@ -581,7 +596,10 @@ internal fun UserAttachmentList(
                     .clip(RoundedCornerShape(8.dp))
                     .background(ChatColors.secondaryBg)
                     .border(0.5.dp, ChatColors.thumbnailBorder, RoundedCornerShape(8.dp))
-                    .clickable { previewImageIndex = idx },
+                    .clickable {
+                        if (onOpenImageGallery != null) onOpenImageGallery(galleryItems(), idx) // nanoMuse
+                        else previewImageIndex = idx
+                    },
             )
         }
 
@@ -608,12 +626,7 @@ internal fun UserAttachmentList(
         // taps. attachmentNames[0..imageCount-1] are the image filenames
         // in display order so they line up 1:1 with imageUris.
         com.openminis.app.ui.components.ImageGalleryViewer(
-            items = imageUris.mapIndexed { i, uri ->
-                com.openminis.app.ui.components.ImageGalleryItem(
-                    model = uri,
-                    caption = allFileNames.getOrNull(i),
-                )
-            },
+            items = galleryItems(),
             startIndex = startIdx,
             onDismiss = { previewImageIndex = null },
         )

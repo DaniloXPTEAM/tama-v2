@@ -1,6 +1,10 @@
 # TAMA V2: andamento e evidências
 
-**Rodada atual:** o relato das correções do teste manual prevalece sobre a prioridade antiga
+**25/11/2026: avaliação no POCO reprovada pelo proprietário.** Ver o [registro do chat, da
+Higiene e da rejeição visual do Habitat](TAMA_V2_POCO_INCIDENCIA_2026_11_25.md). O smoke da
+entrega privada não substitui o aceite no aparelho. A animação precisa ser refeita.
+
+**Revisão anterior:** o relato das correções do teste manual prevalece sobre a prioridade antiga
 registrada abaixo. Consulte `TAMA_V2_CORRECOES_TESTE_MANUAL.md` para o estado de cada item e
 para os limites das provas. O artefato paralelo antigo citado abaixo foi removido, mas a consulta
 atual de metadados encontrou outros artefatos antigos não expirados no GitHub, incluindo artefatos

@@ -3,6 +3,121 @@
 All notable changes to nanoMuse. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/). Unreleased changes are on `main`.
 
 ## [Unreleased]
+- Localized scheduled routines in the Android Test prompt size report and used the standard Simplified Chinese term for model providers in the image price notice.
+- Made host browser downloads wait for a separately confirmed transfer and show the completed file in its own chat. Downloads no longer replace existing workspace files.
+- Kept runtime data and browser profiles out of the Library, file viewer, chat attachments and new artifact cards, including when opening a signed file link.
+- Made the host browser report HTTP error pages as failed navigations. Added a separately approved action to save verified page text as a chat artifact.
+- Let the runtime and its web viewer read a specific PDF page, including pages beyond the preview, without changing the original download or the agent's write approvals.
+- Kept the reply preview and Stop feedback for queued Android Test chat messages separate from the alarm that ran before them.
+- Made Android Test alarm prompts report only their own saved reply. A refused alarm no longer queues a chat message or leaves a routine mark for someone else's turn.
+- Kept Android Test alarm retries from reporting another chat turn's reply. Refused, stopped or unfinished retries no longer appear as successful runs.
+- Made Android Test skip an alarm run if its model-cost settings changed before it reached the chat, and show the refusal in the run history.
+- Made Android Test check each armed routine alarm before dispatch, so repeated or superseded deliveries do not start another run.
+- Separated Android Test routine alarms whose old request codes matched, so pausing or deleting one does not cancel the other's alarm.
+- Kept Android Test routine completions from undoing a concurrent deletion or pause, and kept run history when saving an edited routine.
+- Added a local command to check the same Android Test APK pair in two disposable guests, without GitHub Actions or upload.
+- Added Android Test routine probes for alarm delivery, foreground service, persisted history, cost veto and loopback Hub Stop. The full API 35 QA gate requires their receipts for the same app and probe APKs.
+- Kept Android Test chat errors with the turn that produced them. A failed request without a saved reply no longer marks an earlier answer.
+- Blocked retries that use a revoked cost grant in Android Test, even after a later opt-in. Kept a reply attributed to the model that received its request.
+- Required a confirmed document before Android Test can use extracted browser text. A stopped or failed load no longer reuses the previous page as evidence.
+- Closed the on-screen keyboard after sending in the Android Test chat and deferred scrolling until layout could measure the reply or the queued edit safely.
+- Reserved visible space above the Android Test chat composer and followed newly laid-out messages without resetting someone reading older messages. Kept the photo gallery open independently of the message row so its reference action can add a second photo.
+- Let Android Test edits send one or two ordered original photos after a single approval showing the references. Routed attached-subject clone, beach and pose requests to the editor, including the reported clone misspelling, instead of starting a new picture.
+- Kept the Android Test Habitat’s Hygiene button on the care action. It now says when the pet is already clean instead of opening the needs panel.
+- Routed requests to duplicate the subject beside itself in an attached photo to the Android Test reference editor, not to image reading.
+- Prepared a local arm64 assembly option for evaluating the existing Pip preview on a test phone. Kept the default Test and Normal builds unchanged.
+- Gave the opt-in Android Test Pip preview articulated floor visits and a paced exit from the bath. Kept the approved clips and the default artwork unchanged.
+- Added an opt-in young Pip artwork preview for rest, feeding and bathing in the Android Test Habitat. Kept the default Test and Normal app artwork unchanged.
+- Moved Pip texture preparation off the Android Test Habitat UI thread and kept the existing still portrait visible while it loads.
+- Made bathing update persistent hygiene in the Android Test Habitat and added local pet renaming without changing the assistant profile.
+- Added varied sitting and settling poses for Pip in the Android Test Habitat, plus a single hop after a confirmed success while Pip is rested and visible. Kept Pet care, progression and the profile avatar unchanged.
+- Cleaned Pip’s cutout and gave it articulated steps with planted paws, contact shadows, and distinct tap and caress reactions in Android Test. Left Habitat rooms and other avatars unchanged.
+
+- Added a bottom-bar shortcut to Habitat in Android Test, a room-only avatar picker, and floor exploration for Pip. Kept the existing avatar animations and care rules.
+
+- Let standalone edits in Android Test use an unambiguous, local photo already in the same chat, with a thumbnail and a fresh one-time approval. Answered the reported editing and price questions locally and kept older pixels out of new chat requests.
+
+- Routed requests to put the same person in a new outfit to the Android Test reference editor. Let a photo edit started from a previous message add a new turn with the visible attachment, without replacing chat history.
+
+- Let explicitly approved Agnes image requests in Android Test reach the provider without local price guesses or a cached refusal. Reported explicit payment refusals without a retry or model switch.
+
+- Routed attached-photo requests to keep the same person and outfit in a different setting to the Android Test reference editor, not to image reading.
+
+- Gave the Android Test Habitat local Pip animations for breathing, blinking, touch, rest and confirmed agent outcomes. Kept care and progress rules unchanged.
+
+- Matched the Agnes Image 2.1 Flash Studio requests in Android Test. Kept the chat import filter separate from one-call image approval and showed provider wait times without retrying.
+
+- Recognized recreation, wardrobe, pose, scene and composition requests as reference edits in Android Test. Ran Agnes image Quick Test and chat edits on the exact compatible model with one-call permission, without treating a trial as verified free use. Kept individual rejection details in the local diagnostic.
+
+- Kept explicit photo edits on the reference editor in Android Test when submitted with line breaks or from a shared draft. Rejected mismatched edit drafts locally and prevented standalone reference edits saved by older builds from replaying as vision chat.
+
+- Routed standalone reference edits in Android Test directly to an authorized Agnes editor in Automatic or Manual mode, without sending the source photo to chat. Kept queued edits separate from chat batches and stopped old edits from replaying through chat actions. Selected approved native vision separately for actual image questions.
+
+- Offered the image tool for recognized compound picture requests in Android Test and kept prompt-only generation out of reference turns. Replaced recognized tool imitations with a local notice without discarding real tool receipts on fallback or resume. The local diagnostic now shows the Test version and distinguishes several local blocks.
+
+- Distinguished opening a page from extracting its text in Android Test, and showed the browser's actual result when a browser-only reply ended without text.
+- Ended the pending browser action when Stop was pressed in Android Test, without treating a stopped page as a successful read.
+- Fixed image attachment routing for text-only chat in Android Test. Offered image reading only with an eligible Manual Vision Group, kept native image input intact, and refused automatic retries of an auxiliary read.
+
+- Reorganized the Android Test Pet screen into a Habitat with visible care actions, scene backgrounds and local room customization. Kept the Pet's progress and care rules intact.
+
+- Displayed the saved image from an Android Test image tool call in chat, even when the model does not repeat the attachment link or agent steps are hidden.
+
+- Restored missing free-chat evidence for approved accounts in Android Test without requiring a manual model pick first. Separated Agnes image evidence from chat pricing and showed the exact saved image approval that needs attention.
+
+- Routed standalone image requests, including the spelling “iamgem”, directly to the image tool in Android Test. Kept legacy Agnes image entries out of chat and replaced fake tool transcripts with a notice.
+
+- Kept image calls from managed shells on their own chat's free-only policy in Android Test.
+
+- Showed chat mode, the active personal-key route and separate input/output capabilities in the Android Test picker. Added code wrapping without changing copied text.
+
+- Added a searchable bundled provider directory and a dedicated custom compatible form to Android Test. Automatic code requests prefer capable, approved models.
+
+- Kept unverified image generators out of free-only Android Test requests and choices.
+
+- Distinguished image input from image output and queried the OpenRouter image-output catalogue in the Android Test build.
+
+- Distinguished confirmed free chat offers from unverified account plans and prices in the Android Test build, without asking users to declare a plan.
+
+- Prevented a read-only Android test key check from sending the key again after an HTTP 503 that requests an immediate retry.
+
+- Adjusted the parallel Android test build’s chat header, model picker, avatar footer and Hands setup, with PT-BR labels.
+
+- Counted confirmed personal-key chat responses and offered a larger approved context after a confirmed input overflow in the parallel Android test build.
+
+- Clarified image cost refusals for personal-key chat in the parallel Android test build without changing media permissions.
+
+- Added a read-only key check to the saved-provider screen and kept provider-prefix hints from replacing the address on paste in the parallel Android test build.
+
+- Unified the personal-key free chat filter and bulk approval in the parallel Android test build without changing the cost guards.
+
+- Fixed automatic chat recovery for misconfigured recipients and explicit provider refusals on personal-key routes in the parallel Android test build.
+
+- Clarified the parallel Android chat usage sheet when provider usage has not been reported.
+
+- Added a reversible free-catalogue view filter for own-key OpenRouter providers in the parallel Android test build.
+
+- Replaced literal tool-call markup in image replies with a localized notice in the parallel Android test build.
+
+- Added an automatic larger-context fallback at the local capacity stop in the parallel Android test build.
+
+- Used fresh free-catalogue evidence to rank automatic chat candidates within the selected own-key OpenRouter account in the parallel Android test build.
+
+- Added an explicit, short-lived retry offer after a failed standalone image request in the parallel Android test build.
+
+- Avoided suggesting an image charge for known preflight refusals in the parallel Android test build.
+
+- Added a one-touch chat-route approval for visible OpenRouter models advertised free in the current catalogue, in the parallel Android test build.
+
+- Show complete localized context-limit notices in the parallel Android test build.
+
+- Added an opt-in key check for selected official model-list endpoints in the parallel Android test build.
+
+- Used fresh own-key OpenRouter free-import metadata for automatic chat and tool capabilities in the parallel test build, without changing spending permissions.
+
+- Localized the model refresh row for configured own-key providers in the parallel Android test build.
+
+- In the parallel Android test build, asked for a local recipient review for selected key prefixes on covered provider and chat paths. Other transports remain unverified.
 
 - Split Android chat tool dispatch and stream handling out of the agent loop to reduce generated JVM method size.
 
@@ -99,6 +214,8 @@ All notable changes to nanoMuse. The format follows [Keep a Changelog](https://k
 - Rewrote all Simplified Chinese documentation in plain language, added inline term explanations and a bilingual glossary, and clarified navigation labels, privacy and backup wording, and desktop update guidance.
 
 ### Cloud
+
+- Kept Hub task replies and exact Stop requests on the connections that started the call, even after a socket is replaced.
 
 - Stopped scheduled relay backups before copying when free disk space was insufficient, and prevented overlapping backup runs. For #858.
 

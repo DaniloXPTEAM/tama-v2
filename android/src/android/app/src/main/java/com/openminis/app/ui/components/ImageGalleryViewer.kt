@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -67,6 +68,7 @@ import kotlinx.coroutines.launch
 data class ImageGalleryItem(
     val model: Any,
     val caption: String? = null,
+    val referenceMessageId: String? = null,
 )
 
 /**
@@ -90,6 +92,7 @@ fun ImageGalleryViewer(
     items: List<ImageGalleryItem>,
     startIndex: Int = 0,
     onDismiss: () -> Unit,
+    onUseReference: ((ImageGalleryItem) -> Boolean)? = null,
 ) {
     if (items.isEmpty()) {
         // Defensive: don't render an empty pager — just dismiss.
@@ -268,6 +271,11 @@ fun ImageGalleryViewer(
                             }
                         }
 
+                        if (currentItem.referenceMessageId != null && onUseReference != null) {
+                            TextButton(onClick = { if (onUseReference(currentItem)) onDismiss() }) {
+                                Text(stringResource(R.string.nm_reference_edit_use_chat_photo), color = Color.White)
+                            }
+                        }
                         val pillShape = RoundedCornerShape(32.dp)
                         Row(
                             modifier = Modifier

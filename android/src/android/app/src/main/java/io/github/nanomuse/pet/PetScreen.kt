@@ -57,6 +57,7 @@ import io.github.nanomuse.ui.avatar.AgentMood
 import io.github.nanomuse.ui.home.MuseRoundButton
 import io.github.nanomuse.ui.home.MuseTones
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 
 /** The Pet's own page: the face, its mood, its needs and its level. */
@@ -87,10 +88,18 @@ fun PetScreen(onBack: () -> Unit) {
             PetStore.setVisible(context, false)
         }
     }
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val rehearsalClock = PetStore.rehearsal(context)?.worldClock
+    var now by remember(context) { mutableLongStateOf(PetStore.now(context)) }
     // A screen left open must reach the feeding and grief boundaries as well as local midnight.
-    LaunchedEffect(lifecycle, context) {
+    LaunchedEffect(lifecycle, context, rehearsalClock) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (rehearsalClock != null) {
+                rehearsalClock.collect { time ->
+                    PetStore.load(context, time)
+                    now = time
+                }
+                return@repeatOnLifecycle
+            }
             while (isActive) {
                 now = System.currentTimeMillis()
                 PetStore.load(context, now)
@@ -100,6 +109,14 @@ fun PetScreen(onBack: () -> Unit) {
     }
     val today = PetStreak.dayOf(now)
     val state by PetStore.state.collectAsState()
+    // nanoMuse: only Test observes the tracker through the foreground Habitat presence.
+    if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") {
+        val scene = ai.tama.pet.rememberPipScene(state.life.generation)
+        val presence = ai.tama.pet.rememberHabitatPresence(state.life, scene)
+        val mood = PetLive.mood(presence = presence, needs = state.needs, aloneHours = state.aloneHours)
+        ai.tama.pet.HabitatScreen(state, now, presence, mood.agentMood(), mood.labelRes(), scene, onBack)
+        return
+    }
     val activeSessions by SessionActivityTracker.activeSessions.collectAsState()
     val presence = rememberPetPresence(streaming = activeSessions.isNotEmpty())
     val mood = PetLive.mood(presence = presence, needs = state.needs, aloneHours = state.aloneHours)
@@ -237,7 +254,7 @@ private fun PetBackdrop.color(): Color = when (this) {
 
 /** The four needs, each a labelled bar from 0 to 100. */
 @Composable
-private fun NeedsCard(needs: PetNeeds) {
+internal fun NeedsCard(needs: PetNeeds) {
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MuseTones.surface,
@@ -341,7 +358,7 @@ private fun CareButton(label: String, modifier: Modifier, onClick: () -> Unit) {
  * marked differently, so the choice is never silently lost.
  */
 @Composable
-private fun WardrobeRow(state: PetState, onPick: (PetOutfit) -> Unit) {
+internal fun WardrobeRow(state: PetState, onPick: (PetOutfit) -> Unit) {
     val level = state.progress.level
     Column(Modifier.fillMaxWidth()) {
         Text(
@@ -410,7 +427,7 @@ private fun WardrobeRow(state: PetState, onPick: (PetOutfit) -> Unit) {
 
 /** Level, XP total, and the ring towards the next level. */
 @Composable
-private fun LevelCard(pet: PetProgress) {
+internal fun LevelCard(pet: PetProgress) {
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MuseTones.surface,

@@ -218,6 +218,16 @@ interface ChatDao {
     @Query("SELECT token_usage FROM messages WHERE session_id = :sessionId AND token_usage IS NOT NULL")
     suspend fun tokenUsages(sessionId: String): List<String>
 
+    // nanoMuse: the parallel usage sheet needs the most recent positive context
+    // in conversation order, not whichever SQLite row happens to be returned last.
+    @Query("SELECT token_usage FROM messages WHERE session_id = :sessionId AND token_usage IS NOT NULL ORDER BY sort_order ASC, created_at ASC, id ASC")
+    suspend fun tokenUsagesInChatOrder(sessionId: String): List<String>
+
+    // nanoMuse: marker is a locally authored JSON property, never supplied in unescaped text.
+    @Query("""SELECT COUNT(*) FROM messages WHERE session_id = :sessionId AND role = 'assistant'
+        AND instr(parts_json, '"_tamaReplyCompleted":true') > 0""")
+    suspend fun confirmedReplySteps(sessionId: String): Int
+
     /**
      * Fetch all token usage records joined with session model_id for aggregation.
      *
@@ -320,6 +330,10 @@ interface ChatDao {
     // (clear-on-retry via sourceDbIds).
     @Query("UPDATE messages SET error_info = :errorInfo WHERE id = :messageId")
     suspend fun updateMessageErrorInfo(messageId: String, errorInfo: String?)
+
+    // nanoMuse: Test must never substitute the last assistant in the session for an unsaved reply.
+    @Query("UPDATE messages SET error_info = :errorInfo WHERE session_id = :sessionId AND id = :messageId AND role = 'assistant'")
+    suspend fun updateAssistantErrorInfo(sessionId: String, messageId: String, errorInfo: String?)
 
     /**
      * [T-error-persist-android] Stamp the error sticker onto the LAST assistant

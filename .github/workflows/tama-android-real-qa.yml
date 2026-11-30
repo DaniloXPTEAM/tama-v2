@@ -1,0 +1,92 @@
+name: TAMA Android Test, real QA
+run-name: Android Test exact-pair clean35 and focus35 (${{ github.run_attempt }})
+
+on:
+  push:
+    branches: ['arena/a4704b56-tama-v2']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tama-android-real-qa-pr7
+  cancel-in-progress: false
+
+jobs:
+  android-guest:
+    if: >-
+      ${{ github.event_name == 'push' && github.event.repository.private
+          && github.repository == 'DaniloXPTEAM/tama-v2'
+          && github.ref == 'refs/heads/arena/a4704b56-tama-v2'
+          && contains(github.event.head_commit.message, '[tama-android-real-qa]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 155
+    env:
+      TAMA_HOSTED_INTEGRATION_QA: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Prepare the isolated build host and pin proot
+        run: |
+          set -euo pipefail
+          . scripts/android/tama-handoff-context.sh
+          tama_handoff_context
+          [[ $(uname -m) == x86_64 && -c /dev/kvm ]]
+          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            sudo chown -- "$(id -u)" /dev/kvm
+            sudo chmod u+rw /dev/kvm
+          fi
+          [[ -r /dev/kvm && -w /dev/kvm ]]
+          # Only on the throwaway GitHub runner; leave Java, Go and the Android SDK intact.
+          if (( $(df -PB1 "$RUNNER_TEMP" | awk 'NR==2 {print $4}') < 36 * 1024**3 )); then
+            sudo rm -rf -- /usr/share/dotnet /opt/ghc /usr/local/share/boost
+          fi
+          git submodule update --init android/deps/proot
+          [[ -z $(git status --porcelain --ignore-submodules=none) ]]
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache-jdk: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26'
+          cache: false
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platforms;android-36 build-tools;35.0.0 cmake;3.22.1 ndk;27.2.12479018 emulator system-images;android-35;google_apis;x86_64
+      - name: Assemble, audit, install and run both API 35 suites on the exact pair
+        id: qa
+        run: bash scripts/android/tama-hosted-qa.sh
+      - name: Retain only the verified experimental APK and synthetic receipts
+        id: artifact
+        if: >-
+          ${{ steps.qa.outputs.verified == 'true'
+              && contains(github.event.head_commit.message, '[tama-android-qa-artifact]') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tama-v2-test-android-qa-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/tama-qa-experimental/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Record the separate delivery outcome and remove staged APKs
+        if: ${{ always() }}
+        env:
+          QA_VERIFIED: ${{ steps.qa.outputs.verified }}
+          ARTIFACT_OUTCOME: ${{ steps.artifact.outcome }}
+          ARTIFACT_ID: ${{ steps.artifact.outputs.artifact-id }}
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          rm -rf -- "$RUNNER_TEMP/tama-qa-experimental" android/src/android/app/build/outputs/apk
+          if [[ "$QA_VERIFIED" != true ]]; then
+            echo 'Android QA não aprovada. Nenhum APK disponibilizado.' >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$ARTIFACT_OUTCOME" == success && "$ARTIFACT_ID" =~ ^[0-9]+$ ]]; then
+            printf 'APK experimental privado: %s/%s/actions/runs/%s/artifacts/%s\n' \
+                "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$ARTIFACT_ID" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Android QA aprovada, sem arquivo disponível; conferir opção de retenção/quota.' >> "$GITHUB_STEP_SUMMARY"
+          fi

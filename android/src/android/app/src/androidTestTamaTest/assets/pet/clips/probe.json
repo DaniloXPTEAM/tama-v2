@@ -1,0 +1,71 @@
+{
+  "status": "instrumentation_only_not_release_art",
+  "source_sha256": "b1ce54b995d7ab8e3f7a9ae0971ed813050bb12f2bb86ea6a0e4f151e9e437f8",
+  "canvas": [
+    256,
+    256
+  ],
+  "frame_durations_ms": [
+    700,
+    700,
+    700,
+    700,
+    700,
+    700,
+    700,
+    700,
+    700
+  ],
+  "anchor": "same 256 canvas, source nest remains in the fixture",
+  "gif_alpha": "binary at 128",
+  "mp4_alpha": "none",
+  "mp4_matte": [
+    79,
+    19,
+    70
+  ],
+  "mp4_encoded_fps": 10,
+  "qa_marker_duration_ms": 3000,
+  "hatch": {
+    "source_sha256": "753f19807b250045cea3a6fecf310bd7fcc71cbdc3ff5d8e7bc39883731e8090",
+    "canvas": [
+      192,
+      192
+    ],
+    "anchor": [
+      96,
+      171
+    ],
+    "frame_durations_ms": [
+      500,
+      500,
+      500,
+      500,
+      500,
+      500,
+      500,
+      500,
+      500
+    ],
+    "playback_loop": false
+  },
+  "rights": "Instrumentation only: derived from the existing approved-source egg/hatch fixture. No profile media.",
+  "files": {
+    "egg-probe.gif": {
+      "bytes": 188444,
+      "sha256": "140b2aa3dd4a84381752d645c253affd8b06a46cf461aaa6487a369471129feb"
+    },
+    "egg-probe.mp4": {
+      "bytes": 42043,
+      "sha256": "04c20737cb418f7f37b5e8e750f1d1cae1783fa98b6a2eb5707fc79bb14dc58b"
+    },
+    "egg-hatch.gif": {
+      "bytes": 125651,
+      "sha256": "eb14c4fb4becc58bab84b7c1c2e927996d9175cfa9ee9bba4892bc5c9838fbed"
+    },
+    "qa-receipt.gif": {
+      "bytes": 3720,
+      "sha256": "34bdddc6d68fa9f620b472fc79bc2c12e51ad3fea7cbb3ae39ee41b6a55ea547"
+    }
+  }
+}

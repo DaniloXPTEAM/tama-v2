@@ -70,6 +70,7 @@ from nanomuse.tools.coding_tool import CodingAgents
 from nanomuse.tools.reminder_tools import Reminders
 from nanomuse.tools.trigger_tools import Triggers
 from nanomuse.triggers import MailWatcher, Trigger, matches
+from nanomuse.workspace_files import WorkspaceFiles
 
 IDEAS_PROMPT = """You are {name}, the user's personal agent. Based on what you know about them, propose {n} concrete, genuinely useful things you could do for them right now. Prefer tasks you can actually complete with your tools (research, comparisons, planning, drafting, tracking, reminders, organising files, advancing their goals).
 
@@ -406,13 +407,13 @@ class MuseService:
         self._base_instructions = settings.agent.instructions
         self.profile = self._load_profile()
         self._apply_profile()
+        self.workspace_files = WorkspaceFiles(settings.agent.workspace, (settings.data_dir,))
         self.ui = WebUI(
             self.bus,
             self.timeline,
             approval_timeout=settings.server.approval_timeout,
             show_thinking=settings.agent.show_thinking,
-            workspace=settings.agent.workspace.resolve(),
-            exclude=(settings.data_dir,),
+            workspace_files=self.workspace_files,
         )
         self.ui._timelines_provider = lambda: [(t.id, t.timeline) for t in self.threads.values()]
         self.push = PushService(settings.data_dir)
@@ -1295,14 +1296,16 @@ class MuseService:
     # ------------------------------------------------------------------ attachments
     def attachment(self, rel: str) -> Attachment:
         """An attachment record for a file in the workspace (the path as the app has it)."""
-        target = self.resolve_workspace_path(rel)
-        if not target.is_file():
-            raise ValueError(f"no such file: {rel}")
-        path = target.relative_to(self.workspace()).as_posix()
+        try:
+            target, info = self.workspace_files.file(rel)
+        except PermissionError as exc:
+            raise PermissionError("Access to this file is not allowed.") from exc
+        except OSError as exc:
+            raise ValueError(f"no such file: {rel}") from exc
         return Attachment(
-            path=path,
+            path=target.relative_to(self.workspace()).as_posix(),
             name=target.name,
-            size=target.stat().st_size,
+            size=info.st_size,
             kind=Attachment.kind_of(target.name),
             mime=mimetypes.guess_type(target.name)[0] or "",
         )
@@ -1317,16 +1320,23 @@ class MuseService:
             r"[^\w.\- ()\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+", "_", Path(name).name
         ).strip(" ._")
         safe = safe[:120] or "file"
-        folder = self.workspace() / "attachments" / datetime.now().strftime("%Y-%m-%d")
-        folder.mkdir(parents=True, exist_ok=True)
-        target = folder / safe
-        stem, suffix = target.stem, target.suffix
-        n = 2
-        while target.exists():
-            target = folder / f"{stem} ({n}){suffix}"
-            n += 1
-        target.write_bytes(data)
-        return self.attachment(target.relative_to(self.workspace()).as_posix())
+        folder = f"attachments/{datetime.now():%Y-%m-%d}"
+        base = Path(safe)
+        try:
+            rel = f"{folder}/{safe}"
+            n = 2
+            while True:
+                target = self.workspace_files.upload_path(rel)
+                try:
+                    with target.open("xb") as file:
+                        file.write(data)
+                except FileExistsError:
+                    rel = f"{folder}/{base.stem} ({n}){base.suffix}"
+                    n += 1
+                else:
+                    return self.attachment(rel)
+        except OSError as exc:
+            raise ValueError("Cannot save the attachment in this workspace.") from exc
 
     def _ensure_worker(self, thread: Thread) -> None:
         if thread.worker is None or thread.worker.done():
@@ -1472,6 +1482,7 @@ class MuseService:
         tool = self.browser
         if tool is not None:
             tool.on_frame = self.ui.on_browser_frame
+            tool.download_files = self.workspace_files
             tool.link = self.phone
 
     def browser_backend(self) -> str:
@@ -2589,27 +2600,16 @@ class MuseService:
 
     # ------------------------------------------------------------------ files / artifacts
     def workspace(self) -> Path:
-        return self.settings.agent.workspace.resolve()
+        return self.workspace_files.root
 
     def resolve_workspace_path(self, rel: str) -> Path:
-        ws = self.workspace()
-        target = (ws / rel).resolve()
-        if target != ws and ws not in target.parents:
-            raise PermissionError("path outside the workspace")
-        return target
+        """An existing, app-visible file, named relative to the workspace."""
+        return self.workspace_files.file(rel)[0]
 
     def list_files(self, limit: int = 200) -> list[dict[str, Any]]:
         ws = self.workspace()
         out: list[dict[str, Any]] = []
-        if not ws.exists():
-            return out
-        for p in ws.rglob("*"):
-            if not p.is_file() or any(part.startswith(".") for part in p.relative_to(ws).parts):
-                continue
-            try:
-                st = p.stat()
-            except OSError:
-                continue
+        for p, st in self.workspace_files.iter_files():
             out.append(
                 {
                     "path": p.relative_to(ws).as_posix(),

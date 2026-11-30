@@ -9,7 +9,10 @@ data class InputAttachment(
     val uri: Uri,
     val mimeType: String,
     val kind: Kind,
+    /** A same-chat proposal for local editing; never an ordinary chat attachment. */
+    val referenceFrom: ChatImageSource? = null,
 ) {
+    data class ChatImageSource(val sessionId: String, val messageId: String)
     enum class Kind { IMAGE, DOCUMENT }
 
     val isImage: Boolean get() = kind == Kind.IMAGE
