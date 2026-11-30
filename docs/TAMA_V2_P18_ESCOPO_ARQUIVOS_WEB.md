@@ -24,6 +24,6 @@ A fixture usa um workspace temporário com documentos normais, um PDF sintético
 
 Para conferir a interface, sirva o Web compilado pelo próprio runtime, com um `data_dir` de teste dentro de um workspace descartável. Na Biblioteca, abra e baixe um TXT, um PDF e uma imagem, e compare os bytes com os originais. No PDF, cheque **Page text**. Escreva uma nota com um `MockLLM` e confira a abertura e o download pelo cartão. Recarregue o chat para confirmar que o cartão permanece. Não use perfil real nem credenciais de provedor.
 
-A jornada passou com FastAPI e Chromium em host. No arquivo de teste `Revisão #1.txt`, o Chromium usado sugeriu o nome `download` tanto na base como após a mudança. Os bytes e o cabeçalho com o nome UTF-8 eram iguais nas duas revisões.
+A jornada passou com FastAPI e Chromium em host. No arquivo de teste `Revisão #1.txt`, um Chromium iniciado no locale `POSIX` sugeriu `download`, embora os bytes e o cabeçalho `Content-Disposition` estivessem corretos. Ao iniciar o mesmo Chromium com `LC_ALL=C.UTF-8`, o nome sugerido passou a ser `Revisão #1.txt` sem mudar o servidor nem o Web. Para reproduzir a checagem do nome, use um locale UTF-8 instalado no host. A preferência de idioma da página não substitui o locale do processo.
 
 **Fora deste recorte:** download binário iniciado pelo navegador, coberto separadamente pelo [download explícito no host](TAMA_V2_P18_DOWNLOAD_NAVEGADOR.md). Automação do computador, P27/C1 externo, APK, WebView e POCO também não foram executados aqui. Android e P21 não foram retestados. P18 segue parcial.

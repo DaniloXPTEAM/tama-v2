@@ -2,6 +2,8 @@
 
 ## Incrementos P18 no runtime e Web
 
+O kit local de continuidade `TAMA_V2_P18_HOST_<commit>.zip`, em `entregas/tama-v2/p18-host-<commit>/`, reúne PDF, captura, escopo dos arquivos e download binário. O bundle parte diretamente da revisão `6371ff891701ef6bd7506901e82480dc381ebe7c`; para esta rota não é necessário aplicar os ZIPs incrementais de PDF e captura. Confira o SHA externo e o manifesto interno e siga o `LEIA-ME.md` em uma cópia descartável. O kit não altera os pacotes anteriores nem prova o P18 no Android.
+
 O [recorte de download binário no navegador](TAMA_V2_P18_DOWNLOAD_NAVEGADOR.md) salva transferências explícitas do Playwright em host. O cartão aparece somente na conversa que pediu o arquivo, depois da conclusão. O visualizador e a Biblioteca usam o mesmo arquivo. Não muda o WebView nem substitui os kits anteriores.
 
 O [recorte de escopo dos arquivos no Web](TAMA_V2_P18_ESCOPO_ARQUIVOS_WEB.md) aplica a mesma política à Biblioteca, ao visualizador, aos anexos e aos cartões. Ele reaproveita os fluxos de captura e PDF sem substituir os ZIPs anteriores. É uma mudança no runtime em host, não uma prova do APK ou do WebView.
