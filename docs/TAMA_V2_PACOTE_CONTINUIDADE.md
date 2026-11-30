@@ -2,6 +2,8 @@
 
 ## Incrementos P18 no runtime e Web
 
+O [recorte de download binário no navegador](TAMA_V2_P18_DOWNLOAD_NAVEGADOR.md) salva transferências explícitas do Playwright em host. O cartão aparece somente na conversa que pediu o arquivo, depois da conclusão. O visualizador e a Biblioteca usam o mesmo arquivo. Não muda o WebView nem substitui os kits anteriores.
+
 O [recorte de escopo dos arquivos no Web](TAMA_V2_P18_ESCOPO_ARQUIVOS_WEB.md) aplica a mesma política à Biblioteca, ao visualizador, aos anexos e aos cartões. Ele reaproveita os fluxos de captura e PDF sem substituir os ZIPs anteriores. É uma mudança no runtime em host, não uma prova do APK ou do WebView.
 
 O [recorte de captura de texto do navegador](TAMA_V2_P18_CAPTURA_NAVEGADOR.md) usa o Playwright no host e o visualizador já existente do Web embutido. O ZIP `TAMA_V2_P18_CAPTURA_NAVEGADOR_<commit>.zip` e o `.sha256` ficam em `entregas/tama-v2/p18-captura-navegador-<commit>/`. Inclui bundle Git incremental sobre `b19ef764c561d0e7109802037c698af2eec3168d`, patch alternativo, licenças e evidência sintética. A entrega de PDF não é sobrescrita.

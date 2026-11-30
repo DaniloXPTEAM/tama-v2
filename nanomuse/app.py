@@ -59,6 +59,7 @@ from nanomuse.tools.phone import PhoneAct, PhoneScreen, PhoneTask
 from nanomuse.triggers import TriggerStore
 from nanomuse.ui import UI
 from nanomuse.vault import CredentialVault
+from nanomuse.workspace_files import WorkspaceFiles
 
 
 class NanoMuseApp:
@@ -445,6 +446,7 @@ class NanoMuseApp:
             headless=s.browser.headless,
             timeout_ms=s.browser.timeout_ms,
             workspace=s.agent.workspace,
+            download_files=WorkspaceFiles(s.agent.workspace, (s.data_dir,)),
             backend_mode=s.browser.backend,
             default_profile=s.browser.profile,
             link=self.phone,

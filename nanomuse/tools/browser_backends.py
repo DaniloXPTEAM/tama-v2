@@ -21,10 +21,13 @@ a signed-in request without driving the screen).
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
+import shutil
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -235,6 +238,10 @@ class DocumentResponse:
     status: int
 
 
+class BrowserDownloadError(RuntimeError):
+    """A host download was not completed. The message is safe to show in the chat."""
+
+
 class PlaywrightBackend(BrowserBackend):
     """Chromium through Playwright, with a persistent profile so logins survive restarts."""
 
@@ -251,8 +258,6 @@ class PlaywrightBackend(BrowserBackend):
         self.headless = headless
         self.timeout_ms = timeout_ms
         self.profile = profile or PROFILES["desktop"]
-        # where a file the page offers ends up: <workspace>/downloads next to the profile
-        self.downloads_dir = profile_dir.parent / "downloads"
         self._pw: Any = None
         self._context: Any = None
         self._page: Any = None
@@ -310,16 +315,131 @@ class PlaywrightBackend(BrowserBackend):
             self._document_response = None
 
     def _on_download(self, download: Any) -> None:
-        async def save() -> None:
-            try:
-                self.downloads_dir.mkdir(parents=True, exist_ok=True)
-                name = Path(download.suggested_filename or "download").name or "download"
-                await download.save_as(str(self.downloads_dir / name))
-                logger.info("browser: downloaded {} into the workspace", name)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("browser: download failed: {}", exc)
+        # A download offered by the shared page has no reliable call or chat owner. Do not
+        # publish it. The explicit download action uses its own page and awaits the transfer.
+        spawn(self._discard_download(download), "discarding a browser download")
 
-        spawn(save(), "saving a browser download")
+    @staticmethod
+    async def _discard_download(download: Any) -> None:
+        try:
+            async with asyncio.timeout(3):
+                await download.cancel()
+                await download.delete()
+        except Exception:  # noqa: BLE001 - the page/context may have closed first
+            logger.debug("browser: download cleanup was interrupted")
+
+    async def download_to(self, url: str, staging: Path, max_bytes: int) -> str:
+        """Copy an expected, completed Chromium download to a private staging file.
+
+        The caller owns publication. Downloads on this temporary page cannot be claimed by
+        another action on the shared page, even if the native transfer takes much longer.
+        """
+        from playwright.async_api import Error
+        from playwright.async_api import TimeoutError as PlaywrightTimeout
+
+        page: Any = None
+        offered: list[Any] = []
+        status: int | None = None
+        redirected = False
+        issued = False
+        blocked = False
+        timeout = min(60.0, max(0.001, self.timeout_ms / 1000))
+        guard = self._url_guard
+        if guard is None:
+            raise BrowserDownloadError("A browser URL policy is required to download a file.")
+
+        def response_seen(response: Any) -> None:
+            nonlocal status, redirected
+            req = response.request
+            if req.is_navigation_request() and response.frame == page.main_frame:
+                status = response.status
+                redirected |= response.url != url or req.redirected_from is not None
+
+        try:
+            async with asyncio.timeout(timeout):
+                await self.ensure()
+                page = await self._context.new_page()
+                session = await self._context.new_cdp_session(page)
+
+                async def request_paused(event: dict[str, Any]) -> None:
+                    nonlocal issued, blocked
+                    request = event["request"]
+                    request_id = {"requestId": event["requestId"]}
+                    direct = (
+                        not issued
+                        and event["resourceType"] == "Document"
+                        and request["method"] == "GET"
+                        and request["url"] == url
+                    )
+                    if direct:
+                        issued = True
+                    # Use request-stage interception on this tab: Playwright's route handler
+                    # alone need not run again for the next hop of a redirected request.
+                    with suppress(Error):
+                        if direct and await guard(url):
+                            await session.send("Fetch.continueRequest", request_id)
+                        else:
+                            blocked = True
+                            await session.send(
+                                "Fetch.failRequest",
+                                {**request_id, "errorReason": "BlockedByClient"},
+                            )
+
+                session.on("Fetch.requestPaused", request_paused)
+                # A link that returns HTML must not run its scripts in this signed-in tab.
+                await session.send("Emulation.setScriptExecutionDisabled", {"value": True})
+                await session.send("Network.setBypassServiceWorker", {"bypass": True})
+                await session.send(
+                    "Fetch.enable", {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]}
+                )
+                page.on("response", response_seen)
+                page.on("download", lambda item: offered.append(item))
+                async with page.expect_download(
+                    predicate=lambda item: item.url == url, timeout=timeout * 1000
+                ) as pending:
+                    document_opened = False
+                    try:
+                        await page.goto(url, wait_until="commit", timeout=timeout * 1000)
+                        document_opened = True
+                    except PlaywrightTimeout:
+                        raise
+                    except Error:
+                        # Chromium can abort navigation when it hands off to the download
+                        # manager. This is not success unless the confirmed transfer follows.
+                        pass
+                    if redirected or blocked or (status is not None and 300 <= status < 400):
+                        raise BrowserDownloadError(
+                            "Use a direct, allowed link that does not redirect."
+                        )
+                    if status is not None and status != 200:
+                        raise BrowserDownloadError(f"The download received HTTP {status}.")
+                    if document_opened:
+                        raise BrowserDownloadError("The link opened a page, not a download.")
+                download = await pending.value
+                if not issued or redirected or status != 200:
+                    raise BrowserDownloadError(
+                        "The browser could not confirm a direct HTTP 200 download."
+                    )
+                # path() only resolves after the browser has finished; unlike a detached
+                # save_as(), cancellation cannot leave a writer targeting the workspace.
+                source = Path(await download.path())
+                if source.stat().st_size > max_bytes:
+                    raise BrowserDownloadError("The downloaded file exceeds the workspace limit.")
+                shutil.copyfile(source, staging)
+                return str(download.suggested_filename or "download")
+        except (TimeoutError, PlaywrightTimeout) as exc:
+            raise BrowserDownloadError(
+                "The browser download timed out. No file was saved."
+            ) from exc
+        except Error as exc:
+            raise BrowserDownloadError("The browser could not complete the download.") from exc
+        finally:
+            if page is not None:
+                with suppress(Error, TimeoutError):
+                    async with asyncio.timeout(3):
+                        await page.close()
+                if offered:
+                    await asyncio.gather(*(self._discard_download(item) for item in offered))
 
     async def set_url_guard(self, guard: Callable[[str], Awaitable[bool]]) -> None:
         self._url_guard = guard

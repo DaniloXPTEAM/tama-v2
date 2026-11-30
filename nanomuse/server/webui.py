@@ -21,9 +21,9 @@ from nanomuse.logger import logger
 from nanomuse.prompts import split_quiet
 from nanomuse.schema import ToolCall, ToolResult
 from nanomuse.server.events import MAIN_THREAD, EventBus, Timeline, new_id, now_iso
-from nanomuse.server.workspace_files import WorkspaceFiles
 from nanomuse.tools.browser import BrowserFrame
 from nanomuse.ui import ApprovalDecision, ApprovalRequest
+from nanomuse.workspace_files import WorkspaceFiles
 
 current_thread: contextvars.ContextVar[str] = contextvars.ContextVar(
     "nanomuse_thread", default=MAIN_THREAD
@@ -72,12 +72,12 @@ _SCAN_CAP = 3000
 def _needs_workspace_diff(call: ToolCall) -> bool:
     if call.name in _READ_ONLY_TOOLS:
         return False
-    # Capture reports its completed file directly. Other files touched while approval was
-    # pending, including asynchronous browser downloads, do not belong to this action.
+    # Browser captures and downloads report their completed file directly. Other files
+    # touched while an approval or transfer was pending do not belong to the action.
     return not (
         call.name == "browser"
         and isinstance(call.arguments, dict)
-        and call.arguments.get("action") == "capture_text"
+        and call.arguments.get("action") in ("capture_text", "download")
     )
 
 

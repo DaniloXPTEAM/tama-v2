@@ -3,6 +3,7 @@
 All notable changes to nanoMuse. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/). Unreleased changes are on `main`.
 
 ## [Unreleased]
+- Made host browser downloads wait for a separately confirmed transfer and show the completed file in its own chat. Downloads no longer replace existing workspace files.
 - Kept runtime data and browser profiles out of the Library, file viewer, chat attachments and new artifact cards, including when opening a signed file link.
 - Made the host browser report HTTP error pages as failed navigations. Added a separately approved action to save verified page text as a chat artifact.
 - Let the runtime and its web viewer read a specific PDF page, including pages beyond the preview, without changing the original download or the agent's write approvals.

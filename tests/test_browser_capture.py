@@ -20,9 +20,9 @@ from nanomuse.server import webui
 from nanomuse.server.api import create_app
 from nanomuse.server.events import EventBus, Timeline
 from nanomuse.server.service import MuseService
-from nanomuse.server.workspace_files import WorkspaceFiles
 from nanomuse.tools.browser import CAPTURE_MAX_CHARS, Browser
 from nanomuse.tools.browser_backends import PlaywrightBackend
+from nanomuse.workspace_files import WorkspaceFiles
 
 SOURCE = "https://capture.example/inspection"
 MISSING = "https://capture.example/missing"
@@ -196,7 +196,10 @@ def capture_after_navigation(messages: list[Message]) -> LLMResponse:
     return browser_call("capture_text", SOURCE)
 
 
-def test_capture_result_announces_only_the_completed_file_in_its_chat(tmp_path: Path) -> None:
+@pytest.mark.parametrize("action", ["capture_text", "download"])
+def test_browser_result_announces_only_the_completed_file_in_its_chat(
+    tmp_path: Path, action: str
+) -> None:
     ws = tmp_path / "workspace"
     ws.mkdir()
     outside = tmp_path / "outside.txt"
@@ -210,8 +213,8 @@ def test_capture_result_announces_only_the_completed_file_in_its_chat(tmp_path: 
     ui.on_tool_call(other, "Write another note")  # snapshot before capture has started
     token = webui.current_thread.set("capture")
     try:
-        call = browser_call("capture_text", SOURCE).tool_calls[0]
-        ui.on_tool_call(call, "Save the page")
+        call = browser_call(action, SOURCE).tool_calls[0]
+        ui.on_tool_call(call, "Save a browser file")
         assert "capture" not in ui._ws_before
         (ws / "capture.txt").touch()
         (ws / "other.txt").touch()

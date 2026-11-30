@@ -11,8 +11,6 @@ from collections.abc import Iterator
 from contextlib import suppress
 from pathlib import Path
 
-from nanomuse.tools.files import windows_rejects
-
 _RESERVED = {"browser-profile", "node_modules", "__pycache__", "venv"}
 _DENIED = "Access to this workspace path is not allowed."
 
@@ -20,8 +18,12 @@ _DENIED = "Access to this workspace path is not allowed."
 def _visible_name(name: str) -> bool:
     if name.startswith(".") or name.casefold() in _RESERVED or "\0" in name:
         return False
-    if os.name == "nt" and (":" in name or windows_rejects(name)):
-        return False
+    if os.name == "nt":
+        # Import lazily: browser tools also depend on this policy.
+        from nanomuse.tools.files import windows_rejects
+
+        if ":" in name or windows_rejects(name):
+            return False
     try:
         name.encode("utf-8")
     except UnicodeEncodeError:

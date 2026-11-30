@@ -63,7 +63,6 @@ from nanomuse.server.outbox import Delivery, DeliveryOutbox
 from nanomuse.server.providers import ChatGPTSignIn, Providers
 from nanomuse.server.push import PushService
 from nanomuse.server.webui import WebUI, current_thread
-from nanomuse.server.workspace_files import WorkspaceFiles
 from nanomuse.sync import ConversationSync, parse_mention, system_note
 from nanomuse.telemetry import telemetry
 from nanomuse.tools.browser import Browser
@@ -71,6 +70,7 @@ from nanomuse.tools.coding_tool import CodingAgents
 from nanomuse.tools.reminder_tools import Reminders
 from nanomuse.tools.trigger_tools import Triggers
 from nanomuse.triggers import MailWatcher, Trigger, matches
+from nanomuse.workspace_files import WorkspaceFiles
 
 IDEAS_PROMPT = """You are {name}, the user's personal agent. Based on what you know about them, propose {n} concrete, genuinely useful things you could do for them right now. Prefer tasks you can actually complete with your tools (research, comparisons, planning, drafting, tracking, reminders, organising files, advancing their goals).
 
@@ -1482,6 +1482,7 @@ class MuseService:
         tool = self.browser
         if tool is not None:
             tool.on_frame = self.ui.on_browser_frame
+            tool.download_files = self.workspace_files
             tool.link = self.phone
 
     def browser_backend(self) -> str:

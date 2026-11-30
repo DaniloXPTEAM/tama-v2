@@ -19,7 +19,7 @@ from nanomuse.server import tickets, webui
 from nanomuse.server.api import create_app
 from nanomuse.server.events import EventBus, Timeline
 from nanomuse.server.service import MuseService
-from nanomuse.server.workspace_files import WorkspaceFiles
+from nanomuse.workspace_files import WorkspaceFiles
 from tests.test_attachments import make_pdf
 
 TOKEN = "fixture-token"
@@ -33,11 +33,11 @@ def put(root: Path, rel: str, data: bytes = EXAMPLE) -> Path:
     return path
 
 
-def local_service(settings: Settings) -> MuseService:
+def local_service(settings: Settings, llm: MockLLM | None = None) -> MuseService:
     settings.server.token = TOKEN
     settings.hub.enabled = settings.cloud.required = settings.cloud.models = False
     settings.cloud.sync = settings.server.update_check = False
-    service = MuseService(settings, llm=MockLLM())
+    service = MuseService(settings, llm=llm or MockLLM())
     service.set_feed_instructions(daily=False)
     return service
 

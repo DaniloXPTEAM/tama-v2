@@ -38,7 +38,7 @@ A program that embeds the runtime and brings a browser of its own (a remote brow
 
 ## What the agent can do
 
-The tool's actions, identical on both backends:
+The actions shared by both built-in backends:
 
 | Action | What it does |
 | --- | --- |
@@ -83,6 +83,26 @@ asks for a separate, one-time decision. The new `web-capture-*.txt` file appears
 Library. It keeps at most 60,000 characters with a note if cut short. It is not the original
 HTML, an image, or a browser download.
 
+### Download a file on the host
+
+Ask for the file using its direct HTTP(S) download link. The agent uses `browser` with
+`action="download"` and `url`, and Sentinel normally asks separately before the request.
+Host Playwright uses the browser's existing session in a temporary tab without changing the
+open page. This action permits only the requested GET. It does not follow redirects or support
+`blob:` links, download buttons that need JavaScript, or links that open a document instead.
+
+The chat waits for Chromium to finish the transfer. Only a completed HTTP 200 download becomes
+an artifact in that chat and a file in the Library. The runtime puts it in a new directory under
+`downloads/`, so a repeated name does not replace an existing file. Deny, Stop before completion,
+a failed response or timeout do not publish a file. The runtime publishes at most 25 MiB per
+file; this is not a quota on Chromium's transfer. The wait uses `browser.timeout_ms` (30 seconds
+by default, no more than 60 seconds for this action). The action returns the path to the model,
+not the contents.
+
+A download offered by the shared host tab, including when clicking a link in the browser view,
+is not automatically saved in the workspace. Use the explicit download action instead. Phone
+WebView downloads and the sandbox browser command are unchanged.
+
 ## Logging in
 
 A page that wants a login is the user's job, not the model's. The agent stops at the form and hands the page over (`browser` → `hand_over`, with the reason: *sign in to 12306*, *type the code from the SMS*, *solve the CAPTCHA*, *confirm the payment*); the user does it and presses **Done**; the agent continues with the page as it is. The browser card in the chat is where that happens, and the same card appears when the user takes over first:
@@ -101,7 +121,7 @@ Cookies persist. On the server the Playwright profile is a real Chromium profile
 - **Google accounts cannot sign in inside a WebView.** Google refuses embedded sign-in (`disallowed_useragent`) for good reasons. The take-over sheet has an arrow that opens the same URL in the system browser, but a login made there stays in Chrome, not in nanoMuse's WebView. For Google services use the API path (a calendar's private `.ics` link, an app password for mail) instead of the browser; on the server's Chromium a Google login works but may be challenged as "not secure".
 - **A QR code cannot be scanned on the same phone.** Sites that log in by "scan with our app" (微信, 支付宝, 淘宝 …) show the code where the camera would need to be. On the phone's browser this is a dead end; on the server's Chromium you scan the frame in the chat with the phone, which is the one case where the server's browser is the easier one.
 - **Passkeys are not portable.** A passkey created in the phone's Chrome belongs to that browser's credential store; the WebView does not see it, and a headless Chromium on a server has none. Password-and-code logins work everywhere.
-- **Downloads** land in the workspace: `<workspace>/downloads/` on the server (Playwright) and in the local build on the phone (where the agent can read them); in the connect build, whose agent is on the computer, they go to the phone's Downloads folder.
+- **Phone downloads.** The local build saves into the workspace, where its agent can read the files. In the connect build, whose agent is on the computer, they go to the phone's Downloads folder. For the host browser, use the confirmed download action above.
 - One tab. A link that opens a new window opens in the same page instead.
 
 ## How the phone's browser works

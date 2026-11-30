@@ -26,4 +26,4 @@ Para conferir a interface, sirva o Web compilado pelo próprio runtime, com um `
 
 A jornada passou com FastAPI e Chromium em host. No arquivo de teste `Revisão #1.txt`, o Chromium usado sugeriu o nome `download` tanto na base como após a mudança. Os bytes e o cabeçalho com o nome UTF-8 eram iguais nas duas revisões.
 
-**Fora do escopo:** download binário assíncrono iniciado pelo navegador, automação do computador, P27/C1 externo, APK, WebView e POCO. Android e P21 não foram executados neste recorte. P18 segue parcial.
+**Fora deste recorte:** download binário iniciado pelo navegador, coberto separadamente pelo [download explícito no host](TAMA_V2_P18_DOWNLOAD_NAVEGADOR.md). Automação do computador, P27/C1 externo, APK, WebView e POCO também não foram executados aqui. Android e P21 não foram retestados. P18 segue parcial.

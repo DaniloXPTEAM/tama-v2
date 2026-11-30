@@ -18,15 +18,18 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import tempfile
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
-from pydantic import PrivateAttr
+import httpx
+from pydantic import Field, PrivateAttr
 
 from nanomuse.agent.holds import HAND_OVER_TIMEOUT_S, took_over_note
 from nanomuse.logger import logger
@@ -35,13 +38,16 @@ from nanomuse.tools.base import BaseTool, CallAssessment
 from nanomuse.tools.browser_backends import (
     PROFILES,
     BrowserBackend,
+    BrowserDownloadError,
     BrowserProfile,
     DeviceBackend,
     DocumentResponse,
     PlaywrightBackend,
     profile_named,
 )
+from nanomuse.tools.files import windows_rejects
 from nanomuse.tools.web import _is_private_host, host_of
+from nanomuse.workspace_files import WorkspaceFiles
 
 # the default (desktop) viewport; the frame the user sees is whatever the backend's profile is
 VIEWPORT = PROFILES["desktop"].viewport
@@ -50,6 +56,7 @@ VIEWPORT = PROFILES["desktop"].viewport
 FETCH_MAX_HOPS = 5
 FETCH_MAX_CHARS = 20_000
 CAPTURE_MAX_CHARS = 60_000
+DOWNLOAD_MAX_BYTES = 25 * 1024 * 1024
 
 
 def _redirect_target(result: dict[str, Any], base: str) -> str | None:
@@ -62,6 +69,14 @@ def _redirect_target(result: dict[str, Any], base: str) -> str | None:
     if not location:
         return None
     return urljoin(str(result.get("url") or base), location)
+
+
+def _download_name(suggested: str) -> str:
+    # The site suggests a label, not a directory or an output pathname.
+    leaf = suggested.replace("\\", "/").rsplit("/", 1)[-1]
+    cleaned = Path(re.sub(r"[^\w. ()-]+", "_", leaf).strip(" ._") or "download.bin")
+    name = (cleaned.stem[:44] + cleaned.suffix[:12]).rstrip(" .")
+    return f"download-{name}" if windows_rejects(name) else name
 
 
 @dataclass
@@ -130,6 +145,8 @@ class Browser(BaseTool):
         "`scroll` (direction up|down), `back`, `wait` (seconds, for a page that is still drawing itself), "
         "`screenshot`, `capture_text` (url: save the visible text of a page already opened by "
         "navigate in this chat, using its exact final URL; host Playwright only), "
+        "`download` (url: save a file from a direct HTTP(S) download link; host Playwright only; "
+        "use this instead of navigate or click when asked to save a download), "
         "`fetch` (url: GET a URL with the browser's "
         "cookies and return the raw body, a signed-in request without driving the page; method/body "
         "for POST), `profile` (profile: mobile|desktop, or user_agent/width/height: how the browser "
@@ -152,6 +169,7 @@ class Browser(BaseTool):
                     "navigate",
                     "extract",
                     "capture_text",
+                    "download",
                     "click",
                     "type",
                     "press",
@@ -191,6 +209,7 @@ class Browser(BaseTool):
     headless: bool = True
     timeout_ms: int = 30_000
     workspace: Path = Path("./workspace")
+    download_files: WorkspaceFiles | None = Field(default=None, exclude=True)
     # "auto" | "playwright" | "device"
     backend_mode: str = "auto"
     # the phone link, for the device backend; set by the app
@@ -350,7 +369,7 @@ class Browser(BaseTool):
         action = args.get("action", "")
         target = (
             host_of(str(args.get("url", "")))
-            if action in ("navigate", "fetch")
+            if action in ("navigate", "fetch", "download")
             else self._current_host()
         )
         detail = (
@@ -361,6 +380,17 @@ class Browser(BaseTool):
             or args.get("profile")
             or ""
         )
+        if action == "download":
+            return CallAssessment(
+                risk=RiskLevel.SENSITIVE,
+                egress=True,
+                egress_target=target,
+                target=f"download:{target or 'unknown'}",
+                summary=f"Download one file from {target or 'the browser'} to the workspace",
+                warnings=[
+                    "The browser may be signed in. The downloaded file will be visible in the workspace."
+                ],
+            )
         if action == "capture_text":
             host = host_of(str(args.get("url") or ""))
             return CallAssessment(
@@ -424,6 +454,8 @@ class Browser(BaseTool):
                     backend = self._pick_backend()
                 except RuntimeError as exc:
                     return ToolResult.fail(str(exc))
+                if action == "download":
+                    return await self._download(backend, url)
                 if action == "fetch":
                     return await self._fetch(backend, url, method, body)
                 if action == "profile":
@@ -610,6 +642,59 @@ class Browser(BaseTool):
             output=f"Saved page text (HTTP {doc.status}) to {name}." + note,
             artifact_paths=[name],
         )
+
+    async def _download(self, backend: BrowserBackend, url: str | None) -> ToolResult:
+        if not isinstance(backend, PlaywrightBackend):
+            return ToolResult.fail("File download needs Playwright on the host.")
+        if not isinstance(url, str):
+            return ToolResult.fail("A direct HTTP(S) download URL is required.")
+        try:
+            address = httpx.URL(url.strip())
+            url = str(address.copy_with(raw_path=address.raw_path, fragment=None))
+        except (httpx.InvalidURL, ValueError):
+            return ToolResult.fail("A direct HTTP(S) download URL is required.")
+        if address.scheme not in ("http", "https") or not address.host or address.userinfo:
+            return ToolResult.fail("Use an HTTP(S) download URL without embedded credentials.")
+        if not await self._url_allowed(url):
+            return ToolResult.fail("The download address is not allowed.")
+        if self.holds is not None and any(h.tool == "browser" for h in self.holds.active()):
+            return ToolResult.fail("The user has the browser. Download after they hand it back.")
+
+        files = self.download_files or WorkspaceFiles(self.workspace)
+        try:
+            folder = files.upload_path("downloads/download.bin").parent
+            with tempfile.TemporaryDirectory(prefix=".browser-", dir=folder) as stage:
+                staged = Path(stage) / "body"
+                await backend.set_url_guard(self._url_allowed)
+                suggested = await backend.download_to(url, staged, DOWNLOAD_MAX_BYTES)
+                if (
+                    self.backend is not backend
+                    or not backend.open
+                    or (
+                        self.holds is not None
+                        and any(h.tool == "browser" for h in self.holds.active())
+                    )
+                ):
+                    return ToolResult.fail(
+                        "The browser changed or is under user control. Nothing was saved."
+                    )
+                # No await between publication and the result owned by this call. A fresh
+                # directory avoids collisions even when two sites suggest the same name.
+                folder = files.upload_path("downloads/download.bin").parent
+                dest = Path(tempfile.mkdtemp(prefix="browser-", dir=folder))
+                try:
+                    rel = (dest / _download_name(suggested)).relative_to(files.root).as_posix()
+                    target = files.upload_path(rel)
+                    staged.replace(target)
+                except BaseException:
+                    with suppress(OSError):
+                        dest.rmdir()
+                    raise
+        except BrowserDownloadError as exc:
+            return ToolResult.fail(str(exc))
+        except OSError:
+            return ToolResult.fail("The downloaded file could not be saved in this workspace.")
+        return ToolResult(output=f"Downloaded one file to {rel}.", artifact_paths=[rel])
 
     async def _url_allowed(self, url: str) -> bool:
         """Whether a URL is a public network request or an in-memory browser resource."""
