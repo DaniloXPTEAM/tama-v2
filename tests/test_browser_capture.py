@@ -20,6 +20,7 @@ from nanomuse.server import webui
 from nanomuse.server.api import create_app
 from nanomuse.server.events import EventBus, Timeline
 from nanomuse.server.service import MuseService
+from nanomuse.server.workspace_files import WorkspaceFiles
 from nanomuse.tools.browser import CAPTURE_MAX_CHARS, Browser
 from nanomuse.tools.browser_backends import PlaywrightBackend
 
@@ -204,7 +205,7 @@ def test_capture_result_announces_only_the_completed_file_in_its_chat(tmp_path: 
     hidden.mkdir()
     (hidden / "prefs.txt").touch()
     timelines = {t: Timeline(t, tmp_path / f"{t}.json") for t in ("main", "capture")}
-    ui = webui.WebUI(EventBus(), timelines.__getitem__, workspace=ws)
+    ui = webui.WebUI(EventBus(), timelines.__getitem__, workspace_files=WorkspaceFiles(ws))
     other = ToolCall(function=Function(name="shell", arguments="{}"))
     ui.on_tool_call(other, "Write another note")  # snapshot before capture has started
     token = webui.current_thread.set("capture")

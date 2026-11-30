@@ -2017,9 +2017,11 @@ def test_any_tool_that_writes_a_file_yields_one_artifact_card(server, settings: 
 def test_workspace_scan_ignores_only_excludes_inside_it(tmp_path: Path):
     from nanomuse.server.events import EventBus
     from nanomuse.server.webui import WebUI
+    from nanomuse.server.workspace_files import WorkspaceFiles
 
     def make(workspace: Path, exclude: Path) -> WebUI:
-        return WebUI(EventBus(), lambda _t: None, workspace=workspace, exclude=(exclude,))  # type: ignore[arg-type]
+        files = WorkspaceFiles(workspace, (exclude,))
+        return WebUI(EventBus(), lambda _t: None, workspace_files=files)  # type: ignore[arg-type]
 
     # the data dir inside the workspace: its files are not artifacts
     ws = tmp_path / "ws"

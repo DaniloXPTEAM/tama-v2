@@ -94,7 +94,7 @@ from nanomuse.server.channels_api import install_channels
 from nanomuse.server.events import MAIN_THREAD
 from nanomuse.server.service import MuseService, goal_to_dict
 from nanomuse.server.update import UpdateCheck
-from nanomuse.tools.files import PdfPage, PdfTextError, read_pdf_page, refuses_windows_path
+from nanomuse.tools.files import PdfPage, PdfTextError, read_pdf_page
 
 if TYPE_CHECKING:
     from starlette.types import Scope
@@ -1992,11 +1992,7 @@ def create_app(settings: Settings, service: MuseService | None = None) -> FastAP
     ) -> PdfPage:
         """Read one page off the event loop. File tickets cannot authorize extraction."""
         try:
-            if Path(path).anchor or refuses_windows_path(path):
-                raise PermissionError
             target = svc.resolve_workspace_path(path)
-            if not target.is_file():
-                raise FileNotFoundError
             if target.suffix.lower() != ".pdf":
                 raise HTTPException(415, "Only PDF files have a page text view.")
             result = read_pdf_page(target, page)
@@ -2033,9 +2029,9 @@ def create_app(settings: Settings, service: MuseService | None = None) -> FastAP
         try:
             target = svc.resolve_workspace_path(path)
         except PermissionError as exc:
-            raise HTTPException(403, str(exc)) from exc
-        if not target.is_file():
-            raise HTTPException(404, "no such file")
+            raise HTTPException(403, "Access to this file is not allowed.") from exc
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise HTTPException(404, "No such file.") from exc
         media, _ = mimetypes.guess_type(str(target))
         if media is None or target.suffix.lower() in (
             ".md",
