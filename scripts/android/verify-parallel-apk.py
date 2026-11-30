@@ -9,6 +9,7 @@ import json
 import re
 import subprocess
 from pathlib import Path
+from zipfile import ZipFile
 
 TEST_ID = "ai.tama.assistant.tamav2test"
 NORMAL_ID = "ai.tama.assistant"
@@ -100,9 +101,9 @@ def declared_permissions(tree: str) -> dict[str, str]:
     return result
 
 
-def validate(test_badging: str, normal_badging: str, test_tree: str, normal_tree: str) -> None:
-    if package(test_badging) != TEST_ID or package(normal_badging) != NORMAL_ID:
-        raise ValueError("Unexpected APK package IDs")
+def validate_test_identity(test_badging: str, test_tree: str) -> None:
+    if package(test_badging) != TEST_ID:
+        raise ValueError("Unexpected Test APK package ID")
     if f"application-label:'{TEST_LABEL}'" not in test_badging:
         raise ValueError("The parallel APK application label is not distinct")
     if "application-debuggable" not in test_badging:
@@ -110,12 +111,9 @@ def validate(test_badging: str, normal_badging: str, test_tree: str, normal_tree
     native = re.search(r"^native-code: (.+)$", test_badging, re.MULTILINE)
     if not native or re.findall(r"'([^']+)'", native.group(1)) != ["arm64-v8a"]:
         raise ValueError("Parallel APK is not arm64-v8a-only")
-    test_authorities, normal_authorities = authorities(test_tree), authorities(normal_tree)
     expected = {f"{TEST_ID}.shizuku", f"{TEST_ID}.fileprovider"}
-    if not expected <= test_authorities or not normal_authorities:
-        raise ValueError("A required provider authority is missing")
-    if test_authorities & normal_authorities:
-        raise ValueError("The two APKs have conflicting provider authorities")
+    if not expected <= authorities(test_tree):
+        raise ValueError("A required Test provider authority is missing")
 
     # AAPT badging can omit launchable-activity for an activity-alias. Check the
     # merged manifest itself instead, including the default alias's MAIN/LAUNCHER filter.
@@ -154,14 +152,21 @@ def validate(test_badging: str, normal_badging: str, test_tree: str, normal_tree
     ):
         raise ValueError("The default alias has no MAIN/LAUNCHER intent filter")
 
-    test_permissions, normal_permissions = (
-        declared_permissions(test_tree),
-        declared_permissions(normal_tree),
-    )
-    alarm = test_permissions.get(f"{TEST_ID}.permission.ALARM")
+    alarm = declared_permissions(test_tree).get(f"{TEST_ID}.permission.ALARM")
     if not alarm or (numeric_attribute(alarm, "protectionLevel") or 0) & 0xF != 2:
         raise ValueError("The parallel signature permission is missing or not signature-protected")
-    if set(test_permissions) & set(normal_permissions):
+
+
+def validate(test_badging: str, normal_badging: str, test_tree: str, normal_tree: str) -> None:
+    validate_test_identity(test_badging, test_tree)
+    if package(normal_badging) != NORMAL_ID:
+        raise ValueError("Unexpected Normal APK package ID")
+    normal_authorities = authorities(normal_tree)
+    if not normal_authorities:
+        raise ValueError("A Normal provider authority is missing")
+    if authorities(test_tree) & normal_authorities:
+        raise ValueError("The two APKs have conflicting provider authorities")
+    if set(declared_permissions(test_tree)) & set(declared_permissions(normal_tree)):
         raise ValueError("The two APKs declare conflicting permissions")
 
 
@@ -178,6 +183,13 @@ def main() -> None:
     test_tree = run(args.aapt, "dump", "xmltree", str(args.apk), "AndroidManifest.xml")
     normal_tree = run(args.aapt, "dump", "xmltree", str(args.normal_apk), "AndroidManifest.xml")
     validate(test_badging, normal_badging, test_tree, normal_tree)
+    for path in (args.apk, args.normal_apk):
+        with ZipFile(path) as apk:
+            if any(name.startswith("assets/pet/pip-care/") for name in apk.namelist()):
+                raise ValueError("The Habitat review pack must not be in a default or delivery APK")
+    print(
+        "::notice title=TAMA_HABITAT_PREVIEW::care_preview_assets_absent_from_default_test_and_normal=true"
+    )
     signature = run(args.apksigner, "verify", "--verbose", "--print-certs", str(args.apk))
     cert = re.search(r"Signer #1 certificate SHA-256 digest: ([0-9a-fA-F]+)", signature)
     if not cert or len(cert.group(1)) != 64:

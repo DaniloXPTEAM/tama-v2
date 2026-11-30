@@ -8,6 +8,7 @@ import com.openminis.app.data.model.LLMResponse
 import com.openminis.app.data.model.LLMStreamChunk
 import com.openminis.app.data.model.ThinkingLevel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collect // nanoMuse: keep the lambda overload explicit in host builds.
 import kotlinx.coroutines.flow.flow
 
 interface LLMProvider {

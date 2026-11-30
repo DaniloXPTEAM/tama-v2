@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "species": "PIP_DRAGON",
+  "asset_baseline": "36b744c237bca6aced4c37b260c01082cf8619bc",
+  "actions": ["idle", "walk", "eat", "bath", "sleep"],
+  "ages": {
+    "HATCHLING": {
+      "reference_only": ["awakening", "discovery"],
+      "preview": {
+        "idle": "idle.webp",
+        "walk": "gait.webp",
+        "eat": "eat.webp",
+        "bath": "bath.webp",
+        "sleep": null
+      }
+    },
+    "JUVENILE": {
+      "reference_only": ["learning", "companion"],
+      "preview": {"idle": null, "walk": null, "eat": null, "bath": null, "sleep": null}
+    },
+    "ADULT": {
+      "reference_only": ["explorer", "evolved"],
+      "preview": {"idle": null, "walk": null, "eat": null, "bath": null, "sleep": null}
+    }
+  },
+  "egg": {
+    "fixture_atlases": ["egg.webp", "hatch.webp"],
+    "independent_layers": null
+  },
+  "care_pack_sha256": {
+    "bath-exit.webp": "b20cc6c56387e31491f2ce3460c6cb2d57ded0fd1147216f99563196bcb6478f",
+    "bath.webp": "fc32fe65dd3548c96ed68766a12d2f64611cfdf03f426ad16b9a42db07cc0ddc",
+    "eat.webp": "7fc679e48a4d181f5477b3457b3bd3bd6f04c74ebd1672fce6759f19ac2019d8",
+    "gait.json": "e3fbd218acf3c3cfb9ea9abb2af997d48b0cdedea980424b60f2970488628f0b",
+    "gait.webp": "dd4f70c6cc239796da1583e0b5a9031896aec40afd6d0dba21a97b487be4ba2e",
+    "idle.webp": "7c4e5d8e186bd6e9863349d88cb5a4b1772364168a44f77b82e9562867a10de1",
+    "manifest.json": "7d64b93743cbb3e08d88a79c23bec02f4abd4b86a81f23a0ab9bdd240cb34e20",
+    "neutral.webp": "a60b2cdb03b01e6f460a35289f433e7dfc47c51d6248b6e2d75293722e5a5981"
+  }
+}

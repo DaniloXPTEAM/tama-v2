@@ -28,16 +28,16 @@ object SessionAddenda {
         bySession[sessionId]?.any { it.tag == tag } == true
 
     @Synchronized
-    fun forPrompt(sessionId: String): String? {
-        val list = bySession[sessionId]?.filter { it.turnsLeft > 0 } ?: return null
+    fun forPrompt(sessionId: String, exceptTag: String? = null): String? {
+        val list = bySession[sessionId]?.filter { it.turnsLeft > 0 && it.tag != exceptTag } ?: return null
         if (list.isEmpty()) return null
         return list.joinToString("\n\n") { it.text }
     }
 
     @Synchronized
-    fun onTurnFinished(sessionId: String) {
+    fun onTurnFinished(sessionId: String, exceptTag: String? = null) {
         val list = bySession[sessionId] ?: return
-        list.forEach { it.turnsLeft-- }
+        list.forEach { if (it.tag != exceptTag) it.turnsLeft-- }
         list.removeAll { it.turnsLeft <= 0 }
         if (list.isEmpty()) bySession.remove(sessionId)
     }

@@ -9,14 +9,21 @@ from __future__ import annotations
 import asyncio
 import fnmatch
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from nanomuse.schema import RiskLevel, ToolResult
 from nanomuse.stdio import decode_output
 from nanomuse.tools.base import BaseTool, CallAssessment, short_json
 
+if TYPE_CHECKING:
+    from pypdf import PdfReader
+
 MAX_READ_CHARS = 60_000
+PDF_PREVIEW_PAGES = 60
 # a character takes at most four bytes (UTF-8) and two (UTF-16), so this many bytes always
 # hold as many characters as a report keeps: the cut lands between characters, not inside one
 _BYTES_PER_CHAR = 4
@@ -72,37 +79,82 @@ def unescape_flat(content: str) -> tuple[str, bool]:
     return content.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\t", "\t"), True
 
 
-def pdf_text(path: Path, max_pages: int = 60) -> str:
-    """The text of a PDF, page by page — what the model reads when the user attaches one.
-    Scanned PDFs have no text layer; the result says so instead of coming back empty."""
+class PdfTextError(ValueError):
+    """A PDF or page could not be read. Messages are safe to show without parser details."""
+
+
+@dataclass(frozen=True)
+class PdfPage:
+    page: int
+    pages: int
+    text: str
+    truncated: bool
+
+
+@contextmanager
+def _pdf_document(path: Path) -> Iterator[tuple[PdfReader, int]]:
     from pypdf import PdfReader
 
-    try:
-        reader = PdfReader(str(path))
-        if reader.is_encrypted:
-            try:
-                reader.decrypt("")
-            except Exception:  # noqa: BLE001
-                return "(this PDF is encrypted; the text cannot be read without its password)"
-        pages = len(reader.pages)
-    except Exception as exc:  # noqa: BLE001 — a damaged file is a result, not a crash
-        return f"(this PDF could not be read: {type(exc).__name__}: {str(exc)[:200]})"
-    parts: list[str] = []
-    for i, page in enumerate(reader.pages[:max_pages], start=1):
+    # Pass a file handle rather than a path string: pypdf can seek without first copying
+    # the entire PDF into a BytesIO. The handle also closes on a rejected document.
+    with path.open("rb") as file:
         try:
-            content = (page.extract_text() or "").strip()
-        except Exception as exc:  # noqa: BLE001
-            content = f"(page could not be read: {exc})"
-        parts.append(f"--- page {i} of {pages} ---\n{content}")
-    if pages > max_pages:
-        parts.append(f"... [{pages - max_pages} more pages not shown]")
-    text = "\n\n".join(parts)
-    if not any(p.split("---\n", 1)[-1].strip() for p in parts):
-        return (
-            f"(this PDF has {pages} page{'s' if pages != 1 else ''} but no text layer; it is "
-            "probably scanned images; the text cannot be extracted here)"
-        )
-    return text
+            reader = PdfReader(file)
+            if reader.is_encrypted and not reader.decrypt(""):
+                raise PdfTextError("This PDF is password-protected.")
+            pages = len(reader.pages)
+        except PdfTextError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - pypdf uses several exception types
+            raise PdfTextError("This PDF could not be read.") from exc
+        yield reader, pages
+
+
+def _extract_page(reader: PdfReader, page: int) -> str:
+    try:
+        return (reader.pages[page - 1].extract_text() or "").strip()
+    except Exception as exc:  # noqa: BLE001
+        raise PdfTextError("The text on this PDF page could not be read.") from exc
+
+
+def read_pdf_page(path: Path, page: int) -> PdfPage:
+    """One physical page (1-based), shared by the file tool and the in-app reader."""
+    if type(page) is not int or page < 1:
+        raise PdfTextError("`page` must be a positive integer.")
+    with _pdf_document(path) as (reader, pages):
+        if page > pages:
+            raise PdfTextError("There is no such page in this PDF.")
+        text = _extract_page(reader, page)
+    return PdfPage(page, pages, text[:MAX_READ_CHARS], len(text) > MAX_READ_CHARS)
+
+
+def pdf_text(path: Path) -> str:
+    """The legacy read without `page`: a bounded preview, not the full document."""
+    with _pdf_document(path) as (reader, pages):
+        end = min(pages, PDF_PREVIEW_PAGES)
+        parts: list[str] = []
+        remaining = MAX_READ_CHARS
+        has_content = False
+        for page in range(1, end + 1):
+            try:
+                content = _extract_page(reader, page)
+            except PdfTextError as exc:
+                content = f"({exc})"
+            has_content |= bool(content)
+            block = f"--- page {page} of {pages} ---\n{content}"
+            if parts:
+                block = "\n\n" + block
+            if len(block) > remaining:
+                parts.append(block[:remaining])
+                parts.append(f"\n... [preview truncated at page {page}; read again with `page`]")
+                return "".join(parts)
+            parts.append(block)
+            remaining -= len(block)
+    if not has_content:
+        parts = ["(no text layer in the previewed pages; OCR is not available)"]
+    if pages > end:
+        parts.append(f"\n\n... [{pages - end} more pages not shown; read them with `page`]")
+    return "".join(parts)
 
 
 # an unbounded `search` over a home directory would walk for minutes; this is plenty
@@ -184,7 +236,8 @@ class Files(BaseTool):
     name: str = "files"
     description: str = (
         "Work with files in the workspace. Actions: "
-        "`read` (path; PDFs come back as text, page by page), `write` (path, content; overwrites), `append` (path, content), "
+        "`read` (path; for a PDF, pass `page` for one page or omit it for a preview), "
+        "`write` (path, content; overwrites), `append` (path, content), "
         "`list` (path, optional), `search` (pattern glob such as '**/*.md'). "
         "Paths are relative to the workspace unless they start with '/' or '~'."
     )
@@ -195,6 +248,11 @@ class Files(BaseTool):
             "path": {"type": "string", "description": "File or directory path."},
             "content": {"type": "string", "description": "Content for write/append."},
             "pattern": {"type": "string", "description": "Glob pattern for search."},
+            "page": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Page number for PDF reads only.",
+            },
         },
         "required": ["action"],
     }
@@ -262,20 +320,32 @@ class Files(BaseTool):
         path: str | None = None,
         content: str | None = None,
         pattern: str | None = None,
+        page: int | None = None,
         **_: Any,
     ) -> ToolResult:
         try:
+            if page is not None and action != "read":
+                return ToolResult.fail("`page` is only for reading a PDF.")
             if action == "read":
                 target = self._resolve(path, must_exist=True)
+                is_pdf = target.suffix.lower() == ".pdf"
+                if page is not None and (not is_pdf or not target.is_file()):
+                    return ToolResult.fail("`page` is only for reading a PDF.")
                 if target.is_dir():
                     return await self.execute(action="list", path=path)
-                if target.suffix.lower() == ".pdf":
-                    # pypdf on a long document takes seconds: off the event loop, so the
-                    # web app and the hub keep answering meanwhile
-                    text = await asyncio.to_thread(pdf_text, target)
-                    if len(text) > MAX_READ_CHARS:
-                        text = text[:MAX_READ_CHARS] + f"\n... [truncated, {len(text)} chars total]"
-                    return ToolResult(output=text or "(empty file)")
+                if is_pdf:
+                    if not target.is_file():
+                        return ToolResult.fail("Not a regular PDF file.")
+                    # Keep PDF parsing off the event loop so the app and hub still answer.
+                    if page is None:
+                        return ToolResult(output=await asyncio.to_thread(pdf_text, target))
+                    result = await asyncio.to_thread(read_pdf_page, target, page)
+                    text = result.text or "(this page has no text layer; OCR is not available)"
+                    if result.truncated:
+                        text += "\n... [page text truncated]"
+                    return ToolResult(
+                        output=f"--- page {result.page} of {result.pages} ---\n{text}"
+                    )
                 # read what fits and one more character, not the whole file: a log of a few
                 # hundred MB is truncated either way, and need not be loaded for it
                 text = read_capped_text(target, MAX_READ_CHARS + 1)
@@ -348,7 +418,7 @@ class Files(BaseTool):
                 matches, note = await asyncio.to_thread(_walk)
                 return ToolResult(output=("\n".join(matches) or "(no matches)") + note)
             return ToolResult.fail(f"unknown action '{action}'; use read/write/append/list/search")
-        except (PermissionError, FileNotFoundError, IsADirectoryError, OSError) as exc:
+        except (OSError, PdfTextError) as exc:
             return ToolResult.fail(str(exc))
 
     def __repr__(self) -> str:  # pragma: no cover

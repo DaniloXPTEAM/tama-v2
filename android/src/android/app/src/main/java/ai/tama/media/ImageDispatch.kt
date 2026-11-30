@@ -33,13 +33,17 @@ internal object ImageDispatch {
         // The caller must supply the real paid-action gate; there is no permissive default.
         authorize: suspend (E) -> Boolean,
         send: suspend (E) -> T,
+        // Only the host composer may supply a verified reference editor. The CLI
+        // still has no automatic reference operation, even with image approval.
+        referenceEditor: ((E) -> Boolean)? = null,
     ): Outcome<E, T> {
-        if (automatic && hasReference) return Outcome.Blocked(Block.AUTO_EDIT_UNAVAILABLE)
+        if (automatic && hasReference && referenceEditor == null) return Outcome.Blocked(Block.AUTO_EDIT_UNAVAILABLE)
         if (automatic != automaticNow()) return Outcome.Blocked(Block.AUTHORIZATION_CHANGED)
         val selected = if (automatic) select() ?: return Outcome.Blocked(Block.NO_APPROVED_IMAGE) else null
         val initial = if (selected != null) revalidate(selected) ?: return Outcome.Blocked(Block.AUTHORIZATION_CHANGED)
             else manualEndpoint() ?: return Outcome.Blocked(Block.NO_MANUAL_IMAGE)
         if (automatic != automaticNow()) return Outcome.Blocked(Block.AUTHORIZATION_CHANGED)
+        if (hasReference && referenceEditor?.invoke(initial) == false) return Outcome.Blocked(Block.AUTO_EDIT_UNAVAILABLE)
         // A person may take time to answer. Do not retain an old authorization or
         // a changed manual route across the dialog; re-read both immediately after.
         if (!authorize(initial)) return Outcome.Blocked(Block.PERMISSION_DENIED)
@@ -47,6 +51,7 @@ internal object ImageDispatch {
             ?: return Outcome.Blocked(Block.AUTHORIZATION_CHANGED)
             else manualEndpoint()?.takeIf { it == initial } ?: return Outcome.Blocked(Block.AUTHORIZATION_CHANGED)
         if (automatic != automaticNow()) return Outcome.Blocked(Block.AUTHORIZATION_CHANGED)
+        if (hasReference && referenceEditor?.invoke(endpoint) == false) return Outcome.Blocked(Block.AUTHORIZATION_CHANGED)
         // No alternative model or second invocation after send throws.
         return Outcome.Sent(endpoint, send(endpoint))
     }

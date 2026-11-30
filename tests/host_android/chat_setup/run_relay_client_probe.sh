@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Real JVM HubClients and real cloud relay over loopback; synthetic accounts only.
-# Currently exits 1 when the relay routes an old answer to the replacement call.
+# Exits 1 if the replacement caller receives old frames.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 HERE="$ROOT/tests/host_android/chat_setup"

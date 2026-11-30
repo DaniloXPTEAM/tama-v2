@@ -1,0 +1,170 @@
+name: TAMA Test .9 arm64 validation without delivery
+run-name: 'TAMA Test .9 POCO, clean smoke and synthetic in-place upgrade'
+
+on:
+  push:
+    branches: ['arena/a4704b56-tama-v2']
+    paths:
+      - .github/workflows/tama-poco-upgrade.yml
+      - scripts/android/build-poco-upgrade.sh
+      - scripts/android/tama-poco-smoke.sh
+      - scripts/android/start-reference-guest.sh
+      - scripts/android/verify-poco-evaluation.py
+      - android/src/android/app/src/androidTestTamaTest/java/io/github/nanomuse/isolated/PocoUpgradeInstrumentedTest.kt
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  poco-validation:
+    if: >-
+      ${{ github.event_name == 'push' && github.event.repository.private
+          && github.repository == 'DaniloXPTEAM/tama-v2'
+          && github.ref == 'refs/heads/arena/a4704b56-tama-v2'
+          && contains(github.event.head_commit.message, '[tama-poco-upgrade]')
+          && github.run_attempt == '1' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 95
+    env:
+      TAMA_FOCUSED_RUN: '45834464197'
+      TAMA_FOCUSED_SHA: '2a50d005027fcfd07de64b81c25d04459bec134d'
+      TAMA_BASELINE_SOURCE: '00039bc7385dc2c580502b30c064219802ab200c'
+      TAMA_DELIVERED_8_SHA256: 'fcb8b8dc580b629e994bfd46becefe46cbde227787982a7afa204477fead23ca'
+      NDK_VERSION: '27.2.12479018'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Require three passing guests on the same source and no artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          test ! -e android/src/android/app/provider-customization.properties
+          test ! -e android/keystore.properties
+          api="repos/$GITHUB_REPOSITORY/actions/runs/$TAMA_FOCUSED_RUN"
+          gh api "$api" | jq -e --arg branch "${GITHUB_REF#refs/heads/}" --arg sha "$TAMA_FOCUSED_SHA" '
+            .event == "push" and .head_branch == $branch and .workflow_id == 427049908 and
+            .run_attempt == 1 and .head_sha == $sha and .status == "completed" and .conclusion == "success"' >/dev/null
+          gh api "$api/jobs" | jq -e --arg sha "$TAMA_FOCUSED_SHA" '
+            .jobs as $jobs |
+            ($jobs|length) == 4 and
+            ([$jobs[]|select(.name == "preview-reference" and .head_sha == $sha and
+              .conclusion == "skipped")]|length) == 1 and
+            ([$jobs[]|select(.name != "preview-reference" and .head_sha == $sha and .conclusion == "success")
+              |.name]|sort) == ["isolated-reference (chat-follow)","isolated-reference (photo-queue)","isolated-reference (smoke)"]' >/dev/null
+          [[ $(gh api "$api/artifacts" --jq .total_count) == 0 ]]
+          git merge-base --is-ancestor "$TAMA_FOCUSED_SHA" HEAD
+          git merge-base --is-ancestor "$TAMA_BASELINE_SOURCE" HEAD
+          # Only edition metadata, the additive upgrade probe and the runner harness differ.
+          git diff --exit-code "$TAMA_FOCUSED_SHA" -- android/src android/deps scripts/android/build-natives.sh \
+            ':(exclude)android/src/android/app/build.gradle.kts' \
+            ':(exclude)android/src/android/app/src/androidTestTamaTest/java/io/github/nanomuse/isolated/PocoUpgradeInstrumentedTest.kt'
+          git diff --exit-code "$TAMA_BASELINE_SOURCE" -- android/deps scripts/android/build-natives.sh \
+            android/src/android/app/src/main/{cpp,jniLibs,assets,res,AndroidManifest.xml} \
+            android/src/android/app/src/tamaTest/AndroidManifest.xml android/src/android/app/src/tamaHabitatCarePreview \
+            ':(exclude,glob)android/src/android/app/src/main/res/**/nm_strings.xml'
+          printf '::notice title=POCO validation source gate::Run %s passed on source %s. Same app and smoke sources.\n' "$TAMA_FOCUSED_RUN" "$TAMA_FOCUSED_SHA"
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache-jdk: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26'
+          cache: false
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platforms;android-36 build-tools;35.0.0 cmake;3.22.1 ndk;${{ env.NDK_VERSION }} emulator system-images;android-35;google_apis;x86_64
+      - name: Build the same full Android native dependencies
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          export GOROOT="$(go env GOROOT)" GOPATH="$(go env GOPATH)"
+          export PATH="$GOPATH/bin:$PATH"
+          bash scripts/android/build-natives.sh
+      - name: Assemble the .9 candidate and its separate test APK
+        timeout-minutes: 32
+        env:
+          TAMA_TEST_KEYSTORE_BASE64: ${{ secrets.TAMA_TEST_KEYSTORE_BASE64 }}
+          TAMA_TEST_STORE_PASSWORD: ${{ secrets.TAMA_TEST_STORE_PASSWORD }}
+          TAMA_TEST_KEY_ALIAS: ${{ secrets.TAMA_TEST_KEY_ALIAS }}
+          TAMA_TEST_KEY_PASSWORD: ${{ secrets.TAMA_TEST_KEY_PASSWORD }}
+        run: bash scripts/android/build-poco-upgrade.sh candidate
+      - name: Verify the exact candidate and its payload
+        id: candidate
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/tama-poco-validation"
+          apk="$stage/candidate.apk"
+          probe="$stage/guest-androidTest.apk"
+          python3 scripts/android/verify-poco-evaluation.py --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --source "$GITHUB_SHA" --edition 9 "$apk" "$probe" | tee "$stage/candidate.log"
+          sha=$(sed -n 's/^apk_sha256=//p' "$stage/candidate.log")
+          [[ $sha =~ ^[0-9a-f]{64}$ ]]
+          printf 'TAMA_EVAL_APK=%s\nTAMA_EVAL_PROBE=%s\nTAMA_EVAL_SHA256=%s\n' "$apk" "$probe" "$sha" >> "$GITHUB_ENV"
+          # The audited copies stay in private runner storage for both guests.
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          rm -rf -- android/src/android/app/build/{intermediates,outputs,tmp}
+      - name: Rebuild only the app from the historical .8 source
+        timeout-minutes: 30
+        env:
+          TAMA_TEST_KEYSTORE_BASE64: ${{ secrets.TAMA_TEST_KEYSTORE_BASE64 }}
+          TAMA_TEST_STORE_PASSWORD: ${{ secrets.TAMA_TEST_STORE_PASSWORD }}
+          TAMA_TEST_KEY_ALIAS: ${{ secrets.TAMA_TEST_KEY_ALIAS }}
+          TAMA_TEST_KEY_PASSWORD: ${{ secrets.TAMA_TEST_KEY_PASSWORD }}
+        run: bash scripts/android/build-poco-upgrade.sh baseline
+      - name: Audit the baseline and compare with the delivered .8 hash
+        id: baseline
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/tama-poco-validation"
+          python3 scripts/android/verify-poco-evaluation.py --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --source "$TAMA_BASELINE_SOURCE" --edition 8 "$stage/upgrade-baseline.apk" "$TAMA_EVAL_PROBE" | tee "$stage/baseline.log"
+          sha=$(sed -n 's/^apk_sha256=//p' "$stage/baseline.log")
+          [[ $sha =~ ^[0-9a-f]{64}$ && "$TAMA_DELIVERED_8_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          printf 'TAMA_BASELINE_SHA256=%s\n' "$sha" >> "$GITHUB_ENV"
+          matches=false
+          [[ $sha != "$TAMA_DELIVERED_8_SHA256" ]] || matches=true
+          printf '::notice title=POCO baseline provenance::type=rebuild; source=%s; sha256=%s; matches_delivered=%s\n' \
+            "$TAMA_BASELINE_SOURCE" "$sha" "$matches"
+      - name: Reserve KVM and disk for two disposable guests
+        id: guest
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          available() { df -PB1 "$RUNNER_TEMP" | awk 'NR == 2 {print $4}'; }
+          floor=$((10 * 1024 ** 3))
+          if (( $(available) < floor )); then
+            test "$(realpath "$ANDROID_HOME")" = /usr/local/lib/android/sdk
+            rm -rf -- "$HOME/.gradle/caches" "$HOME/.gradle/wrapper/dists"
+            go clean -cache -modcache
+            sudo rm -rf -- "$ANDROID_HOME/ndk"
+          fi
+          free=$(available)
+          printf '::notice title=POCO guest disk::available_bytes=%s required_bytes=%s\n' "$free" "$floor"
+          (( free >= floor ))
+      - name: Boot a fresh guest and smoke the audited .9 bytes
+        if: ${{ !cancelled() && steps.guest.outcome == 'success' }}
+        timeout-minutes: 13
+        run: bash scripts/android/start-reference-guest.sh poco-clean
+      - name: In a separate fresh guest, verify synthetic state through the in-place upgrade
+        if: ${{ !cancelled() && steps.guest.outcome == 'success' && steps.baseline.outcome == 'success' }}
+        timeout-minutes: 13
+        run: bash scripts/android/start-reference-guest.sh poco-upgrade
+      - name: Discard the runner's private APKs and receipts
+        if: ${{ always() }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          rm -rf -- "$RUNNER_TEMP/tama-poco-validation" android/src/android/app/build/outputs/apk

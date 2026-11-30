@@ -63,8 +63,7 @@ retains its previous behavior. A concurrent result/failure test passed 4,000 hos
 the overtaking and another forces both terminal methods past the old check before either
 writes, exposing two terminals. Both failed as expected. The forced interleaving is not
 an estimate of how often it occurs in practice. These checks do not prove Android scheduling
-or delivery; if a socket send stalls, other replies for that call must wait. They also do
-not fix the relay ambiguity below.
+or delivery; if a socket send stalls, other replies for that call must wait. They are separate from the relay regression checks below.
 
 Each parallel `HubClient` instance also refuses reuse of an explicit ID, including
 after success or timeout. Its history is capped at **16,384 IDs**, with no
@@ -78,53 +77,22 @@ its latest run observed **24 expected control failures** in the named tests, sep
 the two `negative_incoming_call.sh` controls above. The registration cleanup race is
 modeled deterministically, not by Android's scheduler. The history is neither
 shared with other clients/devices nor durable across client recreation: it is
-not a protocol guarantee and does not fix the relay scenario below.
+not the same guarantee as relay correlation.
 
-## Unresolved relay ambiguity
+## Relay correlation regression checks (host only)
 
-`relay_reuse_probe.py` invokes the checkout's actual Python relay methods with
-fake devices and no sockets. If a caller disconnects while the target worker
-continues, the relay drops the pending call. A second caller on the same account
-can reuse its ID, and the old worker's synthetic result is routed to the new
-caller. The probe currently prints `FAIL` and exits **1**. It requires the
-cloud Python dependencies and can be run from the checkout with:
+The local relay now binds routing to both live connections and uses different
+caller and target IDs. The direct, ASGI and TCP loopback checks and the TCP
+check with the real JVM `HubClient` completed successfully with synthetic data.
+Cloud tests exercise timeout, terminal cleanup, socket replacement and the
+bounded exact-Stop mapping. The original call stops receiving replies after a
+timeout, even when an exact Stop can still be delivered. See the
+[wire contract](../../../docs/hub.md#call-correlation) for the limits.
 
-```sh
-python tests/host_android/chat_setup/relay_reuse_probe.py
-```
-
-`relay_websocket_probe.py` separately reproduced the same delivery using
-FastAPI/Starlette `TestClient` WebSocket sessions: three authenticated synthetic
-devices, an in-memory database, real relay routing and the actual ASGI endpoint.
-It prints `FAIL` and exits **1**. It uses an in-process transport, not TCP or a
-production deployment, and simulates the target rather than running Android.
-`relay_tcp_probe.py` also reproduced old progress/result over real TCP WebSockets
-on `127.0.0.1`, with the real local relay and three synthetic Python devices.
-
-`run_relay_client_probe.sh` goes one step further: three actual JVM `HubClient`
-instances connect over TCP loopback to that actual local relay, with synthetic
-accounts, fake package identity and a fake target handler. After the first caller
-disconnects, a second caller reuses its ID; the old worker's progress/result
-can be delivered to the new caller. This probe also exits **1**. It does not
-run an Android app, production relay, real credentials or a model.
-
-These are local reproductions, not evidence about a deployed relay. The Android
-registry and socket guards do **not** fix this wire-level ambiguity: the old
-result can arrive before the target processes the replacement. A fix needs a
-protocol-level correlation and compatibility review, including Stop, timeout,
-reconnection and legacy clients. Avoid relying on remote Hub tasks for sensitive
-content until that risk is resolved and verified. This finding does not identify
-the cause of the owner's interrupted local background task on the Poco.
-
-A relay-only ID rewrite is not automatically compatible: legacy `stop {call}`
-contains the caller's ID inside its arguments, including after a timeout when the
-target may still be running. A mapping must account for connection replacement,
-old results and old Stops, reuse, expiry, restart and bounded storage; silently
-pointing an ambiguous Stop at a newer task is unsafe. A finite retention period
-alone cannot prove an old worker has ended. Review version negotiation and the
-actual Android, Python, desktop and iOS clients before changing the contract;
-the existing relay tests also assert that legacy target-facing IDs are unchanged.
-No such protocol change has been implemented or validated here.
+These checks did not run a full Android app, real worker, production relay or
+model. They neither deploy the fix nor prove that an already-started task has
+stopped during disconnect, timeout or process death. Do not rely on remote
+Hub tasks for sensitive data on the strength of these checks.
 
 ## Run the JVM checks
 

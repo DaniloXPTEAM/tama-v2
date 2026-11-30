@@ -106,51 +106,53 @@ internal object HeadlessTurn {
         val pending: Boolean get() = started && !end.isCompleted
         @Synchronized fun start() { started = true }
         @Synchronized fun saved(id: String) { userId = id }
-        @Synchronized fun complete(rows: List<MessageEntity>, terminal: TerminalAssistant? = null) {
-            if (end.isCompleted || stopRequested) return
+        @Synchronized fun complete(rows: List<MessageEntity>, terminal: TerminalAssistant? = null): End.Completed? {
+            if (end.isCompleted || stopRequested) return null
             val start = rows.indexOfFirst { it.id == userId && it.role == "user" }
             if (!strict) {
                 // Keep the normal package's existing receipt behavior.
                 val reply = if (start < 0) null else rows.drop(start + 1).takeWhile { it.role != "user" }
                     .lastOrNull { it.role == "assistant" }
-                if (reply == null || !reply.errorInfo.isNullOrBlank()) fail()
-                else end.complete(End.Completed(reply.partsJson))
-                return
+                if (reply == null || !reply.errorInfo.isNullOrBlank()) { fail(); return null }
+                return publish(reply)
             }
             // Only the loop's own terminal write can identify the final row.
             // In particular a text row before an ambiguous user row is not proof
             // of completion, and length/safety/tool finishes can be partial.
             if (start < 0 || terminal?.id.isNullOrBlank() ||
-                terminal?.finishReason !in setOf("stop", "end_turn", "completed")) { fail(); return }
+                terminal?.finishReason !in setOf("stop", "end_turn", "completed")) { fail(); return null }
             val finish = rows.indexOfFirst { it.id == terminal?.id }
-            if (finish <= start) { fail(); return }
+            if (finish <= start) { fail(); return null }
             val sessionId = rows[start].sessionId
             var pendingTools: MutableMap<String, String>? = null
             for (index in start + 1 until finish) {
                 val row = rows[index]
-                if (row.sessionId != sessionId) { fail(); return }
+                if (row.sessionId != sessionId) { fail(); return null }
                 when (row.role) {
                     "assistant" -> {
-                        if (pendingTools != null || !row.errorInfo.isNullOrBlank()) { fail(); return }
-                        pendingTools = toolUses(row.partsJson)?.toMutableMap() ?: run { fail(); return }
+                        if (pendingTools != null || !row.errorInfo.isNullOrBlank()) { fail(); return null }
+                        pendingTools = toolUses(row.partsJson)?.toMutableMap() ?: run { fail(); return null }
                     }
                     "user" -> {
-                        val remaining = pendingTools ?: run { fail(); return }
-                        val results = toolResults(row.partsJson) ?: run { fail(); return }
+                        val remaining = pendingTools ?: run { fail(); return null }
+                        val results = toolResults(row.partsJson) ?: run { fail(); return null }
                         for ((id, name) in results) {
-                            if (remaining[id] != name) { fail(); return }
+                            if (remaining[id] != name) { fail(); return null }
                             remaining.remove(id)
                         }
                         if (remaining.isEmpty()) pendingTools = null
                     }
-                    else -> { fail(); return }
+                    else -> { fail(); return null }
                 }
             }
             val reply = rows[finish]
             if (pendingTools != null || reply.sessionId != sessionId || reply.role != "assistant" ||
-                !reply.errorInfo.isNullOrBlank() || !finalTextOnly(reply.partsJson)) fail()
-            else end.complete(End.Completed(reply.partsJson))
+                !reply.errorInfo.isNullOrBlank() || !finalTextOnly(reply.partsJson)) { fail(); return null }
+            return publish(reply)
         }
+
+        private fun publish(reply: MessageEntity): End.Completed? =
+            End.Completed(reply.partsJson).takeIf { end.complete(it) }
         @Synchronized fun fail() { if (!stopRequested) end.complete(End.Failed) }
         @Synchronized fun requestStop(): Boolean {
             if (!started || end.isCompleted || stopRequested) return false

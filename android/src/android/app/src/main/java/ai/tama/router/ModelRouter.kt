@@ -34,10 +34,22 @@ object ModelRouter {
         val failures: Int = 0,
         val latencyMs: Long? = null,
         val unavailable: ModelHealth.Cooldown? = null,
+        /** Advisory rank for a code request; it cannot make an ineligible candidate eligible. */
+        val codePreference: Int = 0,
+        /** Static dispatch restrictions that say nothing about the key or model capabilities. */
+        val accessBlock: AccessBlock? = null,
     )
+
+    enum class AccessBlock(val reason: Reason) {
+        DESTINATION(Reason.DESTINATION_BLOCKED),
+        TRANSPORT(Reason.UNSUPPORTED_TRANSPORT),
+        PAYMENT(Reason.PAYMENT_REQUIRED),
+        FREE_ONLY(Reason.FREE_ONLY_BLOCKED),
+    }
 
     enum class Reason {
         DUPLICATE_ID, DISABLED, HIDDEN, NO_CREDENTIAL, NOT_APPROVED, UNVERIFIED_COST, MISSING_CAPABILITY,
+        DESTINATION_BLOCKED, UNSUPPORTED_TRANSPORT, PAYMENT_REQUIRED, FREE_ONLY_BLOCKED,
         PROFILE_TOO_SMALL, UNKNOWN_REQUEST_SIZE, CONTEXT_LIMIT, MINUTE_LIMIT, COOLDOWN, EXCLUDED,
     }
 
@@ -74,11 +86,14 @@ object ModelRouter {
             if (reason == null) eligible += candidate else rejected += reason
         }
         val sticky = eligible.firstOrNull { it.entryId == currentEntryId }
-        if (sticky != null) return Choice.Selected(sticky, rejected)
+        if (sticky != null && (sticky.preference != null || eligible.none {
+                it.verifiedFree == sticky.verifiedFree && it.codePreference > sticky.codePreference
+            })) return Choice.Selected(sticky, rejected)
         val hasPreference = eligible.any { it.preference != null }
         val chosen = eligible.withIndex().minWithOrNull(
             compareBy<IndexedValue<Candidate>> { if (hasPreference) it.value.preference ?: Int.MAX_VALUE else 0 }
                 .thenBy { if (it.value.verifiedFree) 0 else 1 }
+                .thenByDescending { it.value.codePreference }
                 .thenBy { it.value.failures.coerceAtLeast(0) }
                 .thenBy { it.value.latencyMs?.takeIf { value -> value >= 0 } ?: Long.MAX_VALUE }
                 .thenBy { it.index },
@@ -101,6 +116,7 @@ object ModelRouter {
         if (!candidate.enabled) return rejected(Reason.DISABLED)
         if (!candidate.visible) return rejected(Reason.HIDDEN)
         if (!candidate.credentialed) return rejected(Reason.NO_CREDENTIAL)
+        candidate.accessBlock?.let { return rejected(it.reason) }
         if (!candidate.automaticApproved) return rejected(Reason.NOT_APPROVED)
         if (!candidate.automaticCostAllowed) return rejected(Reason.UNVERIFIED_COST)
         val missing = needs - candidate.capabilities

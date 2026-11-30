@@ -281,6 +281,26 @@ the key in `hello` instead).
 ← working  {cid, from, device_name, working, at, state?, detail?}  another device started (true) or finished (false) a turn in that synced conversation; on a true, since relay 0.31, what it is doing (`state`: working | waiting; `detail`: the step, up to 160 characters)
 ```
 
+### Call correlation
+
+The caller supplies an ID of 1 to 128 characters. The relay preserves that ID in
+frames returned to the caller. A target receives a separate opaque ID for each
+dispatch and echoes it unchanged in progress and terminal frames. Routes are
+bound to the live connections on both sides. A replaced or disconnected socket
+cannot contribute frames to a later call, even with the same device identity.
+
+The relay translates `stop {call}` from the sending socket's original task ID
+to that dispatch's target ID. An unknown or ambiguous reference is answered
+with `{stopped: false}` and is not forwarded. Exact Stop never falls back to
+`conversation`. A timeout can retain the exact Stop route while both sockets
+remain live, without keeping the response route. A terminal reply received
+before the deadline closes both routes. Task IDs used on one socket cannot be reused there; the limit is 4,096,
+after which a new task requires reconnection. Reconnecting does not recover
+an exact Stop route or guarantee that work already started has ended.
+`task.status` and `stop {conversation, turn_id}` still use the existing durable
+turn contract, not these transport IDs.
+
+
 Close codes: `4000` hello expected (no hello within 15 s, or a frame that is
 not a hello first; a binary frame counts), `4001` bad key (reason `bad_key`
 or `account_deleted`; `account_gone` when the account was deleted or disabled

@@ -23,6 +23,7 @@ from nanomuse.schema import ToolCall, ToolResult
 from nanomuse.server.events import MAIN_THREAD, EventBus, Timeline, new_id, now_iso
 from nanomuse.tools.browser import BrowserFrame
 from nanomuse.ui import ApprovalDecision, ApprovalRequest
+from nanomuse.workspace_files import WorkspaceFiles
 
 current_thread: contextvars.ContextVar[str] = contextvars.ContextVar(
     "nanomuse_thread", default=MAIN_THREAD
@@ -65,9 +66,19 @@ _READ_ONLY_TOOLS = {
     "computer_act",
     "computer_task",
 }
-# the browser's persistent profile lives in the workspace too (cookies, caches) — never an artifact
-_SKIP_DIRS = {"node_modules", "__pycache__", ".venv", "venv", ".git", "browser-profile"}
 _SCAN_CAP = 3000
+
+
+def _needs_workspace_diff(call: ToolCall) -> bool:
+    if call.name in _READ_ONLY_TOOLS:
+        return False
+    # Browser captures and downloads report their completed file directly. Other files
+    # touched while an approval or transfer was pending do not belong to the action.
+    return not (
+        call.name == "browser"
+        and isinstance(call.arguments, dict)
+        and call.arguments.get("action") in ("capture_text", "download")
+    )
 
 
 class WebUI:
@@ -79,22 +90,13 @@ class WebUI:
         get_timeline: Callable[[str], Timeline],
         approval_timeout: float = 3600.0,
         show_thinking: bool = False,
-        workspace: Path | None = None,
-        exclude: tuple[Path, ...] = (),
+        workspace_files: WorkspaceFiles | None = None,
     ):
         self.bus = bus
         self.get_timeline = get_timeline
         self.approval_timeout = approval_timeout
         self.show_thinking = show_thinking
-        self.workspace = workspace
-        # directories inside the workspace that are nanoMuse's own (the data dir, when
-        # someone points both at the same place) — never artifacts. A data dir that
-        # *contains* the workspace (~/.nanomuse and ~/.nanomuse/workspace) is not inside
-        # it and must not blank the whole scan.
-        ws = workspace.resolve() if workspace is not None else None
-        self.exclude = tuple(
-            p.resolve() for p in exclude if ws is None or ws in p.resolve().parents
-        )
+        self.workspace_files = workspace_files
         # workspace snapshot taken before a tool ran, per thread; files that are new or
         # changed afterwards become artifact cards — whatever tool wrote them
         self._ws_before: dict[str, dict[str, float] | None] = {}
@@ -293,26 +295,14 @@ class WebUI:
     def _scan_workspace(self) -> dict[str, float] | None:
         """Relative path → mtime for every visible file, or None when the workspace is
         too big to diff cheaply (then only the files tool announces artifacts)."""
-        ws = self.workspace
-        if ws is None or not ws.is_dir():
+        files = self.workspace_files
+        if files is None:
             return None
         out: dict[str, float] = {}
-        for root, dirs, files in os.walk(ws):
-            here = Path(root)
-            if any(here == x or x in here.parents for x in self.exclude):
-                dirs[:] = []
-                continue
-            dirs[:] = [d for d in dirs if not d.startswith(".") and d not in _SKIP_DIRS]
-            for name in files:
-                if name.startswith("."):
-                    continue
-                p = Path(root) / name
-                try:
-                    out[p.relative_to(ws).as_posix()] = p.stat().st_mtime
-                except OSError:
-                    continue
-                if len(out) > _SCAN_CAP:
-                    return None
+        for path, info in files.iter_files():
+            out[path.relative_to(files.root).as_posix()] = info.st_mtime
+            if len(out) > _SCAN_CAP:
+                return None
         return out
 
     def _announce_artifact(self, thread: str, rel: str, action: str) -> None:
@@ -471,7 +461,7 @@ class WebUI:
             }
         )
         self._tool_events[call.id] = ev["id"]
-        if call.name not in _READ_ONLY_TOOLS:
+        if _needs_workspace_diff(call):
             self._ws_before[thread] = self._scan_workspace()
         label = _TOOL_LABELS.get(call.name, f"Using {call.name}")
         self.set_status("working", step or (f"{label}: {summary}" if summary else label), thread)
@@ -487,7 +477,9 @@ class WebUI:
         preview = (result.output or result.error or "")[:600]
         if eid:
             self.patch(thread, eid, status=status, output=preview)
-        if result.ok and call.name not in _READ_ONLY_TOOLS:
+        if result.ok and result.artifact_paths:
+            self._announce_result_artifacts(thread, result.artifact_paths)
+        if result.ok and _needs_workspace_diff(call):
             self._announce_new_files(thread, call)
         # Let the Goals / Memory tabs refresh when the agent changed them.
         if result.ok and call.name == "goals":
@@ -496,6 +488,23 @@ class WebUI:
             self.bus.publish({"kind": "memory"})
         if call.name != "terminate":
             self.set_status("working", "", thread)
+
+    def _announce_result_artifacts(self, thread: str, paths: list[str]) -> None:
+        files = self.workspace_files
+        if files is None:
+            return
+        for path in paths:
+            try:
+                target, info = files.file(path)
+            except (OSError, RuntimeError, ValueError):
+                continue
+            name = target.relative_to(files.root).as_posix()
+            # A different turn may be waiting for approval with an older directory snapshot.
+            # It should not claim this file unless it really goes on to change it.
+            for before in self._ws_before.values():
+                if before is not None:
+                    before[name] = info.st_mtime
+            self._announce_artifact(thread, name, "write")
 
     def _announce_new_files(self, thread: str, call: ToolCall) -> None:
         """Every file a tool created or changed in the workspace becomes an artifact card:
@@ -507,17 +516,23 @@ class WebUI:
                 if before.get(rel) != mtime:
                     self._announce_artifact(thread, rel, "write" if rel not in before else "update")
             return
-        # no cheap diff available: fall back to what the files tool tells us
-        if call.name == "files":
+        # No cheap diff available: accept the files tool's own path only if the same
+        # viewer policy allows it. Absolute tool paths inside the workspace become relative.
+        files = self.workspace_files
+        if call.name == "files" and files is not None:
             args = call.arguments if isinstance(call.arguments, dict) else {}
-            path = str(args.get("path") or "")
+            path = str(args.get("path") or "").strip()
             if args.get("action") in ("write", "append") and path:
-                if self.workspace is not None and Path(path).is_absolute():
-                    try:
-                        path = Path(path).resolve().relative_to(self.workspace.resolve()).as_posix()
-                    except ValueError:
-                        return
-                self._announce_artifact(thread, path, str(args["action"]))
+                try:
+                    candidate = Path(os.path.expanduser(path))
+                    if candidate.is_absolute():
+                        candidate = candidate.relative_to(files.root)
+                    target, _ = files.file(candidate.as_posix())
+                except (OSError, RuntimeError, ValueError):
+                    return
+                self._announce_artifact(
+                    thread, target.relative_to(files.root).as_posix(), str(args["action"])
+                )
 
     def on_sentinel(self, decision: str, summary: str, reasons: list[str]) -> None:
         if decision == "deny":

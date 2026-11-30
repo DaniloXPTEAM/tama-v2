@@ -5,17 +5,28 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flow
 
-/** Display-only filter. Native tool events pass through unchanged. */
+/** Quarantine textual imitations. The signal is neither tool evidence nor a retry trigger. */
 internal object ImageToolStream {
-    fun filter(upstream: Flow<LLMStreamChunk>, replacement: String): Flow<LLMStreamChunk> = flow {
-        val filter = ImageRawToolFilter(replacement)
+    fun filter(upstream: Flow<LLMStreamChunk>, onTranscript: suspend () -> Unit): Flow<LLMStreamChunk> = flow {
+        val filter = ImageRawToolFilter()
+        var reported = false
+        suspend fun emitText(text: String) {
+            if (filter.suppressed) {
+                if (!reported) {
+                    reported = true
+                    onTranscript()
+                }
+            } else if (text.isNotEmpty()) emit(LLMStreamChunk.Text(text))
+        }
         upstream.collect { chunk ->
             if (chunk is LLMStreamChunk.Text) {
-                val text = filter.push(chunk.text)
-                if (text.isNotEmpty()) emit(LLMStreamChunk.Text(text))
-            } else emit(chunk)
+                emitText(filter.push(chunk.text))
+            } else {
+                // Classify a held suffix before the terminal event, not after it.
+                if (chunk is LLMStreamChunk.Finished) emitText(filter.finish())
+                emit(chunk)
+            }
         }
-        val rest = filter.finish()
-        if (rest.isNotEmpty()) emit(LLMStreamChunk.Text(rest))
+        emitText(filter.finish())
     }
 }

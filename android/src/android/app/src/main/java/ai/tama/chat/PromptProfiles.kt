@@ -50,7 +50,8 @@ object PromptProfiles {
             Profile.BASIC -> originals.filter { tool ->
                 tool.name in BASIC_TOOLS ||
                     (tool.name == "browser_use" && (ToolGroup.WEB in hints || ToolGroup.WEB_ADVANCED in hints)) ||
-                    (tool.name in setOf("read_image", "generate_image") && ToolGroup.IMAGE in hints)
+                    (tool.name in setOf("read_image", "generate_image") && ToolGroup.IMAGE in hints) ||
+                    (tool.name == "read_image" && ToolGroup.VISION in hints)
             }
         }
         return PromptDiet.tools(chosen)
@@ -85,8 +86,8 @@ object PromptProfiles {
         )
         val volatile = mutableListOf<Pair<PromptSize.Section, String?>>()
         if (profile == Profile.LEAN) {
-            // The first-conversation protocol needs its marker even without agent tools.
-            volatile += input.volatile.filter { it.first == PromptSize.Section.NAMING }
+            // These describe who started this turn, even on a route without tools.
+            volatile += input.volatile.filter { it.first in setOf(PromptSize.Section.NAMING, PromptSize.Section.ROUTINE) }
         } else {
             stable += PromptSize.Section.TOOL_STYLE to BASIC_GUIDANCE
             stable += input.stable.filter { it.first == PromptSize.Section.RISK_POLICY }

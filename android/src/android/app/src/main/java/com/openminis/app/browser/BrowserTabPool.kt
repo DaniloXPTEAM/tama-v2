@@ -543,6 +543,10 @@ class BrowserTabPool(private val context: Context) {
                 }
                 if (serialTabId != null) {
                     executeSerialized(serialTabId, input)
+                } else if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test" &&
+                    input.tabId != null && ai.tama.tools.BrowserFollowThrough.isTextRead(input.action)) {
+                    // nanoMuse: a read for a closed tab cannot read the selected tab instead.
+                    BrowserActionResult.error("The requested browser tab is unavailable. Open the requested page again before reading it.")
                 } else {
                     // [T-browser-readaction-follow-tab-and-yolo-android]
                     // Decide whether this tab-less action may fan out to a fresh
@@ -626,7 +630,10 @@ class BrowserTabPool(private val context: Context) {
         implicitTab: Boolean,
         acquireTabId: Int? = null,
     ): BrowserActionResult {
-        val tab = acquireTab(acquireTabId ?: input.tabId)
+        // nanoMuse: a specified but closed/evicted read tab must never be redirected to another page.
+        val exact = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test" &&
+            ai.tama.tools.BrowserFollowThrough.isTextRead(input.action)
+        val tab = acquireTab(acquireTabId ?: input.tabId, exact = exact)
             ?: return BrowserActionResult.error("Failed to acquire browser tab")
         return try {
             val result = tab.manager.execute(input)
@@ -647,7 +654,10 @@ class BrowserTabPool(private val context: Context) {
             // overwrites mid-flight when it spawns a fresh tab for a concurrent
             // navigate. Without this the agent had to guess tab_id for its
             // follow-up reads/scrolls and routinely picked the wrong tab.
-            stampTabId(withDialogs.copy(pageURL = tab.manager.currentURL.value), tab.id)
+            val parallel = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test"
+            val page = if (parallel) withDialogs.pageURL ?: tab.manager.currentURL.value.takeIf { result.success }
+                else tab.manager.currentURL.value
+            stampTabId(withDialogs.copy(pageURL = page), tab.id)
         } finally {
             tab.lastActivityDate = Date()
             if (implicitTab) {
@@ -729,8 +739,9 @@ class BrowserTabPool(private val context: Context) {
      * browser tab" because the model can't know that tab 0 hasn't been
      * lazily created.
      */
-    private suspend fun acquireTab(requestedTabId: Int? = null): Tab? = withContext(Dispatchers.Main) {
+    private suspend fun acquireTab(requestedTabId: Int? = null, exact: Boolean = false): Tab? = withContext(Dispatchers.Main) {
         var currentTabs = _tabs.value.toMutableList()
+        if (exact && requestedTabId != null && currentTabs.none { it.id == requestedTabId }) return@withContext null // nanoMuse
 
         // Find requested tab, falling back to default-or-create when the
         // requested id doesn't exist (covers `tab_id: 0` against an empty pool).

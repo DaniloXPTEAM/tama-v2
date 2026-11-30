@@ -1,0 +1,74 @@
+name: Read back verified Pip emulator evidence
+
+on:
+  push:
+    branches: ['arena/a4704b56-tama-v2']
+    paths: ['.github/workflows/tama-f1-readback.yml', 'scripts/android/readback-pip-evidence.py']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify-source:
+    if: github.repository == 'DaniloXPTEAM/tama-v2' && contains(github.event.head_commit.message, '[tama-f1-readback]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    outputs:
+      run: ${{ steps.source.outputs.run }}
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require a completed, successful isolated run from this branch
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          input=$(git show -s --format=%B "$GITHUB_SHA" | sed -nE 's/^Pip-Readback: ([0-9]+) ([0-9a-f]{40})$/\1 \2/p')
+          [[ "$input" =~ ^([0-9]+)\ ([0-9a-f]{40})$ ]]
+          run=${BASH_REMATCH[1]}
+          sha=${BASH_REMATCH[2]}
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" | jq -e --arg sha "$sha" '
+            .head_sha == $sha and .head_branch == "arena/a4704b56-tama-v2" and
+            .path == ".github/workflows/tama-pip-emulator.yml" and .event == "push" and
+            .status == "completed" and .conclusion == "success"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" | jq -e '
+            any(.jobs[]; .name == "pip-emulator" and .conclusion == "success")' >/dev/null
+          printf 'run=%s\nsha=%s\n' "$run" "$sha" >> "$GITHUB_OUTPUT"
+
+  readback:
+    needs: verify-source
+    name: pip-readback-${{ matrix.lane }}
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: ['0', '1', '2', '3', '4', '5', '6', '7', 'metrics']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      RUN: ${{ needs.verify-source.outputs.run }}
+      SOURCE: ${{ needs.verify-source.outputs.sha }}
+      LANE: ${{ matrix.lane }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ matrix.lane == 'metrics' && 'pip-care-tests-and-timing' || 'pip-habitat-emulator-videos' }}
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.verify-source.outputs.run }}
+          path: ${{ runner.temp }}/tama-pip-readback
+      - name: Readback batch 1 of 5
+        run: python3 scripts/android/readback-pip-evidence.py "$RUNNER_TEMP/tama-pip-readback" "$RUN" "$SOURCE" "$LANE" 0
+      - name: Readback batch 2 of 5
+        run: python3 scripts/android/readback-pip-evidence.py "$RUNNER_TEMP/tama-pip-readback" "$RUN" "$SOURCE" "$LANE" 1
+      - name: Readback batch 3 of 5
+        run: python3 scripts/android/readback-pip-evidence.py "$RUNNER_TEMP/tama-pip-readback" "$RUN" "$SOURCE" "$LANE" 2
+      - name: Readback batch 4 of 5
+        run: python3 scripts/android/readback-pip-evidence.py "$RUNNER_TEMP/tama-pip-readback" "$RUN" "$SOURCE" "$LANE" 3
+      - name: Readback batch 5 of 5
+        run: python3 scripts/android/readback-pip-evidence.py "$RUNNER_TEMP/tama-pip-readback" "$RUN" "$SOURCE" "$LANE" 4

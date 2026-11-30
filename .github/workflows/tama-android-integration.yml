@@ -1,0 +1,214 @@
+name: TAMA Android Test integration QA
+run-name: Android Test integration, exact arm64 APK, no binary delivery
+
+on:
+  push:
+    branches: ['arena/a4704b56-tama-v2']
+
+permissions:
+  contents: read
+
+jobs:
+  integration-guest:
+    if: >-
+      ${{ github.event_name == 'push' && github.event.repository.private
+          && github.repository == 'DaniloXPTEAM/tama-v2'
+          && github.ref == 'refs/heads/arena/a4704b56-tama-v2'
+          && contains(github.event.head_commit.message, '[tama-android-integration]')
+          && github.run_attempt == '1' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 105
+    env:
+      TAMA_BASELINE_SOURCE: '00039bc7385dc2c580502b30c064219802ab200c'
+      NDK_VERSION: '27.2.12479018'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          submodules: recursive
+          persist-credentials: false
+      - name: Require clean checkout and stage a receipts-only directory
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          test ! -e android/src/android/app/provider-customization.properties
+          test ! -e android/keystore.properties
+          mkdir -m 0700 "$RUNNER_TEMP/tama-integration-evidence"
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache-jdk: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26'
+          cache: false
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platforms;android-36 build-tools;35.0.0 cmake;3.22.1 ndk;${{ env.NDK_VERSION }} emulator system-images;android-35;google_apis;x86_64
+      - name: Build the full Android native payload
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          export GOROOT="$(go env GOROOT)" GOPATH="$(go env GOPATH)"
+          export PATH="$GOPATH/bin:$PATH"
+          bash scripts/android/build-natives.sh
+      - name: Assemble the exact arm64 Test APK and a separate probe
+        timeout-minutes: 32
+        env:
+          TAMA_TEST_KEYSTORE_BASE64: ${{ secrets.TAMA_TEST_KEYSTORE_BASE64 }}
+          TAMA_TEST_STORE_PASSWORD: ${{ secrets.TAMA_TEST_STORE_PASSWORD }}
+          TAMA_TEST_KEY_ALIAS: ${{ secrets.TAMA_TEST_KEY_ALIAS }}
+          TAMA_TEST_KEY_PASSWORD: ${{ secrets.TAMA_TEST_KEY_PASSWORD }}
+        run: bash scripts/android/build-poco-upgrade.sh candidate
+      - name: Audit the signed APK before installing its bytes
+        id: candidate
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/tama-poco-validation"
+          apk="$stage/candidate.apk"
+          probe="$stage/guest-androidTest.apk"
+          python3 scripts/android/verify-poco-evaluation.py --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --source "$GITHUB_SHA" --edition 9 --qa "$apk" "$probe" | tee "$RUNNER_TEMP/tama-integration-evidence/candidate.txt"
+          sha=$(sed -n 's/^apk_sha256=//p' "$RUNNER_TEMP/tama-integration-evidence/candidate.txt")
+          [[ $sha =~ ^[0-9a-f]{64}$ ]]
+          printf 'TAMA_EVAL_APK=%s\nTAMA_EVAL_PROBE=%s\nTAMA_EVAL_SHA256=%s\n' "$apk" "$probe" "$sha" >> "$GITHUB_ENV"
+          rm -rf -- android/src/android/app/build/{intermediates,outputs,tmp}
+      - name: Verify KVM and reserve disk for disposable guests
+        id: guest
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          free_bytes() { df -PB1 "$RUNNER_TEMP" | awk 'NR == 2 {print $4}'; }
+          if (( $(free_bytes) < 11 * 1024 ** 3 )); then
+            test "$(realpath "$ANDROID_HOME")" = /usr/local/lib/android/sdk
+            rm -rf -- "$HOME/.gradle/caches" "$HOME/.gradle/wrapper/dists"
+            go clean -cache -modcache
+            sudo rm -rf -- "$ANDROID_HOME/ndk"
+          fi
+          free=$(free_bytes)
+          printf 'guest_disk_bytes=%s\n' "$free"
+          (( free >= 10 * 1024 ** 3 ))
+      - name: API 35 clean install and actual MainActivity
+        id: clean
+        timeout-minutes: 15
+        run: bash scripts/android/start-reference-guest.sh poco-clean
+      - name: API 35 chat continuation and browser, reference and Pip regressions on the same bytes
+        id: focus
+        if: ${{ !cancelled() && steps.guest.outcome == 'success' }}
+        timeout-minutes: 42
+        run: bash scripts/android/start-reference-guest.sh poco-functional
+      - name: API 26 compatibility on a fresh host-compatible image
+        id: api26
+        if: ${{ !cancelled() && steps.guest.outcome == 'success' }}
+        timeout-minutes: 19
+        run: |
+          set -euo pipefail
+          raw=$(mktemp -d "$RUNNER_TEMP/tama-api26.XXXXXX")
+          trap 'rm -rf -- "$raw"' EXIT
+          receipt="$RUNNER_TEMP/tama-integration-evidence/api26.txt"
+          [[ $TAMA_EVAL_SHA256 =~ ^[0-9a-f]{64}$ ]]
+          record() { printf 'candidate_sha256=%s\nresult=%s\nexit=%s\n' "$TAMA_EVAL_SHA256" "$1" "$2" > "$receipt"; }
+          status=0
+          timeout 90 sdkmanager --list > "$raw/catalogue.log" 2>&1 || status=$?
+          if [[ "$status" != 0 ]]; then
+            record blocked_sdk_catalogue "$status"
+            echo '::warning title=API 26 compatibility::SDK image catalogue was unavailable.'
+            exit 0
+          fi
+          image=''
+          for abi in x86_64 x86; do
+            package="system-images;android-26;google_apis;$abi"
+            if awk -F'|' -v wanted="$package" '{gsub(/^ +| +$/, "", $1); if ($1 == wanted) found=1} END {exit !found}' "$raw/catalogue.log"; then
+              image=$package
+              break
+            fi
+          done
+          if [[ -z "$image" ]]; then
+            record blocked_no_host_image 0
+            echo '::warning title=API 26 compatibility::No API 26 Google APIs image listed for this x86 host.'
+            exit 0
+          fi
+          timeout 360 sdkmanager --install "$image" > "$raw/install.log" 2>&1 || status=$?
+          if [[ "$status" != 0 || ! -s "$ANDROID_HOME/system-images/android-26/google_apis/${image##*;}/system.img" ]]; then
+            record blocked_sdk_image_install "${status/#0/1}"
+            echo '::warning title=API 26 compatibility::The SDK could not supply the selected image.'
+            exit 0
+          fi
+          TAMA_API26_IMAGE="$image" bash scripts/android/start-reference-guest.sh poco-api26 || status=$?
+          if [[ "$status" == 3 ]] && grep -Fxq 'result=blocked_no_arm64_translation_install_not_attempted' "$receipt"; then
+            exit 0
+          fi
+          if [[ "$status" != 0 ]]; then
+            if [[ ! -s "$receipt" ]]; then record blocked_guest_preflight "$status"; fi
+            exit "$status"
+          fi
+      - name: Preserve the sanity-checked receipts, not APKs or raw logs
+        if: ${{ always() && steps.candidate.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/tama-integration-evidence"
+          stage="$RUNNER_TEMP/tama-poco-validation"
+          for name in smoke-api35.txt smoke-api26.txt functional-receipt.txt; do
+            if [[ -s "$stage/$name" ]]; then cp -- "$stage/$name" "$out/$name"; fi
+          done
+          if [[ -d "$RUNNER_TEMP/tama-reference-evidence" ]]; then
+            mkdir "$out/focused"
+            find "$RUNNER_TEMP/tama-reference-evidence" -maxdepth 1 -type f -name '*.log' \
+              -exec cp -t "$out/focused" -- {} +
+          fi
+          {
+            printf '### Android Test integration QA\n\nAPI 26 compatibility is reported separately from API 35. No upgrade or APK upload in this workflow.\n\n```text\n'
+            for name in candidate.txt smoke-api35.txt smoke-api26.txt functional-receipt.txt api26.txt; do
+              if [[ -s "$out/$name" ]]; then cat "$out/$name"; fi
+            done
+            if [[ -s "$out/focused/device.log" ]]; then cat "$out/focused/device.log"; fi
+            for group in poco-bootstrap browser-{loopback,anime,http-error,history,public,empty,redirect,timeout,stop,tab} \
+              reference-{gallery,refusals} pip-{pack,pause,reduced}; do
+              if [[ -s "$out/focused/$group.log" ]]; then
+                cat "$out/focused/$group.log"
+              else
+                printf '%s NO RECEIPT\n' "$group"
+              fi
+              if [[ -s "$out/focused/$group-steps.log" ]]; then cat "$out/focused/$group-steps.log"; fi
+            done
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ -f "$out/api26.txt" ]]; then
+            receipt=$(paste -sd ';' "$out/api26.txt")
+            printf '::notice title=API 26 receipt::%s\n' "$receipt"
+          fi
+          if [[ -f "$out/focused/device.log" ]]; then
+            receipt=$(paste -sd ';' "$out/focused/device.log")
+            printf '::notice title=Integration guest receipt::%s\n' "$receipt"
+          fi
+          if [[ -d "$out/focused" ]]; then
+            verdicts=$(for group in poco-bootstrap browser-{loopback,anime,http-error,history,public,empty,redirect,timeout,stop,tab} \
+              reference-{gallery,refusals} pip-{pack,pause,reduced}; do
+              if [[ -s "$out/focused/$group.log" ]]; then head -n 1 "$out/focused/$group.log"
+              else printf '%s NO RECEIPT\n' "$group"; fi
+            done)
+            printf '::notice title=Integration focused verdicts::%s\n' "${verdicts//$'\n'/%0A}"
+          fi
+      # A full storage quota must not erase the test outcome or trigger retries.
+      # Default to the summary and annotations. Optional media only after a separate opt-in.
+      - name: Store optional sanitized evidence (private repository)
+        if: ${{ always() && steps.candidate.outcome == 'success' && contains(github.event.head_commit.message, '[tama-integration-media]') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tama-android-integration-evidence-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/tama-integration-evidence/*.txt
+            ${{ runner.temp }}/tama-integration-evidence/*.png
+            ${{ runner.temp }}/tama-integration-evidence/focused/*.log
+          if-no-files-found: error
+          retention-days: 7
+      - name: Discard candidate and test APKs from the runner
+        if: ${{ always() }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          rm -rf -- "$RUNNER_TEMP/tama-poco-validation" android/src/android/app/build/outputs/apk

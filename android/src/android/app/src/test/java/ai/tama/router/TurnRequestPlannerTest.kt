@@ -4,6 +4,7 @@ import com.openminis.app.tools.AgentTools
 import ai.tama.chat.AgentBasePrompt
 import ai.tama.chat.PromptProfiles
 import ai.tama.chat.PromptSize
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -36,6 +37,22 @@ class TurnRequestPlannerTest {
         assertTrue(limited.route.budgetLimited)
         assertNull(TurnRequestPlanner.prepare(input, tools, route, ProviderBudget(8_000), estimate = estimate("x".repeat(30_000))))
         assertNotNull(TurnRequestPlanner.prepare(input, tools, route, ProviderBudget(), estimate = estimate("x".repeat(30_000))))
+    }
+
+    @Test fun `lookup guidance is measured and does not force a tool in light mode`() {
+        val text = "me mostra a lista dos mllhores animes desse ano"
+        val route = TurnRouter.route(text, parallelTest = true)
+        val attempt = TurnRequestPlanner.prepare(input, tools, route, ProviderBudget(), estimate = estimate(text))!!
+        assertTrue(attempt.tools.any { it.name == "browser_use" })
+        val note = "Opening a page is not reading it."
+        assertTrue(attempt.system.contains(note))
+        val plain = TurnRequestPlanner.prepare(input, tools, route.copy(browserReadRequested = false), ProviderBudget(), estimate = estimate(text))!!
+        assertTrue(attempt.fixedChars > plain.fixedChars)
+        assertFalse(plain.system.contains(note))
+        val light = TurnRequestPlanner.prepare(input, tools, route.copy(profile = Profile.LEAN), ProviderBudget(), estimate = estimate(text))!!
+        assertTrue(light.route.browserReadRequested)
+        assertTrue(light.tools.isEmpty())
+        assertFalse(light.system.contains(note))
     }
 
     @Test fun `an exact input threshold falls back to a profile with output room`() {
