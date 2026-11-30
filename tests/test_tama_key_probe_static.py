@@ -1,6 +1,7 @@
 """Static integration checks only; no HTTP or Compose runtime."""
-from pathlib import Path
+
 import unittest
+from pathlib import Path
 from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -11,28 +12,45 @@ MAIN = APP / "src/main/java"
 class KeyProbeIntegration(unittest.TestCase):
     def test_probe_is_opt_in_and_destination_review_precedes_call(self):
         ui = (MAIN / "com/openminis/app/ui/settings/AddProviderScreen.kt").read_text()
-        self.assertIn("KeyProbeSection(providerType, apiKey, nmDestination, nmDestinationAllowed)", ui)
+        self.assertIn(
+            "KeyProbeSection(providerType, apiKey, nmDestination, nmDestinationAllowed)", ui
+        )
         self.assertIn("onApiKeyChange = onApiKeyChange", ui)
         detail = (MAIN / "com/openminis/app/ui/settings/ProviderDetailScreen.kt").read_text()
         self.assertIn("instance.providerType, storedKey, nmLiveDestination,", detail)
         self.assertIn("nmDestinationAllowed && snapshot.key == storedKey, version", detail)
         self.assertIn("providerRepository.nmOAuthKeyStillCurrent(snapshot)", detail)
         code = (MAIN / "ai/tama/providers/KeyProbeSection.kt").read_text()
-        for text in ("key(type, apiKey, destination, allowed, generation)", "rememberCoroutineScope()",
-                     "plan != null && allowed && KeyProbePlan.validKey(probeKey)", "KeyProbe::check"):
+        for text in (
+            "key(type, apiKey, destination, allowed, generation)",
+            "rememberCoroutineScope()",
+            "plan != null && allowed && KeyProbePlan.validKey(probeKey)",
+            "KeyProbe::check",
+        ):
             self.assertIn(text, code)
-        self.assertLess(code.index("KeyDestinationGuard.permits"), code.index("check(plan, probeKey)"))
+        self.assertLess(
+            code.index("KeyDestinationGuard.permits"), code.index("check(plan, probeKey)")
+        )
         probe = (MAIN / "ai/tama/providers/KeyProbe.kt").read_text()
-        for text in (".get()", ".followRedirects(false)", ".followSslRedirects(false)",
-                     ".retryOnConnectionFailure(false)", ".callTimeout(15, TimeUnit.SECONDS)",
-                     "suspendCancellableCoroutine", "invokeOnCancellation { call.cancel() }", "response.use {"):
+        for text in (
+            ".get()",
+            ".followRedirects(false)",
+            ".followSslRedirects(false)",
+            ".retryOnConnectionFailure(false)",
+            ".callTimeout(15, TimeUnit.SECONDS)",
+            "suspendCancellableCoroutine",
+            "invokeOnCancellation { call.cancel() }",
+            "response.use {",
+        ):
             self.assertIn(text, probe)
         self.assertNotIn("Log.", probe)
         self.assertNotIn(".post(", probe)
 
     def test_generic_ci_compiles_parallel_instrumentation_only_on_no_delivery_runs(self):
         workflow = (ROOT / ".github/workflows/android.yml").read_text()
-        step = workflow.split("- name: Compile parallel Compose instrumentation locally", 1)[1].split("- name:", 1)[0]
+        step = workflow.split("- name: Compile parallel Compose instrumentation locally", 1)[
+            1
+        ].split("- name:", 1)[0]
         self.assertIn("if: ${{ !inputs.deliver_to_drive }}", step)
         self.assertIn("-PtamaTestInstrumentation=true :app:compileTamaTestAndroidTestKotlin", step)
         self.assertNotIn("secrets.", step)
@@ -42,7 +60,7 @@ class KeyProbeIntegration(unittest.TestCase):
         # or the generic instrumentation flag may select the Test target.
         self.assertRegex(
             (APP / "build.gradle.kts").read_text(),
-            r'if\s*\(tamaPocoEvaluation\s*\|\|\s*'
+            r"if\s*\(tamaPocoEvaluation\s*\|\|\s*"
             r'providers\.gradleProperty\("tamaTestInstrumentation"\)\.orNull == "true"\)\s*\{\s*'
             r'testBuildType = "tamaTest"\s*\}',
         )

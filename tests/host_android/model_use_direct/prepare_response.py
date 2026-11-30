@@ -20,25 +20,34 @@ def section(source: str, start: str, end: str) -> str:
 def prepare(out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     vm = (MAIN / "com/openminis/app/ui/chat/ChatViewModel.kt").read_text(encoding="utf-8")
-    request = section(vm, "    private fun nmLatestUserRequest():", "    /** Reclassify a new user turn")
+    request = section(
+        vm, "    private fun nmLatestUserRequest():", "    /** Reclassify a new user turn"
+    )
     filtering = section(
-        vm, "                        val visibleStream = if (tamaV2Test) ai.tama.media.ImageToolStream.filter(sourceStream) {",
+        vm,
+        "                        val visibleStream = if (tamaV2Test) ai.tama.media.ImageToolStream.filter(sourceStream) {",
         "                        visibleStream.collect { chunk ->",
     ).replace("Dispatchers.Main", "Dispatchers.Unconfined")
     completion = section(
-        vm, "                        if (nmTextToolTranscript) { // nanoMuse: keep complete native calls",
+        vm,
+        "                        if (nmTextToolTranscript) { // nanoMuse: keep complete native calls",
         "                        if (nmTicket != null && (if (tamaV2Test) nmCleanCompletion",
     )
-    witness = section(
-        vm, "ai.tama.router.GroupFallback.confirmsRoute(\n                                turnFinishReason, nmModelTextPresent,",
-        "                            )) withContext(NonCancellable + Dispatchers.Main)",
-    ) + ")"
+    witness = (
+        section(
+            vm,
+            "ai.tama.router.GroupFallback.confirmsRoute(\n                                turnFinishReason, nmModelTextPresent,",
+            "                            )) withContext(NonCancellable + Dispatchers.Main)",
+        )
+        + ")"
+    )
     image = (MAIN / "ai/tama/tools/ImageGenerationTool.kt").read_text(encoding="utf-8")
     definition = section(image, "    const val NAME =", "    suspend fun execute(")
     (out / "ImageToolSchema.kt").write_text(
         "package ai.tama.tools\n\nimport com.openminis.app.BuildConfig\n"
         "import com.openminis.app.data.model.AgentToolDefinition\nimport com.openminis.app.data.model.AgentToolParam\n"
-        "\nobject ImageGenerationTool {\n" + definition + "}\n", encoding="utf-8",
+        "\nobject ImageGenerationTool {\n" + definition + "}\n",
+        encoding="utf-8",
     )
     (out / "ResponseFixture.kt").write_text(
         """package testfixtures.serialization
@@ -111,12 +120,17 @@ internal class ResponseFixture(private val agentHistory: List<LLMMessage> = empt
         }
 """
         + indent(dedent(completion).strip(), "        ")
-        + "\n        val bound = " + witness + "\n"
+        + "\n        val bound = "
+        + witness
+        + "\n"
         + """
         return Response(transcriptOnly, nmCleanCompletion, bound, toolCalls.map { it.first }, turnTextSb.toString(),
             queuedSnapshotsCleared && preview == accumulatedText)
     }
-""" + request + "}\n", encoding="utf-8",
+"""
+        + request
+        + "}\n",
+        encoding="utf-8",
     )
 
 

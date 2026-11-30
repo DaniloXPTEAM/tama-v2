@@ -1,7 +1,8 @@
 """Static UI-scope regression check, not a Compose or device test."""
-from pathlib import Path
+
 import unittest
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RES = ROOT / "android/src/android/app/src/main/res"
@@ -9,12 +10,17 @@ RES = ROOT / "android/src/android/app/src/main/res"
 
 class OwnKeyRefreshLabel(unittest.TestCase):
     def test_label_is_scoped_and_uses_existing_localized_resources(self):
-        source = (ROOT / "android/src/android/app/src/main/java/com/openminis/app/ui/settings/ProviderDetailScreen.kt").read_text()
+        source = (
+            ROOT
+            / "android/src/android/app/src/main/java/com/openminis/app/ui/settings/ProviderDetailScreen.kt"
+        ).read_text()
         start = source.index("// nanoMuse: localize only an own-key provider")
         end = source.index("onClick = if (isRefreshing)", start)
         block = source[start:end]
         self.assertIn("if (nmHasOwnKey)", block)
-        self.assertIn("storedKey.isNotBlank() && providerRepository.tamaOwnApiKey(instance) != null", source)
+        self.assertIn(
+            "storedKey.isNotBlank() && providerRepository.tamaOwnApiKey(instance) != null", source
+        )
         self.assertIn("stringResource(R.string.nm_cloud_refreshing)", block)
         self.assertIn("stringResource(R.string.provider_detail_refresh_models)", block)
         self.assertIn('else if (isRefreshing) "Refreshing…" else "Refresh model list"', block)

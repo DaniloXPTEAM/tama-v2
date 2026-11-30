@@ -20,7 +20,12 @@ from cloud.nanomuse_cloud.hub import Connection, Hub  # noqa: E402
 class FakeDevice(Connection):
     def __init__(self, device_id: str, kind: str) -> None:
         super().__init__(
-            ws=None, account_id="synthetic-account", key_hash="", device_id=device_id, name=device_id, kind=kind
+            ws=None,
+            account_id="synthetic-account",
+            key_hash="",
+            device_id=device_id,
+            name=device_id,
+            kind=kind,
         )
         self.frames: list[dict] = []
 

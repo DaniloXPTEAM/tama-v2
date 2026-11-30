@@ -1,17 +1,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Test the exact-file gate without any genuine APK, Drive access or credentials."""
-from contextlib import redirect_stdout
+
 import hashlib
-from io import BytesIO, StringIO
 import json
 import os
-from pathlib import Path
 import runpy
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import BytesIO, StringIO
+from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
-
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE = runpy.run_path(str(ROOT / "scripts/android/poco-final-drive.py"))
@@ -44,11 +44,21 @@ class DriveHTTP:
         assert request.get_header("Authorization") == "Bearer synthetic-test-token"
         self.events.append((verb, url))
         if verb == "GET" and url.startswith(GATE["API"] + f"/files/{FOLDER_ID}?fields="):
-            return Response({"id": FOLDER_ID, "ownedByMe": True, "shared": False, "trashed": False,
-                             "mimeType": GATE["FOLDER"], "capabilities": {"canAddChildren": self.writable}})
+            return Response(
+                {
+                    "id": FOLDER_ID,
+                    "ownedByMe": True,
+                    "shared": False,
+                    "trashed": False,
+                    "mimeType": GATE["FOLDER"],
+                    "capabilities": {"canAddChildren": self.writable},
+                }
+            )
         if verb == "GET" and url.startswith(GATE["API"] + "/files?"):
             q = parse_qs(urlsplit(url).query)["q"]
-            assert q == [f"'{FOLDER_ID}' in parents and name = '{GATE['NAME']}' and trashed = false"]
+            assert q == [
+                f"'{FOLDER_ID}' in parents and name = '{GATE['NAME']}' and trashed = false"
+            ]
             return Response({"files": [{"id": "already-uploaded"}] if self.name_in_use else []})
         if verb == "GET" and "/permissions?" in url:
             return Response({"permissions": self.acl})
@@ -56,14 +66,27 @@ class DriveHTTP:
             body = json.loads(request.data)
             assert body["parents"] == [FOLDER_ID] and body["name"] == GATE["NAME"]
             self.description = body["description"]
-            return Response({}, headers={"Location": GATE["GENERIC"]["UPLOAD"] + "?upload_id=fixture"})
+            return Response(
+                {}, headers={"Location": GATE["GENERIC"]["UPLOAD"] + "?upload_id=fixture"}
+            )
         if verb == "PUT" and url.endswith("?upload_id=fixture"):
             self.saved = request.data.read()
             return Response({"id": "new-file"})
         if verb == "GET" and url.startswith(GATE["API"] + "/files/new-file?fields="):
-            return Response({"id": "new-file", "name": GATE["NAME"], "parents": [FOLDER_ID], "ownedByMe": True,
-                             "shared": False, "trashed": False, "mimeType": GATE["APK"], "size": str(len(APP)),
-                             "sha256Checksum": SHA, "capabilities": {"canDownload": True}})
+            return Response(
+                {
+                    "id": "new-file",
+                    "name": GATE["NAME"],
+                    "parents": [FOLDER_ID],
+                    "ownedByMe": True,
+                    "shared": False,
+                    "trashed": False,
+                    "mimeType": GATE["APK"],
+                    "size": str(len(APP)),
+                    "sha256Checksum": SHA,
+                    "capabilities": {"canDownload": True},
+                }
+            )
         if verb == "GET" and url == GATE["API"] + "/files/new-file?alt=media":
             assert self.saved == APP or self.media is not None
             return Response(self.saved if self.media is None else self.media, status=self.status)
@@ -97,11 +120,21 @@ class ProbeHTTP(DriveHTTP):
             self.saved = request.data
             nonce = self.metadata["appProperties"]["tamaPocoProbe"]
             assert self.saved == f"TAMA POCO transport probe {nonce}\n".encode("ascii")
-            return Response({**self.metadata, "id": self.id_override or self.synthetic_id, "ownedByMe": True,
-                             "shared": False, "trashed": False, "capabilities": {"canDownload": True}})
+            return Response(
+                {
+                    **self.metadata,
+                    "id": self.id_override or self.synthetic_id,
+                    "ownedByMe": True,
+                    "shared": False,
+                    "trashed": False,
+                    "capabilities": {"canDownload": True},
+                }
+            )
         if verb == "GET" and url == file_url + "?alt=media":
             self.events.append((verb, url))
-            return Response(self.saved if self.readback is None else self.readback, status=self.status)
+            return Response(
+                self.saved if self.readback is None else self.readback, status=self.status
+            )
         if verb == "PATCH" and url == file_url + "?fields=id,trashed":
             self.events.append((verb, url))
             assert json.loads(request.data) == {"trashed": True}
@@ -120,9 +153,15 @@ class PocoFinalTransport(unittest.TestCase):
             "launch=pass; junit=1/1; checkpoints=11/11; screen_samples=pass; app_crash_anr_markers=0; "
             f"guest_egress=loopback-only; sha256={SHA}\n"
         )
-        (self.stage / "functional-receipt.txt").write_text(f"browser=5/5; editor=2/2; habitat=3/3; sha256={SHA}\n")
+        (self.stage / "functional-receipt.txt").write_text(
+            f"browser=5/5; editor=2/2; habitat=3/3; sha256={SHA}\n"
+        )
         (self.stage / "baseline-status.txt").write_text("external-access-blocked\n")
-        self.enterContext(patch.dict(os.environ, {"TAMA_EVAL_SHA256": SHA, "GITHUB_SHA": SOURCE, "GITHUB_RUN_ID": "123"}))
+        self.enterContext(
+            patch.dict(
+                os.environ, {"TAMA_EVAL_SHA256": SHA, "GITHUB_SHA": SOURCE, "GITHUB_RUN_ID": "123"}
+            )
+        )
 
     @staticmethod
     def drive(http):
@@ -165,9 +204,14 @@ class PocoFinalTransport(unittest.TestCase):
         for opts in ({"readback": b"other bytes"}, {"status": 206}):
             with self.subTest(opts=opts):
                 http = ProbeHTTP(**opts)
-                with self.assertRaisesRegex(GATE["Stop"], "temporary file byte readback did not match"):
+                with self.assertRaisesRegex(
+                    GATE["Stop"], "temporary file byte readback did not match"
+                ):
                     self.run_operation(http, "probe")
-                self.assertEqual(1, sum(verb == "PATCH" and http.synthetic_id in url for verb, url in http.events))
+                self.assertEqual(
+                    1,
+                    sum(verb == "PATCH" and http.synthetic_id in url for verb, url in http.events),
+                )
 
     def test_probe_will_not_patch_folder_or_original_if_create_returns_wrong_id(self):
         for existing_id in (FOLDER_ID, GATE["BASELINE_ID"]):
@@ -214,7 +258,9 @@ class PocoFinalTransport(unittest.TestCase):
         self.assertFalse(desc.exists())
 
     def test_rejects_anyone_without_sending_bytes(self):
-        http = DriveHTTP(acl=[{"type": "user", "role": "owner"}, {"type": "anyone", "role": "reader"}])
+        http = DriveHTTP(
+            acl=[{"type": "user", "role": "owner"}, {"type": "anyone", "role": "reader"}]
+        )
         with self.assertRaisesRegex(ValueError, "Only the Drive owner"):
             self.deliver(http)
         self.assertFalse(any(verb == "PUT" for verb, _ in http.events))
@@ -228,7 +274,9 @@ class PocoFinalTransport(unittest.TestCase):
 
     def test_clean_only_candidate_is_not_qualified(self):
         (self.stage / "functional-receipt.txt").unlink()
-        self.assertEqual((self.stage / "candidate.apk", len(APP), SHA), GATE["clean_seal"](self.stage))
+        self.assertEqual(
+            (self.stage / "candidate.apk", len(APP), SHA), GATE["clean_seal"](self.stage)
+        )
         http = DriveHTTP()
         with self.assertRaisesRegex(GATE["Stop"], "focused receipts"):
             self.deliver(http)

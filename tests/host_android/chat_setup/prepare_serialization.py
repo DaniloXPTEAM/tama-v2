@@ -46,22 +46,30 @@ def prepare(output: Path, with_model_history: bool = False) -> None:
         "    /**\n     * Convert a flat list of MessageEntity",
     )
     reopen = section(
-        source, "    private val systemReminderRegex =\n", "    private fun MessageEntity.toLLMMessage():"
+        source,
+        "    private val systemReminderRegex =\n",
+        "    private fun MessageEntity.toLLMMessage():",
     )
     cancelled = section(
-        source, "        const val CANCELLED_MARKER =", "        /**\n         * Number of recent user-text turns"
+        source,
+        "        const val CANCELLED_MARKER =",
+        "        /**\n         * Number of recent user-text turns",
     )
     statuses = section(
         VM.with_name("ChatModels.kt").read_text(encoding="utf-8"),
-        "enum class ToolBlockStatus", "/** Slash command descriptor",
+        "enum class ToolBlockStatus",
+        "/** Slash command descriptor",
     )
     # The marker is part of the saved-row contract. Copy its actual declaration
     # and predicate, not the Android ContentResolver/MediaStore code.
     attachment = REFERENCE_ATTACHMENT.read_text(encoding="utf-8")
     marker = section(attachment, "    const val MAX_COUNT", "    data class Saved(")
     local_edit = section(attachment, "    private fun isLocalEdit(", "\n}\n")
-    saved_output_marker = section(REFERENCE_ATTACHMENT.with_name("ConversationImages.kt").read_text(encoding="utf-8"),
-        "    const val SAVED_OUTPUT_FIELD", "    private const val ATTACHMENT_URL")
+    saved_output_marker = section(
+        REFERENCE_ATTACHMENT.with_name("ConversationImages.kt").read_text(encoding="utf-8"),
+        "    const val SAVED_OUTPUT_FIELD",
+        "    private const val ATTACHMENT_URL",
+    )
     history_import = ""
     history_code = ""
     if with_model_history:
@@ -74,24 +82,37 @@ def prepare(output: Path, with_model_history: bool = False) -> None:
     private fun visionPlaceholderFor(linuxPath: String?): String? = null
     fun modelHistory(row: MessageEntity): LLMMessage = row.toLLMMessage()
 """
-            + section(source, "    private fun MessageEntity.toLLMMessage():", "    /**\n     * Extract a string value")
+            + section(
+                source,
+                "    private fun MessageEntity.toLLMMessage():",
+                "    /**\n     * Extract a string value",
+            )
         )
     output.mkdir(parents=True, exist_ok=True)
     (output / "SerializationFixture.kt").write_text(
         """package testfixtures.serialization
 import com.openminis.app.data.db.MessageEntity
 import com.openminis.app.data.model.AgentContentPart
-""" + history_import + """import ai.tama.router.ReferenceEditIntent
+"""
+        + history_import
+        + """import ai.tama.router.ReferenceEditIntent
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-""" + statuses + """
+"""
+        + statuses
+        + """
 private object ReferenceEditAttachment {
-""" + marker + local_edit + """
+"""
+        + marker
+        + local_edit
+        + """
 }
 private object ConversationImages {
-""" + saved_output_marker + """
+"""
+        + saved_output_marker
+        + """
 }
 internal data class AssistantBlock(
     val id: String, val kind: String, val content: String = "", val toolName: String = "",
@@ -123,7 +144,9 @@ internal class SerializationFixture(private val mediaBaseDir: File? = null) {
     private object Log { fun w(tag: String, message: String) = Unit }
     private companion object {
         const val TAG = "SavedRowsFixture"
-""" + cancelled + """    }
+"""
+        + cancelled
+        + """    }
     val chatRepository = FakeRepository()
     val realSessionId = "session"
     val sessionId = "session"

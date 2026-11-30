@@ -54,7 +54,10 @@ def test_slash_command_opens_preview_before_any_send_path() -> None:
     )
     assert screen.count("if (viewModel.tryExecuteInputAsSlashCommand(") >= 2
     assert "ai.tama.diagnostics.DiagnosticDialog(" in screen
-    assert "DiagnosticCapture.chat(selected, last, isStreaming, compacting, failure, imageAttempt)" in screen
+    assert (
+        "DiagnosticCapture.chat(selected, last, isStreaming, compacting, failure, imageAttempt)"
+        in screen
+    )
     assert "it.report === imageAttempt?.eligibility" in screen
     assert "DiagnosticCapture.failure(reach?.kind, reach?.httpStatus)" in vm
     assert "_nmDiagnosticFailure.value = null" in vm.split("fun clearChat()", 1)[1]
