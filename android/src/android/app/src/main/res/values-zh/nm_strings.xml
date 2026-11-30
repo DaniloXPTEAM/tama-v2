@@ -1362,7 +1362,7 @@
     <string name="nm_prompt_size_image_yes">Image model resolved locally: yes. This does not test image generation.</string>
     <string name="nm_prompt_size_image_no">Image model resolved locally: no. This does not test image generation.</string>
     <string name="nm_prompt_size_image_unknown">Image model resolved locally: could not check. This does not test image generation.</string>
-    <string name="nm_prompt_size_section_names">Identity|Introduction|Available tools|Sandbox|Links|File creation|Tool call style|Tone|Android tools|Environment|Scheduled tasks|Unclassified base|Risk policy|Screen control|Skills|MCP|Naming|Media|Computers|Session|Goals|Feed|Memory tools|Memory guidance|Global memory|Daily memory|User file|Date and language|Separators|Total|Provider prefix</string>
+    <string name="nm_prompt_size_section_names">Identity|Introduction|Available tools|Sandbox|Links|File creation|Tool call style|Tone|Android tools|Environment|Scheduled tasks|Unclassified base|Risk policy|Screen control|Skills|MCP|Naming|Media|Computers|Session|Goals|Feed|Memory tools|Memory guidance|Global memory|Daily memory|User file|Date and language|Separators|Total|Provider prefix|定时例程</string>
     <!-- nanoMuse: bounded provider refusals and retries. -->
     <string name="nm_reach_request_large_title">发送给 %1$s 的请求过大</string>
     <string name="nm_reach_request_large_body">服务商拒绝了请求的大小。指令、历史记录、工具和附件也计入其中。请缩短消息或开始新对话。</string>
@@ -1420,7 +1420,7 @@
     <string name="nm_agnes_image_retry_after">Agnes 提示等待 %1$d 秒。</string>
     <string name="nm_agnes_reference_send_once">在一次请求中将原始参考图片发送给 Agnes。请求尺寸：%1$s。</string>
     <string name="nm_reference_edit_how">可以编辑此对话中的照片。请说明想改什么，例如：“把同一位模特放到另一个场景中”。如果应用无法确定是哪张照片，请打开想用的那一张，点按“用作参考图”。请核对照片，接受可能产生的费用后再单次授权。回答这个问题没有发送照片。</string>
-    <string name="nm_image_price_explanation">自动选择权限只允许应用选择模型，并不确认价格。免费文字聊天不代表图片识别或编辑也免费。允许发送图片请求前，请向服务提供方确认价格。提示不是扣费，回答这个问题没有发出请求。</string>
+    <string name="nm_image_price_explanation">自动选择权限只允许应用选择模型，并不确认价格。免费文字聊天不代表图片识别或编辑也免费。允许发送图片请求前，请向服务商确认价格。提示不是扣费，回答这个问题没有发出请求。</string>
     <string name="nm_image_read_previous">如需描述照片内容，请在新的阅读请求中附上照片。应用不会自动发送之前的图片进行分析。</string>
     <string name="nm_reference_edit_choose_chat_photo">请打开此对话中的照片，点按“用作参考图”，或附上一张可读取的 PNG、JPEG 或 WebP 图片。没有发送编辑请求。</string>
     <string name="nm_reference_edit_describe_change">请说明要怎样修改选中的照片，或移除照片后发送聊天消息。没有发送图片。</string>

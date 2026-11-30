@@ -31,6 +31,14 @@ Android pode confirmar entrega, janela de execução e ausência de aviso com a 
 negada. O fallback inexato e a revogação de alarme exato com um alarme já armado não estão
 homologados por estes casos.
 
+## Rótulo da seção de rotina no diagnóstico de prompt
+
+O relatório de tamanho do prompt identifica a contribuição de uma rotina agendada como
+**Rotina agendada** em português do Brasil, em vez do identificador `ROUTINE`. As 17
+localidades têm um rótulo para cada seção, na mesma ordem do enum `PromptSize.Section`.
+É uma correção de apresentação: não altera o prompt enviado, a agenda nem o consumo.
+O teste de recursos no host não substitui uma verificação da tela em Android.
+
 ## Execução e evidência exigida
 
 Use uma **VM Linux x86_64 descartável autorizada**, com SDK/ADB, KVM, imagem oficial API 35

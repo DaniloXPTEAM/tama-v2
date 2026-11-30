@@ -1390,7 +1390,7 @@
     <string name="nm_prompt_size_image_yes">Modelo de imagem resolvido neste aparelho: sim. Isso não testa a geração de imagens.</string>
     <string name="nm_prompt_size_image_no">Modelo de imagem resolvido neste aparelho: não. Isso não testa a geração de imagens.</string>
     <string name="nm_prompt_size_image_unknown">Modelo de imagem resolvido neste aparelho: não foi possível verificar. Isso não testa a geração de imagens.</string>
-    <string name="nm_prompt_size_section_names">Identidade|Introdução|Ferramentas disponíveis|Sandbox|Links|Criação de arquivos|Estilo das chamadas|Tom|Ferramentas Android|Ambiente|Tarefas agendadas|Base sem divisão|Política de risco|Controle de tela|Habilidades|MCP|Nome inicial|Mídia|Computadores|Sessão|Objetivos|Feed|Ferramentas de memória|Orientação de memória|Memória global|Memória diária|Arquivo do usuário|Data e idioma|Separadores|Total|Prefixo do provedor</string>
+    <string name="nm_prompt_size_section_names">Identidade|Introdução|Ferramentas disponíveis|Sandbox|Links|Criação de arquivos|Estilo das chamadas|Tom|Ferramentas Android|Ambiente|Tarefas agendadas|Base sem divisão|Política de risco|Controle de tela|Habilidades|MCP|Nome inicial|Mídia|Computadores|Sessão|Objetivos|Feed|Ferramentas de memória|Orientação de memória|Memória global|Memória diária|Arquivo do usuário|Data e idioma|Separadores|Total|Prefixo do provedor|Rotina agendada</string>
     <!-- nanoMuse: bounded provider refusals and retries. -->
     <string name="nm_reach_request_large_title">Pedido grande demais para %1$s</string>
     <string name="nm_reach_request_large_body">O provedor recusou o tamanho do pedido. Instruções, histórico, ferramentas e anexos também entram na conta. Encurte a mensagem ou inicie outra conversa.</string>

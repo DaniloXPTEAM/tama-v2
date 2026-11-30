@@ -1389,7 +1389,7 @@
     <string name="nm_prompt_size_image_yes">Image model resolved locally: yes. This does not test image generation.</string>
     <string name="nm_prompt_size_image_no">Image model resolved locally: no. This does not test image generation.</string>
     <string name="nm_prompt_size_image_unknown">Image model resolved locally: could not check. This does not test image generation.</string>
-    <string name="nm_prompt_size_section_names">Identity|Introduction|Available tools|Sandbox|Links|File creation|Tool call style|Tone|Android tools|Environment|Scheduled tasks|Unclassified base|Risk policy|Screen control|Skills|MCP|Naming|Media|Computers|Session|Goals|Feed|Memory tools|Memory guidance|Global memory|Daily memory|User file|Date and language|Separators|Total|Provider prefix</string>
+    <string name="nm_prompt_size_section_names">Identity|Introduction|Available tools|Sandbox|Links|File creation|Tool call style|Tone|Android tools|Environment|Scheduled tasks|Unclassified base|Risk policy|Screen control|Skills|MCP|Naming|Media|Computers|Session|Goals|Feed|Memory tools|Memory guidance|Global memory|Daily memory|User file|Date and language|Separators|Total|Provider prefix|Rutina programada</string>
     <!-- nanoMuse: bounded provider refusals and retries. -->
     <string name="nm_reach_request_large_title">La solicitud es demasiado grande para %1$s</string>
     <string name="nm_reach_request_large_body">El proveedor rechazó el tamaño de la solicitud. También cuentan las instrucciones, el historial, las herramientas y los adjuntos. Acorta el mensaje o inicia otra conversación.</string>
