@@ -26,8 +26,14 @@ commit nem o manifesto anteriores. A nova entrega é um delta sobre esse checkpo
 A jornada em Chromium fez Web → API V2 → relay → transporte DSH, verificou recarga sem reenvio,
 Stop do turno pendente e resposta no mesmo chat no turno seguinte. Na volta, Desktop → Runtime
 não apresentou resposta do turno anterior quando o atual terminou vazio. Trata-se de loopback com
-modelo e tarefas de fixture; não é Electron empacotado nem a API Java. Os resultados da retomada,
-versionamento das ferramentas, saídas, hashes e readback estão na `MATRIZ_HOST.md` do kit atual.
+modelo e tarefas de fixture; não é Electron empacotado nem a API Java.
+
+Regressão da retomada: **2.216 Python** (8 pulos, 2 `live` excluídos, 64 subtestes), **184 Web**,
+**208 shell Desktop** (2 pulos), **630 DSH** (8 pulos), **339 relay** (1 pulo), e **23 roteiros JVM**
+com exit 0. Os recortes se sobrepõem e não se somam. A execução Python final manteve o mesmo HEAD
+entre coleta e execução; a mudança de HEAD havia invalidado seis provas sintéticas de origem em uma
+rodada intermediária, sem relaxar as verificações do runner. As versões, logs, hashes e limites
+estão na `MATRIZ_HOST.md` do kit atual.
 
 ## Matriz da entrega recuperada (histórico) {#matriz-da-rodada}
 

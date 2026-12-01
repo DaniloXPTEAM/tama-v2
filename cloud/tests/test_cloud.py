@@ -1753,9 +1753,7 @@ async def test_addresses_come_with_where_they_are(tmp_path):
     ]
 
     # Enable the local fixture even when the test runner disables the GeoIP collector.
-    app, client, sender, up, cloud = make_stack(
-        geoip_enabled=True, geoip_db=str(db), geoip_url="", geoip_v6_url="", catalog_probe=False
-    )
+    app, client, sender, up, cloud = make_stack(geoip_enabled=True, geoip_db=str(db), geoip_url="", geoip_v6_url="", catalog_probe=False)
     assert app.state.geo.ready
     data = await sign_up(client, sender, identifier="13800138000", device="pixel", headers={"X-Forwarded-For": "1.2.3.4"})
     headers = {"Authorization": f"Bearer {data['api_key']}", "X-Forwarded-For": "1.2.3.4"}
@@ -1781,9 +1779,7 @@ async def test_addresses_come_with_where_they_are(tmp_path):
     assert places["requests"][0]["n"] == 1 and places["signins"][0]["country"] == "中国" and places["new_accounts"][0]["n"] == 1
 
     # no file, no fetch (an in-memory database has no directory): places stay unknown, honestly
-    app2, client2, *_ = make_stack(
-        geoip_enabled=True, geoip_db="", geoip_url="", geoip_v6_url="", catalog_probe=False
-    )
+    app2, client2, *_ = make_stack(geoip_enabled=True, geoip_db="", geoip_url="", geoip_v6_url="", catalog_probe=False)
     assert not app2.state.geo.enabled
     overview2 = (await client2.get("/v1/admin/overview", headers=admin)).json()
     assert overview2["geo"] == {"enabled": False, "ready": False, "families": [], "error": "", "fetching": False, "file": ""}

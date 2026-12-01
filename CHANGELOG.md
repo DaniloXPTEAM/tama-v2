@@ -3,6 +3,9 @@
 All notable changes to nanoMuse. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/). Unreleased changes are on `main`.
 
 ## [Unreleased]
+- Made Stop cancel only the current remote chat turn, even before it is sent. Remote approvals now require confirmation from the other device.
+- Kept Desktop sync from reusing a rejected event cursor after a failed rebuild, including when it restarts from a backup.
+- Updated the Desktop's transitive `cross-spawn` dependency to fix a security advisory.
 - Fixed opening a chat from a Devices link in the web console. The link no longer switches back to Devices while a conversation loads.
 - Kept remote task progress and results on the connection that received the call. The Python runtime no longer passes off progress or another turn's reply as the answer.
 - Kept memory tidy-ups from restoring a forgotten fact or overwriting a newer edit. Recall now checks the current memory after waiting for embeddings.
