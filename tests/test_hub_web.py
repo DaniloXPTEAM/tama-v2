@@ -155,6 +155,26 @@ async def test_console_and_desktop_transport_exchange_turns_on_local_v2_hub(
                 await expect(reply).to_have_count(1)
                 assert await _ask_peer(desktop, count=True) == {"calls": 1}
 
+                message = page.get_by_role("textbox", name="Message", exact=True)
+                await message.fill("fixture wait for stop")
+                await page.get_by_role("button", name="Send", exact=True).click()
+                await expect(page.get_by_text("Checking a synthetic message").last).to_be_visible()
+                async with page.expect_response(f"{origin}/api/threads/{thread}/stop") as stopped:
+                    await page.get_by_role("button", name="Stop", exact=True).click()
+                assert await (await stopped.value).json() == {"ok": True}
+                await expect(page.get_by_text("Stopped.", exact=True)).to_be_visible()
+                assert await _ask_peer(desktop, stopCount=True) == {"stopped": 1, "pending": 0}
+
+                await message.fill("fixture after stop")
+                await page.get_by_role("button", name="Send", exact=True).click()
+                await expect(
+                    page.get_by_text("Desktop answer 3: fixture after stop", exact=True)
+                ).to_have_count(1)
+                assert await _ask_peer(desktop, count=True) == {"calls": 3}
+                await expect(
+                    page.get_by_text("Desktop answer 2: fixture wait for stop", exact=True)
+                ).to_have_count(0)
+
                 first = await _ask_peer(
                     desktop, to=settings.hub.device_id, text="fixture desktop prompt"
                 )

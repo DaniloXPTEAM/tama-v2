@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { request } from "node:http";
 import { basename } from "node:path";
-import { readPrivateJson, writePrivateJson } from "./private-json";
+import { readPrivateJson, removePrivateJson, writePrivateJson } from "./private-json";
 
 const RUNTIME = "0.9.9.0-tama-t10";
 const MAIN_PORT = 17755;
@@ -159,7 +159,9 @@ function decodePage(body: Record<string, unknown>, since: number): TamaEventSnap
 }
 
 /** Read-only native consumer. The caller commits a returned checkpoint together with its projection. */
-export async function syncTamaEvents(token: string, cached?: TamaEventSnapshot, port = MAIN_PORT): Promise<TamaSyncResult> {
+export async function syncTamaEvents(
+  token: string, cached?: TamaEventSnapshot, port = MAIN_PORT, invalidate?: () => void,
+): Promise<TamaSyncResult> {
   await requireTamaRuntime(port, token);
   let base = cached === undefined ? undefined : decodeTamaSnapshot(cached);
   let rebuilt = false;
@@ -183,6 +185,9 @@ export async function syncTamaEvents(token: string, cached?: TamaEventSnapshot, 
       throw new TamaSyncError("contract");
     } catch (error) {
       if (rebuilt || !(error instanceof TamaSyncError) || error.code !== "resync") throw error;
+      // A retry can fail or the process can exit; a checkpoint already refused by C2
+      // must not be available on the next launch, even through the fallback file.
+      if (base) invalidate?.();
       base = undefined;
       rebuilt = true;
     }
@@ -196,7 +201,7 @@ export async function syncTamaCheckpoint(cache: string, token: string, port = MA
     const snapshot = decodeTamaSnapshot(data);
     return snapshot && { snapshot };
   });
-  const result = await syncTamaEvents(token, checkpoint?.snapshot, port);
+  const result = await syncTamaEvents(token, checkpoint?.snapshot, port, () => removePrivateJson(cache));
   writePrivateJson(cache, result.snapshot.kind === "gen" ? result.snapshot : null);
   return result;
 }

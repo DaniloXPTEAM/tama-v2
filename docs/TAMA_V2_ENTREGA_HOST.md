@@ -1,11 +1,35 @@
 # TAMA V2: fechamento de host
 
-**Entrega local de código e evidências, não release.** Branch `arena/cfeb18b9-tama-v2`,
-base `3711f582634721f0c428091489e3776674f90ff9`. O recibo `ORIGEM.txt` do kit de fonte vincula
-os arquivos entregues ao commit, à árvore Git e aos gitlinks. Não houve push, upload, instalação
-Android, uso de provedor real ou importação do Runtime Java. O POCO não foi consultado nem alterado.
+**Entrega de fonte e evidências de host, não release.** Branch `arena/cfeb18b9-tama-v2`,
+base `3711f582634721f0c428091489e3776674f90ff9`. `ORIGEM.txt` no kit vincula os arquivos ao
+commit, à árvore Git e aos gitlinks. O repositório GitHub indicado é público; não houve push,
+disparo de workflow, release ou mudança de visibilidade. A entrega remota só pode usar um destino
+privado verificado. Não houve instalação Android, chamada a provedor real ou importação do Runtime
+Java. O POCO não foi consultado nem alterado.
 
-## Matriz da rodada {#matriz-da-rodada}
+## Retomada sobre a árvore conferida {#retomada-host}
+
+O checkout raso trouxe o trabalho anterior sem o objeto `86a3f00f904d` e sem o seu kit. Um índice
+Git temporário produziu a **mesma árvore** `7310226cf0ac155b7f63daf81e067e93f1dba786`. O checkpoint
+`fb3a47f2f10045b173117b0d256c92658dd88607` preserva esse conteúdo byte a byte; não substitui o
+commit nem o manifesto anteriores. A nova entrega é um delta sobre esse checkpoint.
+
+| Falha reproduzida | Ajuste e contraprova |
+|---|---|
+| Hub V2: o chat ainda não estava ocupado antes do worker começar. Aceitava duas mensagens no mesmo tick ou recusava Stop antes do envio. | Reserva síncrona do turno. Stop cancela a chamada exata quando já foi enviada; antes do envio, não dispara tarefa. O callback repõe o estado ocioso inclusive se a coroutine não chegou a rodar. |
+| Hub V2: um recibo negativo ou sem `ok` deixava o cartão confirmado indevidamente. | Só confirma um ACK `ok: true` ou um resultado terminal explícito do mesmo turno. Fecha sem confirmação se não houver ACK; não reenvia a decisão. |
+| Desktop V2: C2 recusava o cursor com `409`, mas uma reconstrução interrompida deixava o cursor antigo e seu fallback no disco. | Descarta ambos ao confirmar divergência. A próxima consulta começa em `since=0`. Erro temporário sem divergência preserva a última projeção válida; `legacy`/`empty` não viram checkpoint. |
+| Relay de teste: duas fixtures GeoIP dependiam de `CLOUD_GEOIP` da sessão. | A configuração de teste só habilita o banco sintético local, sem URLs de download. Nenhuma mudança no relay de produto. |
+| Web MCP: frames em lotes distintos faziam o seletor contar a bolha **e** o anúncio para leitor de tela. | A contraprova atrasa a linha final e exige o anúncio. O teste confere uma única bolha Markdown e um único registro no histórico. Nenhuma alteração na acessibilidade ou no bundle Web. |
+| Inventário Desktop: `cross-spawn` 7.0.6 e 6.0.6 apareciam no advisory crítico `GHSA-ghv9-86vm-4v8m`. | Atualizadas apenas as duas resoluções transitivas dentro das faixas existentes: 7.1.2 e 6.0.10. A auditoria do lockfile não substitui o ensaio Windows nem a auditoria do pacote. |
+
+A jornada em Chromium fez Web → API V2 → relay → transporte DSH, verificou recarga sem reenvio,
+Stop do turno pendente e resposta no mesmo chat no turno seguinte. Na volta, Desktop → Runtime
+não apresentou resposta do turno anterior quando o atual terminou vazio. Trata-se de loopback com
+modelo e tarefas de fixture; não é Electron empacotado nem a API Java. Os resultados da retomada,
+versionamento das ferramentas, saídas, hashes e readback estão na `MATRIZ_HOST.md` do kit atual.
+
+## Matriz da entrega recuperada (histórico) {#matriz-da-rodada}
 
 | Superfície | Veredito no host | Limite |
 |---|---|---|
@@ -54,13 +78,14 @@ Gradle do aplicativo. O recibo de insumos no kit registra origens, mudanças e S
 
 ## Android: tentativa e fronteira {#android-fonte-sem-apk}
 
-A tentativa de `:app:assembleTamaTest :app:assembleTamaTestAndroidTest` parou no download
-Gradle **8.11.1** (`SSLHandshakeException`/EOF), antes de configurar o projeto. Não é diagnóstico
-de falha do código Android. O preflight também recusou o ambiente sem SDK/API 36, build-tools
-35.0.0, NDK r27c (`27.2.12479018`), CMake 3.22.1, `javac`, Go e os recursos mínimos.
-O preflight dos guests também registrou falta de emulador, KVM e imagens oficiais API 35/26.
-AGP **8.7.3**, compile **36**, target **35**, min **26** permanecem inalterados por esta tentativa.
-Não há prova de lint Android, par assinado ou guest nesta fonte.
+A tentativa anterior de `:app:assembleTamaTest :app:assembleTamaTestAndroidTest` parou no download
+Gradle **8.11.1** (`SSLHandshakeException`/EOF), antes de configurar o projeto. Na retomada, o
+preflight saiu **3** mesmo com JRE 21: faltam SDK/API 36, build-tools 35.0.0, NDK r27c
+(`27.2.12479018`), CMake 3.22.1, `javac`, Go e os recursos mínimos. Não foi repetida a tentativa de
+TLS. O preflight dos guests também registrou falta de emulador, KVM e imagens oficiais API 35/26.
+AGP **8.7.3**, compile **36**, target **35**, min **26** permanecem inalterados. Não há prova de
+lint Android, par assinado ou guest nesta fonte; `ANDROID_BUILD=BLOCKED_BEFORE_CONFIGURATION` e
+`APK_PAIR=NOT_PRODUCED`.
 
 O gitlink `android/deps/proot` é `4002f4bd3dfc38eb17ab6070d4154b2843eed452`; o fetch exato em
 repositório bare temporário confirmou o objeto e a árvore `93857e8fac39b5723cd478404a74168b5a90de57`.

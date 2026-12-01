@@ -1307,6 +1307,44 @@ def test_ask_a_device_runs_the_text_there_and_shows_its_steps(hub_server) -> Non
     assert client.post("/api/hub/ask", json={"device": "toaster"}).status_code == 404
 
 
+@pytest.mark.parametrize("early_stop", [False, True])
+def test_device_chat_reserves_the_turn_before_the_worker_starts(
+    hub_server, early_stop: bool
+) -> None:
+    client, service, _llm, relay = hub_server
+    sign_in(client)
+    wait_for(lambda: client.get("/api/hub").json()["state"] == "connected")
+    tid = client.post("/api/hub/ask", json={"device": "Pixel"}).json()["thread"]["id"]
+
+    def requests_in_the_same_loop_tick() -> tuple[bool, bool]:
+        service.send(tid, "first fixture request")
+        busy = service.threads[tid].busy
+        if early_stop:
+            return busy, service.stop_thread(tid)
+        try:
+            service.send(tid, "second fixture request")
+        except ValueError as exc:
+            assert "still busy" in str(exc)
+            return busy, True
+        return busy, False
+
+    assert client.portal is not None
+    assert client.portal.call(requests_in_the_same_loop_tick) == (True, True)
+    wait_for(lambda: not service.threads[tid].busy)
+    events = client.get(f"/api/threads/{tid}/events").json()["events"]
+    assert [e["text"] for e in events if e["type"] == "user"] == ["first fixture request"]
+    calls = relay.drain("call")
+    if early_stop:
+        assert calls == []
+        assert [e["text"] for e in events if e["type"] == "notice"] == ["Stopped."]
+        assert not any(e["type"] == "assistant" for e in events)
+    else:
+        assert [f["action"] for f in calls] == ["task"]
+        assert [e["text"] for e in events if e["type"] == "assistant"] == [
+            "Pixel says: first fixture request"
+        ]
+
+
 @pytest.mark.parametrize("finish", ["timeout", "cancel"])
 def test_device_chat_abandonment_stops_target_and_clears_working_state(
     hub_server, monkeypatch: pytest.MonkeyPatch, finish: str
@@ -1397,6 +1435,54 @@ def test_device_chat_relays_its_approval_card_back(hub_server) -> None:
     card_after = [e for e in events if e["type"] == "approval"][0]
     assert card_after["status"] == "approved"
     assert [e["text"] for e in events if e["type"] == "assistant"] == ["Deleted."]
+
+
+@pytest.mark.parametrize("ack", [{"ok": False}, {}])
+def test_device_chat_does_not_confirm_an_unacknowledged_approval(
+    hub_server, ack: dict[str, Any]
+) -> None:
+    client, service, _llm, relay = hub_server
+    sign_in(client)
+    wait_for(lambda: client.get("/api/hub").json()["state"] == "connected")
+
+    def phone(frame: dict[str, Any]) -> list[dict[str, Any]]:
+        if frame["action"] == "task":
+            return [
+                {
+                    "type": "event",
+                    "id": frame["id"],
+                    "body": {
+                        "stage": "approval",
+                        "approval_id": "fixture-ap",
+                        "preview": "Fixture",
+                    },
+                }
+            ]
+        if frame["action"] == "approve":
+            return [{"type": "result", "id": frame["id"], "ok": True, "body": ack}]
+        return _phone_default(frame)
+
+    relay.phone_handler = phone
+    tid = client.post("/api/hub/ask", json={"device": "Pixel", "text": "Fixture"}).json()["thread"][
+        "id"
+    ]
+    original = relay.next_frame("call")
+    events = f"/api/threads/{tid}/events"
+    card = wait_for(
+        lambda: next(
+            (e for e in client.get(events).json()["events"] if e["type"] == "approval"), None
+        )
+    )
+    url = f"/api/approvals/{card['id']}"
+    response = client.post(url, json={"approved": True, "scope": "once"})
+    assert response.status_code == 502
+    patched = next(e for e in client.get(events).json()["events"] if e["id"] == card["id"])
+    assert patched["status"] == "expired" and patched.get("scope") is None
+    assert card["id"] not in service.hub.remote_approvals
+    assert client.post(url, json={"approved": True}).status_code == 404
+    assert [f["action"] for f in relay.drain("call")] == ["approve"]
+    assert client.post(f"/api/threads/{tid}/stop").json() == {"ok": True}
+    assert relay.next_frame("call")["args"] == {"call": original["id"]}
 
 
 def test_device_chat_approval_over_the_websocket_travels_the_hub(hub_server) -> None:

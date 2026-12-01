@@ -10,15 +10,30 @@ if (relay.protocol !== 'ws:' || relay.hostname !== '127.0.0.1' || relay.pathname
 const client = new HubClient({
   url: relay.href,
   key: async () => process.env.TAMA_FIXTURE_HUB_KEY,
-  device: () => ({ id: 'desktop-fixture', name: 'Desktop fixture', kind: 'computer', os: 'Node', version: 'fixture', actions: ['task'] }),
+  device: () => ({ id: 'desktop-fixture', name: 'Desktop fixture', kind: 'computer', os: 'Node', version: 'fixture', actions: ['task', 'stop'] }),
 })
 const send = (body) => process.stdout.write(`${JSON.stringify(body)}\n`)
 let calls = 0
+let stopped = 0
+const pending = new Map()
 client.handle('task', async (args, call) => {
-  const id = `step-${++calls}`
+  const n = ++calls
+  const id = `step-${n}`
   call.event({ stage: 'tool', id, name: 'fixture', summary: 'Checking a synthetic message' })
+  if (args.text === 'fixture wait for stop') {
+    await new Promise((resolve) => pending.set(call.id, resolve))
+    throw new HubError('cancelled', 'Fixture stopped')
+  }
   call.event({ stage: 'tool_result', id, name: 'fixture', ok: true, summary: 'No external effects' })
-  return { text: `Desktop answer ${calls}: ${args.text}` }
+  return { text: `Desktop answer ${n}: ${args.text}` }
+})
+client.handle('stop', async (args) => {
+  const release = pending.get(args.call)
+  if (!release) return { stopped: false }
+  pending.delete(args.call)
+  stopped++
+  release()
+  return { stopped: true }
 })
 const welcome = Promise.withResolvers()
 client.onState(() => { if (client.connected) welcome.resolve() })
@@ -29,6 +44,7 @@ try {
   for await (const line of createInterface({ input: process.stdin })) {
     const command = JSON.parse(line)
     if (command.count) send({ calls })
+    else if (command.stopCount) send({ stopped, pending: pending.size })
     else {
       try {
         send(await client.call(command.to, 'task', {

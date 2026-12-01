@@ -1077,9 +1077,8 @@ class MuseService:
         """The stop button: end the run in progress and drop what was queued behind it.
         The conversation stays; a pending approval or question closes unanswered."""
         thread = self.threads.get(thread_id)
-        if thread is not None and thread.device and thread.busy:
-            spawn(self.hub.stop_remote(thread), "stopping the remote run")
-            return True
+        if thread is not None and thread.device:
+            return self.hub.stop_remote(thread)
         if thread is None or thread.worker is None or thread.worker.done():
             return False
         if not thread.busy and thread.inbox.empty():

@@ -69,6 +69,14 @@ class _IncomingTask:
     worker: asyncio.Task[None] | None
 
 
+@dataclass
+class _RemoteApproval:
+    thread_id: str
+    device_id: str
+    approval_id: str
+    deciding: bool = False
+
+
 class HubService:
     def __init__(self, svc: MuseService):
         self.svc = svc
@@ -83,8 +91,9 @@ class HubService:
         self.gui_models: list[str] = []
         # the relay's whole list as it came (chat, image and video models, with modalities)
         self.models: list[dict[str, Any]] = []
-        # approval cards raised by *other* devices' runs, shown here: card id → (device id, approval id)
-        self.remote_approvals: dict[str, tuple[str, str]] = {}
+        # Approval cards raised by other devices' runs, keyed by the local card id.
+        self.remote_approvals: dict[str, _RemoteApproval] = {}
+        self._outgoing: dict[str, asyncio.Task[None]] = {}
         # Bind each call to its worker, since a thread can start again before forwarding ends.
         self._incoming: dict[str, _IncomingTask] = {}
         # approval cards of those runs sent to the device that asked (approval id → device
@@ -1142,21 +1151,43 @@ class HubService:
         return thread
 
     def run_remote(self, thread: Thread, text: str) -> None:
+        # Reserve before yielding to the worker, including for a Stop in the same loop tick.
+        thread.busy = True
         task = asyncio.create_task(self._run_remote(thread, text), name=f"remote-{thread.id}")
+        self._outgoing[thread.id] = task
         self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        task.add_done_callback(lambda done: self._finish_remote(thread, done))
+        self.svc.bus.publish({"kind": "thread", "thread": thread.meta()})
+        self.svc.ui.set_status(
+            "working", f"Asking {thread.device_name or thread.device}…", thread.id
+        )
+
+    def _finish_remote(self, thread: Thread, task: asyncio.Task[None]) -> None:
+        self._tasks.discard(task)
+        self._outgoing.pop(thread.id, None)
+        # The callback runs even if the coroutine was cancelled before executing any code.
+        thread.busy = thread.stopping = False
+        thread.updated_at = now_iso()
+        if task.cancelled():
+            self.svc.ui.emit(
+                {"type": "notice", "level": "info", "text": STOPPED_NOTICE, "thread": thread.id}
+            )
+        elif task.exception() is not None:
+            logger.error("The remote task did not finish cleanly")
+        self.svc.ui.set_status("idle", "", thread.id)
+        self.svc.bus.publish({"kind": "thread", "thread": thread.meta()})
 
     async def _run_remote(self, thread: Thread, text: str) -> None:
         ui = self.svc.ui
         tid = thread.id
         device_id = thread.device or ""
         name = thread.device_name or device_id
-        thread.busy = True
-        self.svc.bus.publish({"kind": "thread", "thread": thread.meta()})
-        ui.set_status("working", f"Asking {name}…", tid)
         tool_events: dict[str, str] = {}
+        approval_cards: dict[str, str] = {}
 
         async def on_event(body: dict[str, Any]) -> None:
+            if thread.stopping:
+                return
             stage = body.get("stage")
             if stage == "tool":
                 ev = ui.emit(
@@ -1187,17 +1218,16 @@ class HubService:
             elif stage == "approval_result":
                 # answered on the device itself (or expired there): close the card here
                 approval_id = str(body.get("approval_id") or "")
-                for cid, (dev, aid) in list(self.remote_approvals.items()):
-                    if dev == device_id and aid == approval_id:
-                        self.remote_approvals.pop(cid, None)
-                        status = str(body.get("status") or "expired")
-                        ui.patch(
-                            tid, cid, status=status, scope="once" if status == "approved" else None
-                        )
-                if ui.status.get(tid, {}).get("state") == "waiting":
-                    ui.set_status("working", f"Asking {name}…", tid)
+                status = body.get("status")
+                cid = approval_cards.get(approval_id)
+                if cid and status in ("approved", "denied", "expired"):
+                    pending = self.remote_approvals.get(cid)
+                    if pending is not None:
+                        self._settle_remote_approval(cid, pending, status)
             elif stage == "approval":
                 approval_id = str(body.get("approval_id") or "")
+                if not approval_id or approval_id in approval_cards:
+                    return
                 card = ui.emit(
                     {
                         "type": "approval",
@@ -1217,7 +1247,8 @@ class HubService:
                         "remote": {"device": device_id, "name": name, "approval_id": approval_id},
                     }
                 )
-                self.remote_approvals[card["id"]] = (device_id, approval_id)
+                approval_cards[approval_id] = card["id"]
+                self.remote_approvals[card["id"]] = _RemoteApproval(tid, device_id, approval_id)
                 ui.set_status("waiting", f"{name} needs your approval", tid)
             elif stage == "image":
                 self._save_image(tid, body, name)
@@ -1274,24 +1305,14 @@ class HubService:
                     "thread": tid,
                 }
             )
-        except asyncio.CancelledError:
-            ui.emit({"type": "notice", "level": "info", "text": "Stopped.", "thread": tid})
-            # HubClient stops the exact task call on cancellation and timeout.
-            raise
         finally:
+            # HubClient stops the exact task call on cancellation and timeout.
             for eid in tool_events.values():
                 ui.patch(tid, eid, status="error", output="interrupted")
-            for cid, (dev, _aid) in list(self.remote_approvals.items()):
-                if (
-                    dev == device_id
-                    and (ui.get_timeline(tid).get(cid) or {}).get("status") == "pending"
-                ):
-                    ui.patch(tid, cid, status="expired")
-                    self.remote_approvals.pop(cid, None)
-            thread.busy = False
-            thread.updated_at = now_iso()
-            ui.set_status("idle", "", tid)
-            self.svc.bus.publish({"kind": "thread", "thread": thread.meta()})
+            for cid in approval_cards.values():
+                pending = self.remote_approvals.get(cid)
+                if pending is not None and (thread.stopping or not pending.deciding):
+                    self._settle_remote_approval(cid, pending, "expired")
 
     def _save_image(self, tid: str, body: dict[str, Any], name: str) -> None:
         data = body.get("data")
@@ -1321,39 +1342,58 @@ class HubService:
             }
         )
 
-    async def stop_remote(self, thread: Thread) -> bool:
-        for t in list(self._tasks):
-            if t.get_name() == f"remote-{thread.id}" and not t.done():
-                t.cancel()
-                return True
-        return False
+    def stop_remote(self, thread: Thread) -> bool:
+        task = self._outgoing.get(thread.id)
+        if task is None or task.done():
+            return False
+        if not thread.stopping:
+            thread.stopping = True
+            # Do not cancel twice: the first cancellation can be delivering the exact Stop.
+            task.cancel()
+        return True
+
+    def _settle_remote_approval(self, card_id: str, entry: _RemoteApproval, status: str) -> None:
+        self.remote_approvals.pop(card_id, None)
+        tid = entry.thread_id
+        thread = self.svc.threads.get(tid)
+        if thread is None:
+            return
+        ui = self.svc.ui
+        ui.patch(
+            tid,
+            card_id,
+            status=status,
+            scope="once" if status == "approved" else None,
+            decided_ts=now_iso(),
+        )
+        if ui.status.get(tid, {}).get("state") == "waiting" and not any(
+            card.thread_id == tid for card in self.remote_approvals.values()
+        ):
+            ui.set_status("working", f"Asking {thread.device_name or entry.device_id}…", tid)
 
     async def decide_remote(self, card_id: str, approved: bool) -> bool:
-        """An approval card raised by another device's run, answered here."""
-        entry = self.remote_approvals.pop(card_id, None)
-        if entry is None:
+        """Only confirm a relayed decision after an explicit acknowledgment from the peer."""
+        entry = self.remote_approvals.get(card_id)
+        if entry is None or entry.deciding:
             return False
-        device_id, approval_id = entry
-        for t in self.svc.threads.values():
-            if t.timeline.get(card_id) is not None:
-                self.svc.ui.patch(
-                    t.id,
-                    card_id,
-                    status="approved" if approved else "denied",
-                    scope="once" if approved else None,
-                    decided_ts=now_iso(),
-                )
-                if self.svc.ui.status.get(t.id, {}).get("state") == "waiting":
-                    self.svc.ui.set_status("working", f"Asking {t.device_name or device_id}…", t.id)
-                break
+        entry.deciding = True
+        ok = False
         try:
             result = await self.call(
-                device_id, "approve", {"approval_id": approval_id, "allow": approved}, timeout=30
+                entry.device_id,
+                "approve",
+                {"approval_id": entry.approval_id, "allow": approved},
+                timeout=30,
             )
-        except HubError as exc:
-            logger.warning("approve to {} failed: {}", device_id, exc)
-            return False
-        return bool(result.get("ok", True))
+            ok = result.get("ok") is True
+        except HubError:
+            logger.warning("Remote approval was not confirmed")
+        finally:
+            # The peer may already have settled the card via approval_result. Never overwrite it.
+            if self.remote_approvals.get(card_id) is entry:
+                status = ("approved" if approved else "denied") if ok else "expired"
+                self._settle_remote_approval(card_id, entry, status)
+        return ok
 
 
 def _mime(name: str) -> str:

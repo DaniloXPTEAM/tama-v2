@@ -4,13 +4,15 @@
 ainda não foi cumprido. O roteiro do POCO está suspenso, inclusive a coleta de diagnóstico. A decisão não
 muda os resultados históricos nem promove um aceite.
 
-**Última entrega local:** a [matriz host](TAMA_V2_ENTREGA_HOST.md) registra **2.212 PASS, 8 SKIP**
-na regressão Python, sem falhas, os recortes JVM e a origem do kit sem APK. O [Hub V2 em loopback](TAMA_V2_P13_CONTRATOS_HOST.md#hub-v2-loopback)
-passou em Chromium com o relay e o transporte real do plugin DSH em fixture. A recarga não
-reenviou o pedido; o runtime não devolveu texto de outro turno. Isso não promove C1, C2 ou W8.
-Gradle parou no download do wrapper (exit 1); o preflight Android rejeitou os insumos do host
-(exit 3). `clean35`, `focus35` e API 26 não rodaram. Não houve APK, chamada de provedor ou
-alteração no POCO.
+**Retomada host:** a [matriz](TAMA_V2_ENTREGA_HOST.md#retomada-host) separa a entrega anterior da
+árvore recuperada e retestada. O Hub V2 reserva um turno antes de responder ao Web, dá Stop na
+chamada exata e só confirma aprovação quando o peer confirma. O teste Chromium atravessou a API V2,
+o relay e o transporte real DSH em loopback, sem reenvio na recarga. A projeção Desktop C2 descarta
+cursor e fallback quando a geração é recusada. Não há promoção de C1, P29 ou W8.
+
+**Android:** o wrapper parou no download na entrega anterior (exit 1); o novo preflight rejeitou
+os insumos e recursos (exit 3). Não houve build, par APK/sonda, `clean35`, `focus35` ou API 26.
+Sem provedor real ou alteração no POCO.
 
 **Progresso no Planner:** o [recorte de motor e clientes](TAMA_V2_P13_CONTRATOS_HOST.md) separa
 REV7, W8 e V2. `serve`, `daemon` e `goals run` da V2 compartilham a trava de agenda e não repetem

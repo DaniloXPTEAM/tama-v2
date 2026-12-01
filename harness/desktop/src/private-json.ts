@@ -59,6 +59,13 @@ export function writePrivateJson(path: string, value: unknown): void {
   }
 }
 
+/** Discard a known-stale checkpoint and its fallback before attempting a rebuild. */
+export function removePrivateJson(path: string): void {
+  rmSync(`${path}.bak`, { force: true });
+  rmSync(path, { force: true });
+  syncDirectory(dirname(path));
+}
+
 /**
  * Read JSON, falling back to the last complete replacement when the current
  * file is missing or damaged. A recovered target is private too.

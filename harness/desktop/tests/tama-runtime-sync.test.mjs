@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { decodeTamaSnapshot, lookupTamaRequest, readTamaToken, syncTamaEvents } from "../out/tama-runtime-sync.js";
+import { decodeTamaSnapshot, lookupTamaRequest, readTamaToken, syncTamaCheckpoint, syncTamaEvents } from "../out/tama-runtime-sync.js";
 import { readPrivateJson, writePrivateJson } from "../out/private-json.js";
 
 const row = (index) => [1700000000000 + index, "TASK_DONE", `task-${index}`, "", "private fixture text"];
@@ -100,7 +100,7 @@ test("409 replaces the tail after a different generation, even with the same fir
   ]);
 });
 
-test("a second resync refusal leaves the old checkpoint intact", async (t) => {
+test("a second resync refusal does not mutate the caller's original snapshot", async (t) => {
   const rt = await runtime(t);
   const { snapshot } = await syncTamaEvents(token, undefined, rt.port);
   const before = structuredClone(snapshot);
@@ -109,6 +109,49 @@ test("a second resync refusal leaves the old checkpoint intact", async (t) => {
   await assert.rejects(syncTamaEvents(token, snapshot, rt.port), { code: "resync" });
   assert.deepEqual(snapshot, before);
   assert.equal(rt.calls.length - callsBefore, 3);
+});
+
+test("a 409 invalidates an old disk checkpoint even when its rebuild fails", async (t) => {
+  const rt = await runtime(t, { count: 2 });
+  const dir = await mkdtemp(join(tmpdir(), "tama-checkpoint-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const cache = join(dir, "events.json");
+  const before = await syncTamaCheckpoint(cache, token, rt.port);
+  assert.equal(before.snapshot.logId, generationA);
+  await syncTamaCheckpoint(cache, token, rt.port); // creates a fallback of the obsolete generation
+  assert.equal(JSON.parse(await readFile(`${cache}.bak`, "utf8")).logId, generationA);
+  rt.calls.length = 0;
+  rt.logId = generationB;
+  rt.override = (_req, res, url) => {
+    if (url.searchParams.get("since") !== "0") return false; // the fixture responds with the real C2 409
+    json(res, 503, { error: "fixture temporarily unavailable" });
+    return true;
+  };
+  await assert.rejects(syncTamaCheckpoint(cache, token, rt.port), { code: "contract" });
+  for (const path of [cache, `${cache}.bak`]) await assert.rejects(readFile(path), { code: "ENOENT" });
+  rt.override = undefined;
+  const after = await syncTamaCheckpoint(cache, token, rt.port);
+  assert.equal(after.snapshot.logId, generationB);
+  assert.equal(after.snapshot.cursor, 2);
+  assert.deepEqual(rt.calls.filter((c) => c.since !== null).map((c) => [c.since, c.id]), [
+    ["2", generationA], ["0", null], ["0", null],
+  ]);
+});
+
+test("a transient read failure without divergence preserves the last verified cursor", async (t) => {
+  const rt = await runtime(t, { count: 2 });
+  const dir = await mkdtemp(join(tmpdir(), "tama-checkpoint-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const cache = join(dir, "events.json");
+  await syncTamaCheckpoint(cache, token, rt.port);
+  const before = await readFile(cache, "utf8");
+  rt.override = (_req, res) => { json(res, 503, {}); return true; };
+  await assert.rejects(syncTamaCheckpoint(cache, token, rt.port), { code: "contract" });
+  assert.equal(await readFile(cache, "utf8"), before);
+  rt.override = undefined;
+  await syncTamaCheckpoint(cache, token, rt.port);
+  assert.equal(rt.calls.at(-1).since, "2");
+  assert.equal(rt.calls.at(-1).id, generationA);
 });
 
 test("empty and legacy logs are not checkpoints, and a large legacy log is refused", async (t) => {

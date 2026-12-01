@@ -67,6 +67,27 @@ como reconstrói sua projeção ao mudar de geração. Não criar outro executor
 por analogia com nomes do Planner. Sem essa decisão, mantenha Java e W8 como referência e teste o
 motor que já existe nesta branch. Os aceites P20/F-26 de produto seguem pendentes.
 
+### Retomada V2 e escopo de W8 {#retomada-v2-c1-c2-w8}
+
+- **C1:** o [contrato da Ordem 25](https://drive.google.com/open?id=1v_7OjTIEiGGk741PV7FUBLlkLTwHHmX7)
+  confirma a ordem Host/porta → Origin → token, com `/v1/byok` separado. Não foi habilitado
+  pareamento, proxy para a API Java, CORS geral ou token no renderer.
+- **C2:** a [Ordem 26](https://drive.google.com/open?id=1YITx1PPljAnr3cqt9u6IdzIu-Flobscj) relata
+  `E_RESYNC_REQUIRED` também no legado com `since>0` e `logId`. O consumidor nativo V2 não retoma
+  `legacy` nem `empty`. A contraprova Node desta retomada confirmou que, após 409 e uma falha na
+  primeira leitura desde 0, o cursor **e o backup** antigos não voltam no próximo sync. O controle
+  503 sem divergência conserva o último cursor válido. Não houve mudança no produtor Java, na
+  aprovação do contrato com o proprietário ou na leitura de `X-TAMA-Replay`.
+- **W8:** o [adendo de continuidade](https://drive.google.com/open?id=16iyGeiwrEKj0pdvhXrGIln7NPsEEEED3)
+  distingue a fonte operacional, a revisão de auditoria e o patch isolado de textos. O V2 não
+  atualiza nenhum dos três. O patch histórico não resolve ícones ou identidade empacotada; não
+  alteramos `appId`, migração, assinatura ou canais de atualização. `PACKAGED_IDENTITY_AUDIT=NOT_RUN`.
+- **Hub V2:** em Chromium, uma chamada pendente recebeu Stop pelo relay com o mesmo `call` ID.
+  O servidor não criou uma segunda chamada antes da reserva/limpeza do turno; só uma resposta
+  do próximo turno apareceu após Stop. A decisão de aprovação exige ACK ou evento terminal do
+  mesmo turno. A recarga consulta o histórico pela API V2 e não reenvia. São provas separadas de
+  C1/C2, W8, Electron empacotado e P29.
+
 ## Domínios que não se substituem
 
 | Domínio | Autoridade observada, não equivalência de nomes |
@@ -427,8 +448,10 @@ executor de fixture com `SIGKILL` após `stopped: true` e reabrem o arquivo: **a
 `cancelled` e zero dispatch; **com envio e sem terminal**, `interrupted` e uma única marca sintética.
 Nenhum reenvio ocorre nas duas reaberturas. São testes de perda de processo Linux, não de energia,
 SQLite, fencing entre hosts ou cascata de subagentes. Os relatórios Java são anteriores a esta
-rodada e não foram reexecutados aqui. `secure_delete` não certifica remoção física de WAL,
-backups ou armazenamento do dispositivo.
+rodada e não foram reexecutados aqui. O [F-26 R2.9](https://drive.google.com/open?id=1-enhrDfxpBgmqS1tkvpmdXQi_4nUWGa6)
+relata importação após esquecimento e APKs de outra cópia, não a política de tombstones do v2
+nem o Android da V2. Não usar seus resultados como aceite da migração posterior. `secure_delete`
+não certifica remoção física de WAL, backups ou armazenamento do dispositivo.
 
 - **Android host:** 38 JUnit do Hub e 132 do chat (suítes com sobreposição, não somar), em
   Kotlin 2.1.0/JRE 21 com stubs. Sete controles falharam como esperado nas cópias temporárias.
@@ -450,10 +473,13 @@ faltam dois clientes de produto, Windows empacotado e a decisão de pairing C1 a
 `npm sbom --omit=dev --package-lock-only --sbom-format=cyclonedx` produziu um inventário
 CycloneDX 1.5 de 143 componentes pelo lockfile, não pelo instalador. A consulta `npm audit --omit=dev`
 com npm 10.9.8 encontrou 1 alerta alto em `follow-redirects` 1.16.1. A atualização compatível
-para 1.16.3 removeu o alerta e passou nos mesmos testes. Restam 9 entradas moderadas, todas na
-cadeia de `file-type`/Jimp/`@computer-use/nut-js`. Não há correção compatível indicada para essa
-cadeia; não se aplicou override forçado. Ainda faltam a análise das entradas moderadas e o SBOM,
-licenças, origem, identidade e egress do pacote real. O gate `SECURITY_RELEASE` segue bloqueado.
+para 1.16.3 removeu o alerta e passou nos mesmos testes. Na retomada, uma nova consulta detectou
+[GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m) nas duas resoluções de
+`cross-spawn`. Foram atualizadas para **7.1.2** e **6.0.10**, respectivamente, sem trocar as faixas
+ou as demais dependências. A nova auditoria encontrou **0 altas, 0 críticas e 9 moderadas**.
+É um exame do lockfile; não é prova da execução Windows. Ainda faltam a análise da cadeia de
+`file-type`/Jimp/`@computer-use/nut-js` e o SBOM, licenças,
+origem, identidade e egress do pacote real. O gate `SECURITY_RELEASE` segue bloqueado.
 
 ## Próximo trabalho sem aparelho
 

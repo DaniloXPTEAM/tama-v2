@@ -1,8 +1,10 @@
 # TAMA V2, matriz Android e portões do Planner
 
-**Branch atual:** [fechamento host, matriz e recibo sem APK](TAMA_V2_ENTREGA_HOST.md). O Hub V2
-passou no console com transporte Desktop de fixture e relay loopback. A montagem Android parou
-antes da configuração do projeto; não houve `clean35`, `focus35` ou API 26. `P38=NAO_HOMOLOGADO`.
+**Branch atual:** [retomada host e recibo sem APK](TAMA_V2_ENTREGA_HOST.md#retomada-host). O Hub V2
+passou no console com transporte Desktop e relay loopback, inclusive Stop e a mensagem seguinte.
+O consumidor Desktop C2 agora invalida a projeção em disco antes de reconstruir. A montagem Android
+continua bloqueada antes da configuração; não houve `clean35`, `focus35` ou API 26.
+`P38=NAO_HOMOLOGADO`.
 
 **Resultado B da PR #7, histórico:** delta de `84c19d9`, provas host, recibos históricos separados e [kit executável de QA](TAMA_V2_HANDOFF_ANDROID_QA.md). `ORIGEM.txt` no kit fixa o SHA. Naquele ensaio não houve build, instalação ou instrumentação Android. O pacote local `-qa-local` usa chave descartável e nunca substitui a entrega `.8`. `SECURITY_RELEASE=BLOCKED`, `ANDROID_DEVICE_PASS=NOT_RUN`, `INSTALLED_BUILD=UNKNOWN`. POCO intocado nesta revisão.
 
@@ -142,7 +144,7 @@ Mapa de escopo, não reavaliação de maturidade. Nomes referenciados no [Planne
 | P26 Dispositivo | Nenhum ensaio físico novo; guest histórico não é POCO. | Aparelho autorizado e identidade compatível. **Não usar o POCO nem mexer na `.8`**. |
 | P27 Web conectado | C1 REV7 histórico: 30/0 em loopback, LAN pulada. Módulo W8 Node autenticou. [Web V2](TAMA_V2_P13_CONTRATOS_HOST.md#hub-v2-loopback) passou em Chromium via `/api` e Hub, não via C1. | `WEB_UI_RUNTIME_E2E=NOT_RUN`, `BROWSER_RUNTIME_AUTH=BLOCKED_CONTRACT`: pairing aprovado e prova navegador→Runtime Java. Não liberar CORS geral ou credencial no JS. |
 | P28 Windows | O Desktop V2 ganhou menu nativo de eventos/recibos. Typecheck e testes Node não iniciam Electron. | Pacote/launcher Windows x64, auditoria, identidade e uso real. |
-| P29 Sync | O consumidor Desktop V2 retoma `gen`, trata `legacy`/`empty`, 409 e recibos. Dois processos Node passaram com a REV7 real em rodada histórica. O W8 não foi alterado. | Dois clientes de produto com reconexão e recuperação sem perda. Relay/Hub são outra prova. `P29_SYNC_PASS=PENDING`. |
+| P29 Sync | O consumidor Desktop V2 retoma `gen`, trata `legacy`/`empty`, 409 e recibos. Um 409 invalida também o fallback quando o rebuild falha; sem divergência, erro transitório preserva o cursor. Dois processos Node passaram com a REV7 real em rodada histórica. W8 intacto. | Dois clientes de produto com reconexão e recuperação sem perda. Relay/Hub são outra prova. `P29_SYNC_PASS=PENDING`. |
 | P30 Voz | [Gemini Live](TAMA_WORLD_GEMINI_LIVE.md) separado no Test, com 17/17 JUnit no host (sem captação ou egress reais). | Build, permissões, foco e áudio Android; aceites STT/TTS e Live autorizada separadamente. |
 | P31 Multimodal | Dois originais, consentimento e editor em fixture; galeria e voz são superfícies distintas. | Prova Android de histórico/imagem e, fora desta QA, modelo/Agnes real, visão/PDF/custo e qualidade. |
 | P32 Smart/wearable | Nada de hardware validado. | Escolher alvo autorizado e provar a jornada. |
@@ -152,8 +154,8 @@ Mapa de escopo, não reavaliação de maturidade. Nomes referenciados no [Planne
 
 | P | Estado nesta trilha | Pendente para aceite |
 |---|---|---|
-| P34 Segurança/privacidade | `SECURITY_RELEASE=BLOCKED`. SBOM Desktop por lockfile, alerta alto corrigido, 9 entradas moderadas restantes. Guardas e recibos não são auditoria de pacote/egress. | Isolamento, C1, dependências/SBOM do pacote, segredos, política de dados e licenças. |
-| P35 QA integrado | Entrada local e portão de recibos testados no host, sem build ou execução Android neste SHA. Relatos Java/Web não se somam a esta prova. | VM autorizada com SDK/KVM e `proot` pinado para executar `clean35` e `focus35` no mesmo par. API 26 à parte; preservar fase, exit e hashes das tentativas. |
+| P34 Segurança/privacidade | `SECURITY_RELEASE=BLOCKED`. No lockfile Desktop, um alerta alto anterior e o crítico de `cross-spawn` foram corrigidos; restam 9 entradas moderadas. SBOM de lockfile, guardas e recibos não auditam o pacote. | Isolamento, C1, dependências/SBOM do pacote, segredos, política de dados e licenças. |
+| P35 QA integrado | Entrada local e portão de recibos testados no host; PRoot pinado e verificado. Preflight 3, sem build ou execução Android. Relatos Java/Web não se somam a esta prova. | Não há executor Android autorizado disponível nesta rodada. `clean35` e `focus35` exigem o mesmo par selado, API 26 à parte; preservar fase, exit e hashes das tentativas. |
 | P36 Distribuição | Bloqueada. Chave `-qa-local` é descartável, ZIP é de QA, não APK. | Gates de assinatura, identidade e readback dos bytes finais, upgrade/rollback específico, publicação só com autorização. |
 | P37 Beta | `NOT_RUN`. | Release candidate aprovada, autorização e beta integrado com provas. |
 | P38 Aceite final | `NAO_HOMOLOGADO`. Nenhum gate foi promovido nesta PR. | Provas de dispositivo, Runtime, modelos/voz/ferramentas, clientes e segurança, mais aceite formal. |

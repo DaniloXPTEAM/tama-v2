@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -29,6 +30,8 @@ class _CutApprovalFrame:
         self.app = app
         self.armed = False
         self.dropped_id: str | None = None
+        self.reply_buffered = asyncio.Event()
+        self.release_reply = asyncio.Event()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "websocket" or scope["path"] != "/ws":
@@ -40,19 +43,28 @@ class _CutApprovalFrame:
             nonlocal closed
             if closed:
                 return
-            if self.armed and message["type"] == "websocket.send" and message.get("text"):
+            if message["type"] == "websocket.send" and message.get("text"):
                 frame = json.loads(message["text"])
                 event = frame.get("event") or {}
-                if (
-                    frame.get("kind") == "event"
-                    and event.get("type") == "approval"
-                    and event.get("status") == "pending"
-                ):
-                    self.armed = False
-                    self.dropped_id = event["id"]
-                    closed = True
-                    await send({"type": "websocket.close", "code": 1012})
-                    return
+                if frame.get("kind") == "event":
+                    if (
+                        self.armed
+                        and event.get("type") == "approval"
+                        and event.get("status") == "pending"
+                    ):
+                        self.armed = False
+                        self.dropped_id = event["id"]
+                        closed = True
+                        await send({"type": "websocket.close", "code": 1012})
+                        return
+                    if (
+                        event.get("type") == "assistant"
+                        and event.get("text") == "Fixture end: interrupted"
+                    ):
+                        # Let the browser commit the stream_end announcement before the final
+                        # row arrives, like frames delivered in separate network batches.
+                        self.reply_buffered.set()
+                        await asyncio.wait_for(self.release_reply.wait(), 10)
             await send(message)
 
         await self.app(scope, receive, cut_once)
@@ -191,9 +203,17 @@ async def test_p17_console_mcp_approval_survives_a_socket_cut(
                     await chip.click()
 
                 async def tool_result(marker: str, contains: str, count: int) -> None:
+                    reply = f"Fixture end: {marker}"
+                    # Count the Markdown bubble, not the separate screen-reader announcement.
                     await expect(
-                        page.get_by_text(f"Fixture end: {marker}", exact=True)
+                        page.get_by_text(reply, exact=True).and_(page.locator("p"))
                     ).to_have_count(1)
+                    matches = [
+                        event
+                        for event in service.threads["main"].timeline.events
+                        if event.get("type") == "assistant" and event.get("text") == reply
+                    ]
+                    assert len(matches) == 1
                     await expect(chips).to_have_count(count)
                     await tool_output(chips.nth(count - 1), contains)
 
@@ -217,6 +237,13 @@ async def test_p17_console_mcp_approval_survives_a_socket_cut(
                 # as a live event, so the console must recover it from the active timeline.
                 await expect(allow).to_have_count(1)
                 await allow.click()
+                await asyncio.wait_for(cut.reply_buffered.wait(), 8)
+                try:
+                    await expect(
+                        page.get_by_role("status").filter(has_text="Fixture end: interrupted")
+                    ).to_have_count(1)
+                finally:
+                    cut.release_reply.set()
                 interrupted_result = "recorded: interrupted" if resumable else "outcome is unknown"
                 await tool_result("interrupted", interrupted_result, 2)
                 assert decisions[-1] == (2, cut.dropped_id, True, "once")
