@@ -86,6 +86,8 @@ export interface Stream {
 
 export interface AppState {
   connected: boolean;
+  /** Bumped by the socket's hello, after the server has accepted auth and subscribed to events. */
+  socketSnapshotVersion: number;
   loaded: boolean;
   authError: boolean;
   /** the runtime behind this page has ended (the gateway closed the socket for good) */
@@ -211,6 +213,7 @@ function liteFromUrl(): boolean {
 
 const initial: AppState = {
   connected: false,
+  socketSnapshotVersion: 0,
   loaded: false,
   authError: false,
   gone: false,
@@ -400,7 +403,7 @@ function reducer(state: AppState, action: Action): AppState {
 function applyWs(state: AppState, msg: WsMessage): AppState {
   switch (msg.kind) {
     case "hello":
-      return reducer(state, { type: "hello", state: msg.state });
+      return reducer({ ...state, socketSnapshotVersion: state.socketSnapshotVersion + 1 }, { type: "hello", state: msg.state });
     case "event":
     case "update": {
       const ev = normalizeEvent(msg.event);
@@ -611,6 +614,8 @@ const StoreContext = createContext<StoreValue | null>(null);
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(reducer, initial);
   const wsRef = useRef<ReturnType<typeof connectWs> | null>(null);
+  // The fragment listener must not replay the launch link after every store update.
+  const setTab = useCallback((tab: Tab) => dispatch({ type: "tab", tab }), []);
 
   useEffect(() => {
     getToken();
@@ -672,16 +677,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  // The socket's hello follows subscription to live events. Refresh the open timeline
+  // then, including on reconnect, to pick up cards or results missed while disconnected.
+  // This is a read only; chat sends and approval decisions are never replayed here.
   useEffect(() => {
     if (state.loaded) void loadEvents(state.activeThread);
-  }, [state.loaded, state.activeThread, loadEvents]);
-
-  // Reload the current thread after a reconnect so nothing is missed.
-  const wasConnected = useRef(false);
-  useEffect(() => {
-    if (state.connected && wasConnected.current && state.loaded) void loadEvents(state.activeThread);
-    wasConnected.current = state.connected;
-  }, [state.connected, state.loaded, state.activeThread, loadEvents]);
+  }, [state.loaded, state.activeThread, state.socketSnapshotVersion, loadEvents]);
 
   const refreshGoals = useCallback(async () => {
     try {
@@ -824,7 +825,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       refreshGoals,
       refreshSettings,
       refreshHub,
-      setTab: (tab) => dispatch({ type: "tab", tab }),
+      setTab,
       setDrawer: (open) => dispatch({ type: "drawer", open }),
       openThread: (thread) => dispatch({ type: "activeThread", thread }),
       markFeedSeen: (at) => dispatch({ type: "feedSeen", at }),
@@ -841,7 +842,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       },
       toast: (text) => dispatch({ type: "toast", toast: t(text) }),
     }),
-    [state, loadEvents, refreshGoals, refreshSettings, refreshHub],
+    [state, loadEvents, refreshGoals, refreshSettings, refreshHub, setTab],
   );
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

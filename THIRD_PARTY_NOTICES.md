@@ -46,6 +46,11 @@ The app is a modified copy of [OpenMinis](https://github.com/OpenMinis/OpenMinis
 
 Test-only: JUnit 4.13.2 (**EPL-1.0**), MockWebServer 4.12.0 (**Apache-2.0**), kotlinx-coroutines-test 1.9.0 (**Apache-2.0**), org.json 20231013 (**Public Domain / JSON License**).
 
+### TAMA Test instrumentation and Habitat
+
+- [APNG4Android](https://github.com/penfeizhou/APNG4Android/tree/8c6e7e5ac512d99b4393cc7896ee5c7823e256d0), by penfeizhou and contributors, **Apache-2.0**. Only the `awebp` and `frameanimation` Java sources are copied, under `androidTestTamaTest`. `FrameAnimationDrawable` uses the platform `Animatable2` interface in the test integration. This is not a player in the product app. [Licence](third_party/licenses/APNG4Android-LICENSE.txt).
+- Kotlin adaptations for Habitat hygiene, identity and incubation draw from [DigiBuddy](https://github.com/MatthewDelong/DigiBuddy/tree/801c173f29c6a101eeb1cf70597aa668a9277766), [EvoPet](https://github.com/ByteHub-1337/EvoPet/tree/6d8388ca18d2058e1d62a1ff0137c18b76dc3136) and [companion](https://github.com/iamwillie/companion/tree/fbd93647346b0cd6d5cc20fb58adee81ad96437f), respectively. The MIT notices for [DigiBuddy](third_party/licenses/DigiBuddy-MIT.txt), [EvoPet](third_party/licenses/EvoPet-MIT.txt) and [companion](third_party/licenses/companion-MIT.txt) remain with the source. [File-level provenance](docs/TAMA_WORLD_REUSE.md) records the adaptations and the references not copied.
+
 ### Bundled assets
 
 | Asset | Location | License |

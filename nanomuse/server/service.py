@@ -70,6 +70,7 @@ from nanomuse.tools.coding_tool import CodingAgents
 from nanomuse.tools.reminder_tools import Reminders
 from nanomuse.tools.trigger_tools import Triggers
 from nanomuse.triggers import MailWatcher, Trigger, matches
+from nanomuse.workspace_files import WorkspaceFiles
 
 IDEAS_PROMPT = """You are {name}, the user's personal agent. Based on what you know about them, propose {n} concrete, genuinely useful things you could do for them right now. Prefer tasks you can actually complete with your tools (research, comparisons, planning, drafting, tracking, reminders, organising files, advancing their goals).
 
@@ -403,16 +404,17 @@ class MuseService:
         self.deliveries = DeliveryOutbox(self.data_dir / "scheduled-deliveries.db")
         self.bus = EventBus()
         self.threads: dict[str, Thread] = {}
+        self._retiring_workers: set[asyncio.Task[None]] = set()
         self._base_instructions = settings.agent.instructions
         self.profile = self._load_profile()
         self._apply_profile()
+        self.workspace_files = WorkspaceFiles(settings.agent.workspace, (settings.data_dir,))
         self.ui = WebUI(
             self.bus,
             self.timeline,
             approval_timeout=settings.server.approval_timeout,
             show_thinking=settings.agent.show_thinking,
-            workspace=settings.agent.workspace.resolve(),
-            exclude=(settings.data_dir,),
+            workspace_files=self.workspace_files,
         )
         self.ui._timelines_provider = lambda: [(t.id, t.timeline) for t in self.threads.values()]
         self.push = PushService(settings.data_dir)
@@ -470,6 +472,7 @@ class MuseService:
         self._writing_feed = False
         self._feed_failed_at: float | None = None
         self._started = False
+        self._closed = False
         self.started_at = now_iso()
         self.next_goal_pass_at: datetime | None = None
         # the scheduler naps on this: `wake()` (POST /api/tick — the phone's alarm) ends the
@@ -504,9 +507,15 @@ class MuseService:
         if self._started:
             return
         started = time.monotonic()
+        self.deliveries.acquire_writer()  # before any await or readiness notification
+        self._save_index()
+        self.deliveries.recover_interrupted()
+        for delivery in self.deliveries.unfinalized():
+            self._finalize_delivery(delivery)
         await self._step("tools", self.app.start(), 90)
         self._started = True
-        self._recover_deliveries()
+        for delivery in self.deliveries.pending():
+            self._queue_delivery(delivery)
         await self._step("cloud account and hub", self.hub.start(), 30)
         self.sync.start()
         self._scheduler = asyncio.create_task(self._goal_scheduler(), name="goal-scheduler")
@@ -530,6 +539,9 @@ class MuseService:
             logger.warning("starting: {} failed: {}: {}", name, type(exc).__name__, exc)
 
     async def stop(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
         loop = asyncio.get_running_loop()
         workers: list[asyncio.Task[None]] = []
         scheduler = self._scheduler
@@ -541,14 +553,12 @@ class MuseService:
         elif scheduler is not None:
             scheduler.cancel()
         self._scheduler = None
-        for t in self.threads.values():
-            work = t.worker
-            if work is None or work.done() or work.get_loop() is not loop:
-                # nothing to wait for, or a task of a loop that is already closed (an app
-                # built twice in one process, as a test does): cancelling it means nothing
-                # and waiting on it would raise across the loops
+        active = {t.worker for t in self.threads.values() if t.worker is not None}
+        for work in active | self._retiring_workers:
+            if work.done() or work.get_loop() is not loop:
                 continue
-            work.cancel()
+            if work not in self._retiring_workers:
+                work.cancel()
             workers.append(work)
         if workers:
             # cancelled is not finished: a worker still runs its own settling once the
@@ -567,18 +577,26 @@ class MuseService:
                     len(workers),
                     _SHUTDOWN_GRACE_S,
                 )
-        for t in self.threads.values():
-            t.timeline.flush()
-        self.deliveries.close()
-        await self.chatgpt.close()
-        if self._started:
-            await self.sync.stop()
-            await self.coding.close()
-            await self.avatar.close()
-            await self.hub.stop()
-            await self.connections.close()
-            await self.app.close()
-        self._started = False
+        try:
+            if self.deliveries.owns_writer:
+                for t in self.threads.values():
+                    t.timeline.flush()
+            await self.chatgpt.close()
+            if self._started:
+                await self.sync.stop()
+                await self.coding.close()
+                await self.avatar.close()
+                await self.hub.stop()
+        finally:
+            try:
+                # nanoMuse: after start_grace the API can add MCP even before _started.
+                await self.connections.close()
+            finally:
+                try:
+                    await self.app.close()
+                finally:
+                    self.deliveries.close()  # release authority after the worker and store shutdown
+                    self._started = False
 
     # ------------------------------------------------------------------ token / profile
     def _load_token(self) -> str:
@@ -819,7 +837,6 @@ class MuseService:
                 thread.origin_device_name = str(m.get("origin_device_name") or "")
             if m.get("main_of"):
                 thread.main_of = str(m["main_of"])
-        self._save_index()
 
     def _save_index(self) -> None:
         metas = []
@@ -976,9 +993,10 @@ class MuseService:
 
     def _drop_thread(self, thread: Thread) -> None:
         """Forget a thread and its files without the sync tombstone (the main chat put aside)."""
+        self._discard_thread_queue(thread)
+        self.ui.end_run(thread.id)
         self.threads.pop(thread.id, None)
-        if thread.worker:
-            thread.worker.cancel()
+        self._retire_worker(thread)
         for p in (thread.timeline.path, thread.agent.session_file):
             if p and Path(p).exists():
                 Path(p).unlink()
@@ -988,9 +1006,10 @@ class MuseService:
     def _move_thread(self, thread: Thread, new_id: str) -> Thread:
         """The same conversation under another id: its timeline and the agent's transcript
         move file by file and the thread is rebuilt from them (the events say the new id)."""
+        self._discard_thread_queue(thread)
+        self.ui.end_run(thread.id)
         self.threads.pop(thread.id, None)
-        if thread.worker:
-            thread.worker.cancel()
+        self._retire_worker(thread)
         for ev in thread.timeline.events:
             ev["thread"] = new_id
         thread.timeline.save()
@@ -1037,11 +1056,13 @@ class MuseService:
     def delete_thread(self, thread_id: str) -> bool:
         if thread_id == MAIN_THREAD:
             return False
-        thread = self.threads.pop(thread_id, None)
+        thread = self.threads.get(thread_id)
         if thread is None:
             return False
-        if thread.worker:
-            thread.worker.cancel()
+        self._discard_thread_queue(thread)
+        self.ui.end_run(thread_id)
+        self.threads.pop(thread_id)
+        self._retire_worker(thread)
         for p in (thread.timeline.path, thread.agent.session_file):
             if p and Path(p).exists():
                 Path(p).unlink()
@@ -1059,10 +1080,14 @@ class MuseService:
         if thread is not None and thread.device and thread.busy:
             spawn(self.hub.stop_remote(thread), "stopping the remote run")
             return True
-        if thread is None or not thread.busy or thread.worker is None or thread.worker.done():
+        if thread is None or thread.worker is None or thread.worker.done():
             return False
-        while not thread.inbox.empty():
-            thread.inbox.get_nowait()
+        if not thread.busy and thread.inbox.empty():
+            return False
+        self._discard_thread_queue(thread)
+        if not thread.busy or thread.stopping:
+            self.bus.publish({"kind": "thread", "thread": thread.meta()})
+            return True  # queued but not running, or stopping already
         for ev in list(thread.timeline.tail(50)):
             if ev.get("type") in ("approval", "question") and ev.get("status") == "pending":
                 self.ui.patch(thread_id, ev["id"], status="expired")
@@ -1181,7 +1206,10 @@ class MuseService:
         if not text and not attachments:
             raise ValueError("empty message")
         once = self.cloud_once() if via == "cloud" else None
-        thread = self.threads.get(thread_id) or self._make_thread(thread_id, thread_id)
+        thread = self.threads.get(thread_id)
+        if delivery and (thread is None or thread.device or thread.main_of):
+            raise ValueError("Scheduled work requires its original local chat.")
+        thread = thread or self._make_thread(thread_id, thread_id)
         thread.updated_at = now_iso()
         if language:
             # remembered on the conversation: a chat addressed to another device passes it on
@@ -1249,7 +1277,7 @@ class MuseService:
                     "thread": thread_id,
                 }
             )
-            if label:
+            if label and not delivery:
                 thread.purposes[text] = label
         run = llm_session.run_of(source)
         if once is not None:
@@ -1295,14 +1323,16 @@ class MuseService:
     # ------------------------------------------------------------------ attachments
     def attachment(self, rel: str) -> Attachment:
         """An attachment record for a file in the workspace (the path as the app has it)."""
-        target = self.resolve_workspace_path(rel)
-        if not target.is_file():
-            raise ValueError(f"no such file: {rel}")
-        path = target.relative_to(self.workspace()).as_posix()
+        try:
+            target, info = self.workspace_files.file(rel)
+        except PermissionError as exc:
+            raise PermissionError("Access to this file is not allowed.") from exc
+        except OSError as exc:
+            raise ValueError(f"no such file: {rel}") from exc
         return Attachment(
-            path=path,
+            path=target.relative_to(self.workspace()).as_posix(),
             name=target.name,
-            size=target.stat().st_size,
+            size=info.st_size,
             kind=Attachment.kind_of(target.name),
             mime=mimetypes.guess_type(target.name)[0] or "",
         )
@@ -1317,40 +1347,79 @@ class MuseService:
             r"[^\w.\- ()\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+", "_", Path(name).name
         ).strip(" ._")
         safe = safe[:120] or "file"
-        folder = self.workspace() / "attachments" / datetime.now().strftime("%Y-%m-%d")
-        folder.mkdir(parents=True, exist_ok=True)
-        target = folder / safe
-        stem, suffix = target.stem, target.suffix
-        n = 2
-        while target.exists():
-            target = folder / f"{stem} ({n}){suffix}"
-            n += 1
-        target.write_bytes(data)
-        return self.attachment(target.relative_to(self.workspace()).as_posix())
+        folder = f"attachments/{datetime.now():%Y-%m-%d}"
+        base = Path(safe)
+        try:
+            rel = f"{folder}/{safe}"
+            n = 2
+            while True:
+                target = self.workspace_files.upload_path(rel)
+                try:
+                    with target.open("xb") as file:
+                        file.write(data)
+                except FileExistsError:
+                    rel = f"{folder}/{base.stem} ({n}){base.suffix}"
+                    n += 1
+                else:
+                    return self.attachment(rel)
+        except OSError as exc:
+            raise ValueError("Cannot save the attachment in this workspace.") from exc
+
+    def _retire_worker(self, thread: Thread) -> None:
+        """Track workers removed from the thread map until they settle the admitted run."""
+        work = thread.worker
+        if work is not None and not work.done():
+            self._retiring_workers.add(work)
+            work.add_done_callback(self._retiring_workers.discard)
+            work.cancel()
 
     def _ensure_worker(self, thread: Thread) -> None:
         if thread.worker is None or thread.worker.done():
             thread.worker = asyncio.create_task(self._worker(thread), name=f"thread-{thread.id}")
+            thread.worker.add_done_callback(lambda _task: self._continue_worker(thread))
+
+    def _continue_worker(self, thread: Thread) -> None:
+        # A new message can arrive during Stop's cancellation cleanup.
+        if not self._closed and self.threads.get(thread.id) is thread and not thread.inbox.empty():
+            self._ensure_worker(thread)
 
     async def _worker(self, thread: Thread) -> None:
         token = current_thread.set(thread.id)
         try:
             while not thread.inbox.empty():
+                thread.busy = True
                 item = thread.inbox.get_nowait()
                 incoming = item if isinstance(item, Incoming) else Incoming(item)
-                text = incoming.text
-                thread.busy = True
-                thread.agent.inbox = thread.inbox
-                if incoming.llm is not None:
-                    # *Use nanoMuse Cloud this time*: this turn on the account's model, the
-                    # configured client back when it ends (or whatever a switch meanwhile set)
-                    thread.agent.llm = incoming.llm
-                self.bus.publish({"kind": "thread", "thread": thread.meta()})
-                # No sentence of its own: each client words the pause between steps
-                # itself ("On it: <the request>") in its language.
-                self.ui.set_status("working", "", thread.id)
                 try:
-                    purpose = thread.purposes.pop(text, None)
+                    delivery = None
+                    if incoming.delivery:
+                        delivery = self.deliveries.get(incoming.delivery)
+                        if delivery is None or delivery.status != "pending":
+                            continue
+                        if (
+                            delivery.thread != thread.id
+                            or thread.device
+                            or thread.main_of
+                            or not self._delivery_still_due(delivery)
+                        ):
+                            self._discard_delivery(delivery.id)
+                            continue
+                        if not self.deliveries.begin(delivery.id):
+                            continue
+                        if delivery.kind == "trigger":
+                            # Recovery has no in-memory taint from the original notification.
+                            self.app.sentinel.taint(thread.id)
+                    text = incoming.text
+                    thread.agent.inbox = thread.inbox
+                    if incoming.llm is not None:
+                        # *Use nanoMuse Cloud this time*: this turn on the account's model, the
+                        # configured client back when it ends (or whatever a switch meanwhile set)
+                        thread.agent.llm = incoming.llm
+                    self.bus.publish({"kind": "thread", "thread": thread.meta()})
+                    # No sentence of its own: each client words the pause between steps
+                    # itself ("On it: <the request>") in its language.
+                    self.ui.set_status("working", "", thread.id)
+                    purpose = delivery.label if delivery else thread.purposes.pop(text, None)
                     # the first conversation speaks to the person's turns in its own chat;
                     # a background run (a goal pass, a routine) never hears it
                     thread.agent.prompt_addendum = (
@@ -1364,6 +1433,8 @@ class MuseService:
                         language=incoming.language,
                         run=incoming.run,
                     )
+                    if thread.stopping or self.threads.get(thread.id) is not thread:
+                        raise asyncio.CancelledError
                     quiet, final = (
                         prompts.split_quiet(final or "") if purpose else (False, final or "")
                     )
@@ -1371,34 +1442,32 @@ class MuseService:
                     if incoming.delivery:
                         self._complete_delivery(incoming.delivery)
                 except asyncio.CancelledError:
-                    if thread.stopping:
+                    if thread.stopping and self.threads.get(thread.id) is thread:
                         self._settle_stopped(thread)
-                        # the person stopped this run: the occurrence is over, not owed
-                        if incoming.delivery:
-                            self._complete_delivery(incoming.delivery)
+                    if incoming.delivery:
+                        self._interrupt_delivery(incoming.delivery)
                     raise
                 except Exception as exc:  # noqa: BLE001
                     logger.exception("thread {} failed", thread.id)
-                    notice = failure_notice(exc, thread.id)
-                    if incoming.model:
-                        notice["model_used"] = incoming.model
-                    self.ui.emit(notice)
+                    if self.threads.get(thread.id) is thread:
+                        notice = failure_notice(exc, thread.id)
+                        if incoming.model:
+                            notice["model_used"] = incoming.model
+                        self.ui.emit(notice)
                     if thread.agent.state.value == "error":
                         thread.agent.state = thread.agent.state.__class__.IDLE
-                    # The attempt happened and the failure is on screen: the reminder, the
-                    # routine or the trigger moves on to its next time rather than standing
-                    # due until a restart. Only a run the process never finished (a crash,
-                    # a shutdown) is replayed at the next start.
+                    # The attempt may already have affected a tool or provider.
                     if incoming.delivery:
-                        self._complete_delivery(incoming.delivery)
+                        self._interrupt_delivery(incoming.delivery)
                 finally:
-                    self.ui.end_run(thread.id)
                     thread.agent.inbox = None
                     self._release_llm(thread)
-                    thread.busy = False
-                    thread.updated_at = now_iso()
-                    self.ui.set_status("idle", "", thread.id)
-                    self.bus.publish({"kind": "thread", "thread": thread.meta()})
+                    thread.busy = thread.stopping = False
+                    if self.threads.get(thread.id) is thread:
+                        self.ui.end_run(thread.id)
+                        thread.updated_at = now_iso()
+                        self.ui.set_status("idle", "", thread.id)
+                        self.bus.publish({"kind": "thread", "thread": thread.meta()})
         finally:
             current_thread.reset(token)
 
@@ -1421,10 +1490,12 @@ class MuseService:
         already, and flagged ``final`` so clients can tell it from the step narration
         before it. Background runs push it once, here, not per step."""
         event: dict[str, Any] | None = None
+        # begin_run clears the event id, not the last text shown across turns.
+        eid = self.ui.last_assistant_event.get(thread.id)
         if (
             final
             and thread.id not in self.ui.reply_shown
-            and final != self.ui.last_assistant_text.get(thread.id)
+            and (not eid or final != self.ui.last_assistant_text.get(thread.id))
         ):
             event = {"type": "assistant", "text": final, "thread": thread.id, "final": True}
             if quiet:
@@ -1432,12 +1503,10 @@ class MuseService:
             if thread.id in self.ui.model_once:
                 event["model_used"] = self.ui.model_once[thread.id]
             event = self.ui.emit(event)
-        else:
-            eid = self.ui.last_assistant_event.get(thread.id)
-            if eid and (existing := self.ui.get_timeline(thread.id).get(eid)):
-                if not existing.get("final"):
-                    self.ui.patch(thread.id, eid, final=True)
-                event = existing
+        elif final and eid and (existing := self.ui.get_timeline(thread.id).get(eid)):
+            if not existing.get("final"):
+                self.ui.patch(thread.id, eid, final=True)
+            event = existing
         if purpose and event and event.get("text") and not event.get("quiet"):
             self._push_background(event)
         # the turn is done: its texts go to the account's other devices in a moment
@@ -1472,6 +1541,7 @@ class MuseService:
         tool = self.browser
         if tool is not None:
             tool.on_frame = self.ui.on_browser_frame
+            tool.download_files = self.workspace_files
             tool.link = self.phone
 
     def browser_backend(self) -> str:
@@ -1620,20 +1690,73 @@ class MuseService:
 
     # ---------------------------------------------------------- durable scheduled work
     def _queue_delivery(self, delivery: Delivery) -> None:
+        thread = self.threads.get(delivery.thread)
+        if thread is None or thread.device or thread.main_of:
+            # Never hand off to the Hub or move private context to another conversation.
+            self._discard_delivery(delivery.id)
+            self.ui.emit(
+                {
+                    "thread": thread.id if thread and not thread.main_of else MAIN_THREAD,
+                    "type": "notice",
+                    "level": "warning",
+                    "text": "A scheduled run was skipped because its original local chat is unavailable.",
+                }
+            )
+            return
         self.send(
-            delivery.thread if delivery.thread in self.threads else MAIN_THREAD,
+            thread.id,
             delivery.text,
             source=delivery.kind,
             label=delivery.label,
             delivery=delivery.id,
         )
 
-    def _recover_deliveries(self) -> None:
-        """Finish source acknowledgements, then replay work claimed before a crash."""
-        for delivery in self.deliveries.unfinalized():
+    def _delivery_still_due(self, delivery: Delivery) -> bool:
+        # A cancellation or a changed cadence while queued is not permission to act.
+        if delivery.kind == "reminder":
+            reminder = self.app.reminders.get(delivery.source_id)
+            return bool(
+                reminder
+                and reminder.status == "active"
+                and reminder.next_at == delivery.occurrence
+                and reminder.thread == delivery.thread
+            )
+        if delivery.kind == "trigger":
+            trigger = self.app.triggers.get(delivery.source_id)
+            return bool(
+                trigger
+                and trigger.status == "active"
+                and trigger.thread == delivery.thread
+                and not self.app.triggers.has_fired(delivery.source_id, delivery.occurrence)
+            )
+        if delivery.kind in ("goal", "goal_check"):
+            goal = self.app.goals.get(delivery.source_id)
+            return bool(
+                goal
+                and goal.status == "active"
+                and (
+                    delivery.kind == "goal"
+                    or not goal.next_check_in
+                    or goal.next_check_in == delivery.occurrence
+                )
+            )
+        return False
+
+    def _discard_thread_queue(self, thread: Thread) -> None:
+        while not thread.inbox.empty():
+            item = thread.inbox.get_nowait()
+            if isinstance(item, Incoming) and item.delivery:
+                self._discard_delivery(item.delivery)
+
+    def _discard_delivery(self, delivery_id: str) -> None:
+        delivery = self.deliveries.discard(delivery_id)
+        if delivery is not None:
             self._finalize_delivery(delivery)
-        for delivery in self.deliveries.pending():
-            self._queue_delivery(delivery)
+
+    def _interrupt_delivery(self, delivery_id: str) -> None:
+        delivery = self.deliveries.interrupt(delivery_id)
+        if delivery is not None:
+            self._finalize_delivery(delivery)
 
     def _complete_delivery(self, delivery_id: str) -> None:
         delivery = self.deliveries.complete(delivery_id)
@@ -1641,15 +1764,49 @@ class MuseService:
             self._finalize_delivery(delivery)
 
     def _finalize_delivery(self, delivery: Delivery) -> None:
+        began = delivery.status != "cancelled"
         if delivery.kind == "reminder":
-            self.app.reminders.mark_fired(delivery.source_id)
+            self.app.reminders.mark_fired(
+                delivery.source_id, occurrence=delivery.occurrence, began=began
+            )
             self.bus.publish({"kind": "reminders"})
         elif delivery.kind == "goal_check":
-            self.app.goals.mark_checked_in(delivery.source_id)
+            self.app.goals.mark_checked_in(delivery.source_id, occurrence=delivery.occurrence)
+            self.bus.publish({"kind": "goals"})
         elif delivery.kind == "trigger":
-            self.app.triggers.mark_fired(delivery.source_id, delivery.occurrence)
+            self.app.triggers.mark_fired(delivery.source_id, delivery.occurrence, began=began)
             self.bus.publish({"kind": "triggers"})
+        elif delivery.kind == "goal" and delivery.status == "indeterminate":
+            self.app.goals.pause_active(delivery.source_id)
+            self.bus.publish({"kind": "goals"})
+        if delivery.status == "indeterminate":
+            self._notice_interrupted_delivery(delivery)
         self.deliveries.finalized(delivery.id)
+
+    def _notice_interrupted_delivery(self, delivery: Delivery) -> None:
+        thread = self.threads.get(delivery.thread)
+        if thread is None or thread.device or thread.main_of:
+            logger.warning(
+                "Scheduled run {} has no confirmed result. Check for effects before retrying.",
+                delivery.id,
+            )
+            return
+        notice_id = f"interrupted_{delivery.id}"
+        if thread.timeline.get(notice_id) is None:
+            self.ui.emit(
+                {
+                    "id": notice_id,
+                    "type": "notice",
+                    "level": "warning",
+                    "thread": thread.id,
+                    "source": delivery.kind,
+                    "delivery_id": delivery.id,
+                    "outcome": "indeterminate",
+                    "text": "A scheduled run stopped without a confirmed result. It was not run again. "
+                    "Check for effects before trying again.",
+                }
+            )
+            thread.timeline.flush()
 
     def _claim_delivery(
         self,
@@ -1829,7 +1986,7 @@ class MuseService:
             raise KeyError(reminder_id)
         if item.status != "active":
             raise ValueError(f"reminder is {item.status}")
-        thread = item.thread if item.thread in self.threads else MAIN_THREAD
+        thread = item.thread
         now = datetime.now().astimezone().strftime("%A, %Y-%m-%d %H:%M")
         template = prompts.REMINDER_PROMPT if item.kind == "remind" else prompts.ROUTINE_PROMPT
         label = ("Reminder: " if item.kind == "remind" else "Routine: ") + _short(item.text)
@@ -1916,7 +2073,7 @@ class MuseService:
         if item.status != "active":
             raise ValueError(f"trigger is {item.status}")
         occurrence = key or new_id()
-        thread = item.thread if item.thread in self.threads else MAIN_THREAD
+        thread = item.thread
         now = datetime.now().astimezone().strftime("%A, %Y-%m-%d %H:%M")
         prefix = {
             "mail": "New mail: ",
@@ -1926,10 +2083,6 @@ class MuseService:
         }[item.kind]
         context = context.strip()[:6000]
         block = f"{_fence(context)}\n{context}\n{_fence(context)}\n\n" if context else ""
-        if item.kind != "hook":
-            # the mail or the event is the user's private data: from here on, sending
-            # anything to a host that is not allowlisted is an approval
-            self.app.sentinel.taint(thread)
         delivery = self._claim_delivery(
             f"trigger:{item.id}:{occurrence}",
             kind="trigger",
@@ -2589,27 +2742,16 @@ class MuseService:
 
     # ------------------------------------------------------------------ files / artifacts
     def workspace(self) -> Path:
-        return self.settings.agent.workspace.resolve()
+        return self.workspace_files.root
 
     def resolve_workspace_path(self, rel: str) -> Path:
-        ws = self.workspace()
-        target = (ws / rel).resolve()
-        if target != ws and ws not in target.parents:
-            raise PermissionError("path outside the workspace")
-        return target
+        """An existing, app-visible file, named relative to the workspace."""
+        return self.workspace_files.file(rel)[0]
 
     def list_files(self, limit: int = 200) -> list[dict[str, Any]]:
         ws = self.workspace()
         out: list[dict[str, Any]] = []
-        if not ws.exists():
-            return out
-        for p in ws.rglob("*"):
-            if not p.is_file() or any(part.startswith(".") for part in p.relative_to(ws).parts):
-                continue
-            try:
-                st = p.stat()
-            except OSError:
-                continue
+        for p, st in self.workspace_files.iter_files():
             out.append(
                 {
                     "path": p.relative_to(ws).as_posix(),

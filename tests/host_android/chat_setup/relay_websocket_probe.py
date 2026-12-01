@@ -104,8 +104,17 @@ def probe() -> bool:
                     "body": {"text": "old synthetic answer"},
                 }
             )
+            target.send_json(
+                {
+                    "type": "result",
+                    "id": replacement["id"],
+                    "ok": True,
+                    "body": {"text": "new synthetic answer"},
+                }
+            )
             received = new.receive_json()
-            return received.get("body", {}).get("text") == "old synthetic answer"
+            assert received["id"] == frame["id"] and received["type"] == "result"
+            return received.get("body", {}).get("text") != "new synthetic answer"
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 package com.openminis.app.scheduled
 
+import ai.tama.scheduled.TestRoutineCostHandoff // nanoMuse
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -10,9 +11,14 @@ import com.openminis.app.R // nanoMuse
 import com.openminis.app.debug.HeadlessChatRunner
 import com.openminis.app.logging.AppLogger
 import com.openminis.app.service.AgentForegroundService
+import io.github.nanomuse.chat.RoutineWakes
+import io.github.nanomuse.feed.FeedFlow
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -64,15 +70,20 @@ object ScheduledAgentRunner {
      *   alarm was armed for, recorded on the run so the history can show
      *   which of the task's times it belongs to. Null for runs started by
      *   hand (Run now, the CLI), which belong to no scheduled time.
-     * @return the session id once the action has been DISPATCHED (resolved +
-     *   prompt sent), or null when the runner couldn't even start (no provider,
-     *   target chat gone, MinisApp not initialized).
+     * @param fromAlarm nanoMuse: identifies unattended receiver deliveries, even
+     *   if an older alarm provided no [firedTriggerAtMs]. Only Test checks policy
+     *   changes during this handoff.
+     * @return the resolved session id, or null when the runner couldn't even
+     *   start (no provider, target chat gone, MinisApp not initialized). When
+     *   not waiting, this acknowledges the handoff to the worker, not a prompt
+     *   reaching the chat or a request reaching the provider.
      */
     suspend fun run(
         context: Context,
         task: ScheduledTask,
         waitForCompletion: Boolean = true,
         firedTriggerAtMs: Long? = null,
+        fromAlarm: Boolean = false, // nanoMuse
     ): String? {
         // [T-android-scheduled-lateinit-crash-156] `as? MinisApp` only rules out
         // a null / wrong-type Application — it does NOT mean the Application is
@@ -103,6 +114,9 @@ object ScheduledAgentRunner {
             return null
         }
 
+        // nanoMuse: this alarm cannot borrow fresh consent while waiting for a chat.
+        val costHandoff = TestRoutineCostHandoff.capture(fromAlarm)
+
         // Kick the FGS so the agent loop survives Doze / screen-off. The
         // existing service is idempotent and reused by chat UI; we pass a
         // generic status string so it shows up in the ongoing notification.
@@ -122,34 +136,52 @@ object ScheduledAgentRunner {
                 "mode=${task.targetMode.encode()} session=$sessionId wait=$waitForCompletion",
         )
 
-        if (waitForCompletion) {
-            val result = dispatch(app, task, sessionId, wait = true)
-            val preview = (result.responseText ?: "").take(200).ifBlank { "(no response)" }
-            val ok = result.status != "Error" && result.status != "Timeout"
+        // nanoMuse: both callers commit the same result. Test alarms need a terminal
+        // reply; worker handoff, chat admission and idle are not success.
+        val verified = costHandoff != null
+        val replay = task.targetMode is ScheduledTargetMode.RerunMessage
+        suspend fun completeRun() {
+            val result = dispatch(app, task, sessionId, firedTriggerAtMs, costHandoff)
+            val ok = if (verified) {
+                result.status == "Completed" && !result.responseText.isNullOrBlank()
+            } else {
+                result.status != "Error" && result.status != "Timeout"
+            }
+            val preview = result.responseText.orEmpty().take(200).ifBlank {
+                when {
+                    !verified -> "(no response)"
+                    result.status == "Cancelled" -> app.getString(R.string.nm_coding_stopped)
+                    else -> app.getString(R.string.scheduled_task_run_now_failed)
+                }
+            }
             // nanoMuse: [GH#557] scheduledForMs carries the armed trigger through.
             ScheduledTaskManager(app).markFired(
                 task.id, sessionId, preview, ok = ok, scheduledForMs = firedTriggerAtMs,
             )
-            postCompletionNotification(app, task, sessionId, preview)
+            // nanoMuse: only this new prompt's verified reply can write its feed posts and provide a notice.
+            // Feed writes are a separate effect, never proof that the agent loop completed.
+            if (verified && ok && !replay) {
+                try {
+                    if (FeedFlow.afterAlarmPrompt(app, task, sessionId, checkNotNull(result.responseText))) return
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLogger.warning(TAG, "task ${task.id}: feed completion hook failed (${e.javaClass.simpleName})")
+                }
+            }
+            postCompletionNotification(app, task, sessionId, preview, allowFeedNotice = !verified)
+        }
+        if (waitForCompletion) {
+            completeRun()
             return sessionId
         }
 
-        // Fire-and-forget: the session is resolved and the FGS is up, so the
-        // task HAS started. Run the actual dispatch + completion entirely off
-        // the app scope (wait=true so we still mark-fired + notify when it
-        // finishes), and return the session id immediately so the UI can show
-        // "task started" without blocking on the agent loop. Leaving the editor
-        // can't cancel it because bgScope outlives the screen.
-        bgScope.launch {
-            val result = dispatch(app, task, sessionId, wait = true)
-            val preview = (result.responseText ?: "").take(200).ifBlank { "(no response)" }
-            val ok = result.status != "Error" && result.status != "Timeout"
-            // nanoMuse: [GH#557] scheduledForMs carries the armed trigger through.
-            ScheduledTaskManager(app).markFired(
-                task.id, sessionId, preview, ok = ok, scheduledForMs = firedTriggerAtMs,
-            )
-            postCompletionNotification(app, task, sessionId, preview)
-        }
+        // Fire-and-forget: the session is resolved and we've requested the
+        // FGS. Run dispatch and completion on the app scope and return the
+        // session immediately. It can still fail the dispatch checks below.
+        // Leaving the editor can't cancel the worker, which outlives the screen.
+        // nanoMuse: carry the original witness, not a new grant on this worker.
+        bgScope.launch { completeRun() }
         return sessionId
     }
 
@@ -167,39 +199,55 @@ object ScheduledAgentRunner {
         app: MinisApp,
         task: ScheduledTask,
         sessionId: String,
-        wait: Boolean,
-    ): HeadlessChatRunner.PromptResult = runCatching {
-        val mode = task.targetMode
-        if (mode is ScheduledTargetMode.RerunMessage) {
-            HeadlessChatRunner.retry(
-                context = app,
-                sessionId = sessionId,
-                messageId = mode.messageId,
-                wait = wait,
-                timeoutMs = RUN_TIMEOUT_MS,
-            )
-        } else {
-            // nanoMuse: the row this sends is the routine's, not the person's: the chat draws it as
-            // a quiet line and the model is told so for this one turn (RoutineWakes).
-            io.github.nanomuse.chat.RoutineWakes.arm(app, sessionId, task.label)
-            HeadlessChatRunner.prompt(
-                context = app,
-                sessionId = sessionId,
-                text = task.prompt,
-                attachments = emptyList(),
-                thinkingLevel = null,
-                wait = wait,
-                timeoutMs = RUN_TIMEOUT_MS,
-            )
+        firedTriggerAtMs: Long?,
+        costHandoff: TestRoutineCostHandoff?,
+    ): HeadlessChatRunner.PromptResult {
+        val checkCost = costHandoff?.let { it::requireCurrent }
+        return runCatching {
+            if (checkCost != null) {
+                currentCoroutineContext().ensureActive()
+                checkCost()
+            }
+            val mode = task.targetMode
+            if (mode is ScheduledTargetMode.RerunMessage) {
+                HeadlessChatRunner.retry(
+                    context = app,
+                    sessionId = sessionId,
+                    messageId = mode.messageId,
+                    wait = true,
+                    timeoutMs = RUN_TIMEOUT_MS,
+                    beforeDispatch = checkCost, // nanoMuse: guard the retry before it rewinds the chat.
+                    verifyAlarmRetry = checkCost != null, // nanoMuse: only an unattended Test retry.
+                )
+            } else {
+                // nanoMuse: the verified lane never puts a wake in the session's pending slot.
+                if (checkCost == null) RoutineWakes.arm(app, sessionId, task.label)
+                HeadlessChatRunner.prompt(
+                    context = app,
+                    sessionId = sessionId,
+                    text = task.prompt,
+                    attachments = emptyList(),
+                    thinkingLevel = null,
+                    wait = true,
+                    timeoutMs = RUN_TIMEOUT_MS,
+                    beforeDispatch = checkCost,
+                    alarmWake = costHandoff?.let { RoutineWakes.wake(task.label, firedTriggerAtMs) },
+                )
+            }
+        }.getOrElse { t ->
+            if (checkCost != null && t is CancellationException) throw t
+            if (t is TestRoutineCostHandoff.Changed) {
+                AppLogger.info(TAG, "task ${task.id} blocked before chat handoff: cost policy changed")
+                HeadlessChatRunner.PromptResult("Error", app.getString(R.string.nm_model_cost_blocked), false)
+            } else {
+                AppLogger.error(TAG, "task ${task.id} dispatch failed: ${t.message}")
+                HeadlessChatRunner.PromptResult("Error", "Error: ${t.message}", false)
+            }
+        }.also { result ->
+            // nanoMuse: legacy cleanup only; a verified run cannot disarm another turn's wake.
+            if (result.status == "Error" && checkCost == null) RoutineWakes.disarm(sessionId)
         }
-    }.getOrElse { t ->
-        AppLogger.error(TAG, "task ${task.id} dispatch failed: ${t.message}")
-        HeadlessChatRunner.PromptResult(
-            status = "Error",
-            responseText = "Error: ${t.message}",
-            timedOut = false,
-        )
-    }.also { if (it.status == "Error") io.github.nanomuse.chat.RoutineWakes.disarm(sessionId) } // nanoMuse: a prompt that never went out leaves no mark
+    }
 
     private suspend fun resolveSessionId(app: MinisApp, task: ScheduledTask): String? {
         return when (val mode = task.targetMode) {
@@ -311,9 +359,11 @@ object ScheduledAgentRunner {
         task: ScheduledTask,
         sessionId: String,
         preview: String,
+        allowFeedNotice: Boolean,
     ) {
         // nanoMuse: the feed's routine tells of its posts itself (and opens the Feed, not a chat).
-        if (io.github.nanomuse.feed.FeedFlow.notifyIfFeed(context, task)) return
+        // The verified lane must never consult or consume the legacy session-wide notice.
+        if (allowFeedNotice && FeedFlow.notifyIfFeed(context, task)) return
         val deepLink = Uri.parse("minis://session/$sessionId")
         // nanoMuse: to MainActivity by name; the manifest no longer registers the `minis` scheme
         val openIntent: Intent = io.github.nanomuse.deeplink.OwnScheme.intent(context, deepLink, flags = 0)
@@ -339,7 +389,11 @@ object ScheduledAgentRunner {
         try {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE)
                 as android.app.NotificationManager
-            nm.notify(notificationId, notification)
+            // nanoMuse: the legacy numeric id may collide across distinct routines. The
+            // Test tag keeps replacement local to the same routine and leaves Normal alone.
+            if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") {
+                nm.notify("tama-routine:${task.id}", notificationId, notification)
+            } else nm.notify(notificationId, notification)
         } catch (e: SecurityException) {
             AppLogger.warning(TAG, "POST_NOTIFICATIONS denied — completion notice suppressed")
         }

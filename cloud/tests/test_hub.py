@@ -86,19 +86,20 @@ def test_two_devices_route_calls_and_results(client):
         # phone → pc: a call, progress, then the result; each lands on the right side.
         phone.send_json({"type": "call", "id": "c1", "to": "pc-1", "action": "shell", "args": {"command": "uname"}})
         call = pc.receive_json()
+        assert call["id"] != "c1"
         assert call == {
             "type": "call",
-            "id": "c1",
+            "id": call["id"],
             "from": {"id": "phone-1", "name": "Pixel", "kind": "phone"},
             "action": "shell",
             "args": {"command": "uname"},
         }
-        pc.send_json({"type": "event", "id": "c1", "body": {"stage": "running"}})
+        pc.send_json({"type": "event", "id": call["id"], "body": {"stage": "running"}})
         ev = phone.receive_json()
-        assert ev["type"] == "event" and ev["body"] == {"stage": "running"} and ev["from"]["id"] == "pc-1"
-        pc.send_json({"type": "result", "id": "c1", "ok": True, "body": {"stdout": "Linux\n", "exit_code": 0}})
+        assert ev["type"] == "event" and ev["id"] == "c1" and ev["body"] == {"stage": "running"} and ev["from"]["id"] == "pc-1"
+        pc.send_json({"type": "result", "id": call["id"], "ok": True, "body": {"stdout": "Linux\n", "exit_code": 0}})
         res = phone.receive_json()
-        assert res["type"] == "result" and res["ok"] is True and res["body"]["stdout"] == "Linux\n"
+        assert res["type"] == "result" and res["id"] == "c1" and res["ok"] is True and res["body"]["stdout"] == "Linux\n"
 
         # A result for a call that is not pending is refused, once, to its sender.
         pc.send_json({"type": "result", "id": "c1", "ok": True, "body": {}})
@@ -106,10 +107,11 @@ def test_two_devices_route_calls_and_results(client):
 
         # pc → phone works the same way.
         pc.send_json({"type": "call", "id": "c2", "to": "phone-1", "action": "notify", "args": {"text": "hi"}})
-        assert phone.receive_json()["action"] == "notify"
-        phone.send_json({"type": "result", "id": "c2", "ok": False, "error": "denied", "message": "no"})
+        notice = phone.receive_json()
+        assert notice["action"] == "notify"
+        phone.send_json({"type": "result", "id": notice["id"], "ok": False, "error": "denied", "message": "no"})
         r2 = pc.receive_json()
-        assert r2["ok"] is False and r2["error"] == "denied"
+        assert r2["id"] == "c2" and r2["ok"] is False and r2["error"] == "denied"
 
         # Calling yourself, or a device that is not there.
         pc.send_json({"type": "call", "id": "c3", "to": "pc-1", "action": "info", "args": {}})
@@ -167,7 +169,8 @@ def test_a_lone_pending_call_times_out_on_the_callers_ping(client):
         pc.receive_json()
         phone.receive_json()  # devices: pc joined
         phone.send_json({"type": "call", "id": "c1", "to": "pc-1", "action": "shell", "args": {"command": "sleep"}})
-        assert pc.receive_json()["action"] == "shell"
+        task = pc.receive_json()
+        assert task["action"] == "shell"
         hub = client.app.state.hub
         assert ("hub", "c1") not in hub.pending and len(hub.pending) == 1
         # a ping while the call is young: a pong and nothing else
@@ -182,7 +185,7 @@ def test_a_lone_pending_call_times_out_on_the_callers_ping(client):
         assert err == {"type": "error", "id": "c1", "code": "timeout", "message": "the device did not answer in time"}
         assert not hub.pending
         # a late result from the target is an unknown call now
-        pc.send_json({"type": "result", "id": "c1", "ok": True, "body": {}})
+        pc.send_json({"type": "result", "id": task["id"], "ok": True, "body": {}})
         assert pc.receive_json()["code"] == "unknown_call"
 
         # A recovery query is a new Hub call. It is independent of the expired
@@ -192,7 +195,7 @@ def test_a_lone_pending_call_times_out_on_the_callers_ping(client):
         query = pc.receive_json()
         assert query["action"] == "task.status" and query["args"] == ids
         recovered = {"state": "completed", "text": "result from the target journal"}
-        pc.send_json({"type": "result", "id": "status", "ok": True, "body": recovered})
+        pc.send_json({"type": "result", "id": query["id"], "ok": True, "body": recovered})
         assert phone.receive_json()["body"] == recovered
 
 
@@ -215,8 +218,9 @@ def test_web_tab_authenticates_in_hello_and_cannot_be_called(client):
         assert pc.receive_json()["code"] == "not_controllable"
 
         web.send_json({"type": "call", "id": "t1", "to": "pc-1", "action": "task", "args": {"text": "open the calendar"}})
-        assert pc.receive_json()["args"] == {"text": "open the calendar"}
-        pc.send_json({"type": "result", "id": "t1", "ok": True, "body": {"text": "done"}})
+        task = pc.receive_json()
+        assert task["args"] == {"text": "open the calendar"}
+        pc.send_json({"type": "result", "id": task["id"], "ok": True, "body": {"text": "done"}})
         assert web.receive_json()["body"] == {"text": "done"}
 
     # Browser tabs are not remembered.
@@ -376,17 +380,159 @@ def test_a_call_id_still_waiting_is_not_taken_twice(client):
         pc.receive_json()
         phone.receive_json()
         phone.send_json({"type": "call", "id": "c1", "to": "pc-1", "action": "info", "args": {}})
-        assert pc.receive_json()["id"] == "c1"
+        original = pc.receive_json()
+        assert original["id"] != "c1"
         phone.send_json({"type": "call", "id": "c1", "to": "pc-1", "action": "shell", "args": {"command": "rm"}})
         dup = phone.receive_json()
         assert dup["type"] == "error" and dup["code"] == "duplicate_call" and dup["id"] == "c1"
         # the first call is still the one waiting: its answer reaches the phone
-        pc.send_json({"type": "result", "id": "c1", "ok": True, "body": {"os": "linux"}})
+        pc.send_json({"type": "result", "id": original["id"], "ok": True, "body": {"os": "linux"}})
         res = phone.receive_json()
         assert res["type"] == "result" and res["body"] == {"os": "linux"}
         # and once it is answered the id is free again
         phone.send_json({"type": "call", "id": "c1", "to": "pc-1", "action": "info", "args": {}})
-        assert pc.receive_json()["action"] == "info"
+        replacement = pc.receive_json()
+        assert replacement["action"] == "info" and replacement["id"] != original["id"]
+
+
+def _arrive(ws, kind, ident):
+    ws.send_json(hello(kind, ident, "Synthetic device"))
+    assert ws.receive_json()["type"] == "welcome"
+    assert ws.receive_json()["type"] == "devices"
+
+
+def _task_frame(call_id):
+    return {"type": "call", "id": call_id, "to": "qa-phone", "action": "task", "args": {"text": "Synthetic task"}}
+
+
+def _stop_frame(call_id, reference):
+    return {"type": "call", "id": call_id, "to": "qa-phone", "action": "stop", "args": {"call": reference}}
+
+
+def test_exact_stop_is_sender_bound_and_keeps_the_original_after_timeout(client, monkeypatch):
+    from nanomuse_cloud import hub as hub_mod
+
+    key = sign_up(client, "hub-qa@example.test")
+    target_key = sign_up(client, "hub-qa@example.test")
+    other_key = sign_up(client, "hub-qa@example.test")
+    with connect(client, key) as caller, connect(client, target_key) as target, connect(client, other_key) as other:
+        _arrive(caller, "computer", "qa-caller")
+        _arrive(target, "phone", "qa-phone")
+        assert caller.receive_json()["type"] == "devices"
+        _arrive(other, "computer", "qa-other")
+        assert caller.receive_json()["type"] == target.receive_json()["type"] == "devices"
+        clock = 1_000
+        monkeypatch.setattr(hub_mod, "now", lambda: clock)
+        caller.send_json(_task_frame("task-id"))
+        task = target.receive_json()
+        assert task["from"]["id"] == "qa-caller" and task["action"] == "task"
+
+        clock = next(iter(client.app.state.hub.pending.values())).started + hub_mod.CALL_TTL_S + 1
+        caller.send_json({"type": "ping"})
+        assert caller.receive_json()["type"] == "pong"
+        assert caller.receive_json()["code"] == "timeout"
+        assert not client.app.state.hub.replies
+
+        other.send_json(_stop_frame("other-stop", "task-id"))
+        assert other.receive_json()["body"] == {"stopped": False}
+        caller.send_json(_task_frame("task-id"))
+        assert caller.receive_json()["code"] == "duplicate_call"
+        stop = _stop_frame("own-stop", "task-id")
+        stop["args"]["conversation"] = "not-an-exact-selector"
+        caller.send_json(stop)
+        received = target.receive_json()
+        assert received["type"] == "call" and received["action"] == "stop"
+        assert received["args"] == {"call": task["id"]}
+        target.send_json({"type": "result", "id": received["id"], "ok": True, "body": {"stopped": True}})
+        assert caller.receive_json()["id"] == "own-stop"
+
+        # Stable turn IDs aren't transport IDs and must still be relayed unchanged.
+        stable = {"conversation": "qa-chat", "turn_id": "qa-turn"}
+        caller.send_json({**stop, "id": "stable-stop", "args": stable})
+        assert target.receive_json()["args"] == stable
+
+
+def test_target_socket_replacement_retires_calls_without_binding_stop_to_the_new_socket(client):
+    key = sign_up(client, "hub-qa@example.test")
+    target_key = sign_up(client, "hub-qa@example.test")
+    with connect(client, key) as caller, connect(client, target_key) as target:
+        _arrive(caller, "computer", "qa-caller")
+        _arrive(target, "phone", "qa-phone")
+        assert caller.receive_json()["type"] == "devices"
+        caller.send_json(_task_frame("old-task"))
+        prior = target.receive_json()
+        with connect(client, target_key) as replacement:
+            _arrive(replacement, "phone", "qa-phone")
+            failure = caller.receive_json()
+            assert failure["code"] == "device_offline" and failure["id"] == "old-task"
+            assert caller.receive_json()["type"] == "devices"
+            caller.send_json(_stop_frame("old-stop", "old-task"))
+            assert caller.receive_json()["body"] == {"stopped": False}
+            caller.send_json(_task_frame("new-task"))
+            current = replacement.receive_json()
+            assert current["action"] == "task" and current["id"] != prior["id"]
+            replacement.send_json({"type": "result", "id": current["id"], "ok": True, "body": {}})
+            assert caller.receive_json()["id"] == "new-task"
+
+
+def test_completed_task_id_is_not_reused_for_a_new_exact_stop_on_the_same_socket(client, monkeypatch):
+    from nanomuse_cloud import hub as hub_mod
+
+    monkeypatch.setattr(hub_mod, "MAX_TASK_IDS_PER_CONNECTION", 1)
+    key = sign_up(client, "hub-qa@example.test")
+    target_key = sign_up(client, "hub-qa@example.test")
+    with connect(client, key) as caller, connect(client, target_key) as target:
+        _arrive(caller, "computer", "qa-caller")
+        _arrive(target, "phone", "qa-phone")
+        assert caller.receive_json()["type"] == "devices"
+        caller.send_json(_task_frame("old-task"))
+        completed = target.receive_json()
+        target.send_json({"type": "result", "id": completed["id"], "ok": True, "body": {}})
+        assert caller.receive_json()["id"] == "old-task"
+        caller.send_json(_stop_frame("old-stop", "old-task"))
+        assert caller.receive_json()["body"] == {"stopped": False}
+        caller.send_json(_task_frame("old-task"))
+        assert caller.receive_json()["code"] == "duplicate_call"
+        caller.send_json(_task_frame("another-task"))
+        assert caller.receive_json()["code"] == "busy"
+        caller.send_json({**_task_frame("info"), "action": "info", "args": {}})
+        assert target.receive_json()["action"] == "info"
+
+
+def test_two_accounts_can_use_the_same_local_ids_independently(client):
+    a = sign_up(client, "account-one@example.test")
+    a_target = sign_up(client, "account-one@example.test")
+    b = sign_up(client, "account-two@example.test")
+    b_target = sign_up(client, "account-two@example.test")
+    with (
+        connect(client, a) as first,
+        connect(client, a_target) as phone_a,
+        connect(client, b) as second,
+        connect(client, b_target) as phone_b,
+    ):
+        for caller, target in ((first, phone_a), (second, phone_b)):
+            _arrive(caller, "computer", "qa-caller")
+            _arrive(target, "phone", "qa-phone")
+            assert caller.receive_json()["type"] == "devices"
+            request = {**_task_frame("shared-id"), "action": "info", "args": {}}
+            caller.send_json(request)
+        one = phone_a.receive_json()
+        two = phone_b.receive_json()
+        assert one["id"] != two["id"] and one["action"] == two["action"] == "info"
+        for target, call, label in ((phone_b, two, "fixture-two"), (phone_a, one, "fixture-one")):
+            target.send_json({"type": "result", "id": call["id"], "ok": True, "body": {"label": label}})
+        for caller, expected in ((first, "fixture-one"), (second, "fixture-two")):
+            reply = caller.receive_json()
+            assert reply["id"] == "shared-id" and reply["body"] == {"label": expected}
+
+
+def test_overlong_call_id_is_not_accepted_or_echoed(client):
+    key = sign_up(client, "hub-qa@example.test")
+    with connect(client, key) as caller:
+        _arrive(caller, "computer", "qa-caller")
+        caller.send_json(_task_frame("a" * 129))
+        rejected = caller.receive_json()
+        assert rejected["code"] == "bad_frame" and "id" not in rejected
 
 
 def test_device_credentials_are_bound_and_older_keys_cannot_claim_them(client):

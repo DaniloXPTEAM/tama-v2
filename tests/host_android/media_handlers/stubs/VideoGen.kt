@@ -7,6 +7,7 @@ object VideoGen {
  data class Endpoint(val instance:ProviderInstance, val apiKey:String, val model:String) {
   val instanceId get() = instance.id
   val label get() = instance.label
+  val host get() = instance.effectiveBaseURL.orEmpty()
  }
  suspend fun imageToVideo(endpoint:Endpoint, reference:Bitmap, prompt:String, seconds:Int, beforeRequest:()->Unit, onPossibleTaskSubmission:()->Unit):ByteArray = error("not used by host test")
  suspend fun textToVideo(endpoint:Endpoint, prompt:String, seconds:Int, ratio:String, beforeRequest:()->Unit, onPossibleTaskSubmission:()->Unit):ByteArray = error("not used by host test")

@@ -145,6 +145,13 @@ fun ProviderDetailScreen(
     var customUserAgent by remember { mutableStateOf(instance.customUserAgent ?: "") }
 
     val entries = providerRepository.entriesFor(instanceId)
+    val nmHasOwnKey = storedKey.isNotBlank() && providerRepository.tamaOwnApiKey(instance) != null
+    val nmLimits by providerRepository.tamaZeroSpendLimits.collectAsState()
+    val nmZeroLimit = nmHasOwnKey && nmLimits.containsKey(instanceId) && providerRepository.tamaZeroSpendLimit(instance)
+    val nmOnlyFree = nmHasOwnKey && (instance.tamaImportFreeOnly || nmZeroLimit)
+    val nmImportStatuses by providerRepository.nmFreeImportStatus.collectAsState()
+    val nmFreeEvidence by providerRepository.tamaFreeEvidence.collectAsState()
+    val nmImportStatus = nmImportStatuses[instanceId]
     var isRefreshing by remember { mutableStateOf(false) }
 
     val exportContext = androidx.compose.ui.platform.LocalContext.current
@@ -230,6 +237,12 @@ fun ProviderDetailScreen(
         // ─── Credential / API Key ───────────────────────────────────
         val isOAuthProvider =
             instance.credentialType == com.openminis.app.data.model.ProviderCredential.oauth
+        // nanoMuse: review the saved route; editing the field does not change the live route yet.
+        val nmLiveDestination = if (!nmParallel || isOAuthProvider) null else if (instance.azureMode) instance.customBaseURL
+            else ai.tama.providers.ProviderEndpoints.factoryBase(instance.providerType, instance.customBaseURL, instance.appendV1Suffix)
+        val nmReviewedKey = if (isEditingKey) editKeyValue else storedKey
+        val nmDestinationAllowed = if (nmParallel && !isOAuthProvider)
+            ai.tama.providers.KeyDestinationReview(nmReviewedKey, nmLiveDestination) else true
         SettingsSection(
             header = if (isOAuthProvider) stringResource(R.string.add_provider_credential) else stringResource(R.string.provider_list_api_key),
             footer = if (isOAuthProvider) {
@@ -263,14 +276,17 @@ fun ProviderDetailScreen(
                             keyVisible = false
                         },
                         onSave = {
+                            if (nmParallel && (!nmDestinationAllowed ||
+                                    !ai.tama.providers.KeyDestinationGuard.permits(editKeyValue, nmLiveDestination))) return@ApiKeyCredentialBlock
                             val nmFirstKey = storedKey.isBlank() && editKeyValue.isNotBlank() // nanoMuse
-                            val saved = if (nmParallel) providerRepository.saveApiKeyChecked(instanceId, editKeyValue)
+                            val savedValue = if (nmParallel) editKeyValue.trim() else editKeyValue
+                            val saved = if (nmParallel) providerRepository.saveApiKeyChecked(instanceId, savedValue)
                                 else { providerRepository.saveApiKey(instanceId, editKeyValue); true }
                             keySaveFailed = !saved
                             if (saved) {
                                 // [T-android-provider-apikey-save-stale] Reflect the
                                 // just-saved value without re-reading async prefs.
-                                storedKey = editKeyValue
+                                storedKey = savedValue
                                 AppLogger.info(TAG, "Saved API key for ${instance.id}")
                                 isEditingKey = false
                                 editKeyValue = ""
@@ -286,19 +302,82 @@ fun ProviderDetailScreen(
             }
         }
 
-        // nanoMuse: changing this preference is additive and never deletes
-        // existing entries or group members. Cloud has its own account menu.
-        if (nmParallel && io.github.nanomuse.cloud.NanoMuseCloud.instance(exportContext)?.id != instanceId) {
-            val statuses by providerRepository.nmFreeImportStatus.collectAsState()
+        // nanoMuse: the saved route can be checked here as well as on the add form.
+        // An Azure route is not the Agnes bearer-key integration, even if its URL was pasted here.
+        val nmAzureAgnes = instance.azureMode && ai.tama.providers.ProviderEndpoints.isAgnesBase(nmLiveDestination)
+        if (nmHasOwnKey && !isEditingKey && !nmAzureAgnes) {
+            val snapshot = providerRepository.nmOAuthKeySnapshot(instanceId)
+            val version = snapshot.version
+            val route = ai.tama.router.AutoModelStore.routeFingerprint(instance)
+            ai.tama.providers.KeyProbeSection(
+                instance.providerType, storedKey, nmLiveDestination,
+                nmDestinationAllowed && snapshot.key == storedKey, version,
+                current = {
+                    providerRepository.instance(instanceId)?.let { live ->
+                        ai.tama.router.AutoModelStore.routeFingerprint(live) == route
+                    } == true && providerRepository.nmOAuthKeyStillCurrent(snapshot)
+                },
+                check = { plan, key ->
+                    if (plan.groqModelList) providerRepository.tamaCheckSavedGroqKey(instance, snapshot)
+                    else ai.tama.providers.KeyProbe.check(plan, key)
+                },
+            ) { result ->
+                val isZero = result?.zeroSpendLimit
+                if (isZero != null && providerRepository.tamaRecordZeroSpendLimit(instanceId, version, isZero) &&
+                    isZero && providerRepository.tamaEligibleFreeModelIds(instanceId) == null) {
+                    providerRepository.refreshModelsInBackground(instance)
+                }
+            }
+        }
+
+        // nanoMuse: one per-key choice, no deletion and no changes to spending permissions.
+        val nmHasFreeCatalogue = providerRepository.tamaHasFreeCatalogue(instance)
+        if (nmParallel && !isOAuthProvider && instance.id != io.github.nanomuse.cloud.NanoMuseCloud.instance(exportContext)?.id) {
             ai.tama.providers.FreeModelImportSection(
                 type = instance.providerType,
-                checked = instance.tamaImportFreeOnly,
+                checked = nmOnlyFree,
+                lockedByZeroLimit = nmZeroLimit,
+                hasCatalogue = nmHasFreeCatalogue,
+                hasKey = nmHasOwnKey,
                 onCheckedChange = { enabled ->
                     val saved = providerRepository.setTamaImportFreeOnly(instanceId, enabled)
                     if (saved && enabled) providerRepository.refreshModelsInBackground(instance)
                 },
-                status = statuses[instanceId],
+                status = nmImportStatus,
+                agnes = ai.tama.media.AgnesImages.account(instance), // nanoMuse: images have separate evidence.
             )
+            // nanoMuse: one tap enables the filter, fetches catalogue metadata if needed,
+            // and approves the visible free chat routes. It does not run inference.
+            if (providerRepository.tamaHasFreeChatRoute(instance) && nmHasOwnKey && instance.isEnabled) {
+                var nmBulkBusy by remember(instanceId) { mutableStateOf(false) }
+                var nmBulkResult by remember(instanceId, storedKey, instance.customBaseURL) { mutableStateOf<Int?>(null) }
+                SettingsSection(footer = stringResource(R.string.nm_free_bulk_help)) {
+                    MinisButton(
+                        onClick = {
+                            val key = providerRepository.nmOAuthKeySnapshot(instanceId)
+                            nmBulkBusy = true
+                            scope.launch {
+                                nmBulkResult = try {
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        providerRepository.tamaUseAllFreeChatModels(instanceId, key)
+                                    }
+                                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                                catch (_: Exception) { 0 }
+                                nmBulkBusy = false
+                            }
+                        },
+                        enabled = !nmBulkBusy && !isRefreshing,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    ) { Text(stringResource(R.string.nm_free_bulk_button)) }
+                    nmBulkResult?.let { count ->
+                        Text(
+                            if (count > 0) stringResource(R.string.nm_free_bulk_done, count)
+                            else stringResource(R.string.nm_free_bulk_retry),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+            }
         }
 
         // Manual Bearer Token (OAuth providers only — proxy override)
@@ -337,6 +416,15 @@ fun ProviderDetailScreen(
                         placeholder = stringResource(R.string.provider_detail_https_api_example_placeholder),
                         fieldModifier = Modifier.bringIntoViewOnFocus(),
                     )
+                }
+                // nanoMuse: fix the common old OpenAI + blank-address Groq setup with two explicit taps.
+                if (nmHasOwnKey && instance.providerType == ProviderType.openAI && !instance.useResponsesAPI &&
+                    storedKey.trim().startsWith("gsk_") && (customBaseURL.isBlank() ||
+                        ai.tama.providers.ProviderEndpoints.isOfficialOpenAIBase(customBaseURL))) {
+                    ai.tama.providers.KeyProviderHint("Groq") {
+                        customBaseURL = "https://api.groq.com/openai"
+                        appendV1Suffix = true
+                    }
                 }
                 HorizontalDivider(
                     modifier = Modifier.padding(horizontal = 16.dp),
@@ -433,7 +521,7 @@ fun ProviderDetailScreen(
             }
         } else if (nmParallel) {
             // nanoMuse: OpenRouter's transport uses this fixed endpoint.
-            ai.tama.providers.FixedEndpointSection("https://openrouter.ai/api/v1")
+            ai.tama.providers.OpenRouterEndpointSection()
         }
 
         // ─── API Format (OpenAI API-key only) ───────────────────────
@@ -505,7 +593,10 @@ fun ProviderDetailScreen(
             val mode = instance.imageEndpointMode
             SettingsSection(
                 header = "Image Generation",
-                footer = when (mode) {
+                // nanoMuse: Agnes uses its Images API, not generic chat fallback.
+                footer = if (ai.tama.media.AgnesImages.account(instance)) stringResource(
+                    R.string.nm_agnes_api_help, ai.tama.providers.ProviderEndpoints.AGNES_BASE,
+                ) else when (mode) {
                     com.openminis.app.data.model.ImageEndpointMode.auto ->
                         if (instance.imageEndpointResolved != null) {
                             val resolved = if (instance.imageEndpointResolved ==
@@ -635,13 +726,30 @@ fun ProviderDetailScreen(
         ThinkingRulesSection(instance = instance, providerRepository = providerRepository)
 
         // ─── Models ─────────────────────────────────────────────────
+        // nanoMuse: the same switch filters this list and own-key chat. Saved entries stay intact.
+        val nmPaymentRefusals by providerRepository.tamaPaymentRefusals.collectAsState()
+        val nmFreeIds = if (nmOnlyFree && nmImportStatus !is ai.tama.pricing.FreeModelImportStatus.Checking)
+            remember(instance, entries, nmFreeEvidence, nmImportStatus, nmPaymentRefusals, storedKey) { providerRepository.tamaEligibleFreeModelIds(instanceId) } else null
+        val nmDisplayedEntries = ai.tama.pricing.FreeModelList.filterForDisplay(entries, nmOnlyFree) {
+            providerRepository.tamaProviderModelStatus(instance, it.model.id)
+        }
         SettingsSection(
-            header = stringResource(R.string.provider_detail_models_count_header, entries.size),
+            header = stringResource(R.string.provider_detail_models_count_header, nmDisplayedEntries.size),
+            footer = when {
+                nmOnlyFree && nmFreeIds == null -> stringResource(R.string.nm_free_list_refresh)
+                nmOnlyFree && nmFreeIds?.isEmpty() == true -> stringResource(R.string.nm_free_no_confirmed)
+                else -> null
+            },
         ) {
             // Refresh action sits as the first row, mirroring the iOS
             // tap-to-refresh affordance in the section header area.
             SettingsRow(
-                title = if (isRefreshing) "Refreshing…" else "Refresh model list",
+                // nanoMuse: localize only an own-key provider in the isolated build;
+                // keep the normal app and Cloud row unchanged.
+                title = if (nmHasOwnKey) {
+                    if (isRefreshing) stringResource(R.string.nm_cloud_refreshing)
+                    else stringResource(R.string.provider_detail_refresh_models)
+                } else if (isRefreshing) "Refreshing…" else "Refresh model list",
                 onClick = if (isRefreshing) {
                     null
                 } else {
@@ -667,10 +775,10 @@ fun ProviderDetailScreen(
                         tint = MaterialTheme.colorScheme.primary,
                     )
                 },
-                showDivider = entries.isNotEmpty() || true,
+                showDivider = nmDisplayedEntries.isNotEmpty() || true,
             )
 
-            entries.forEachIndexed { idx, entry ->
+            nmDisplayedEntries.forEachIndexed { idx, entry ->
                 // Drive both tap and long-press from a Box wrapper so we
                 // don't have to expand SettingsRow's signature.
                 Box(
@@ -717,14 +825,25 @@ fun ProviderDetailScreen(
                     // Surface both directions — input badges are muted, output
                     // badges use a tinted "generate"-style glyph so they read
                     // distinctly. Mirrors iOS #669.
-                    val inputModalities = entry.model.inputModalities.orEmpty()
-                    val outputModalities = entry.model.outputModalities.orEmpty()
+                    val metadata = remember(entry, instance, nmHasOwnKey, nmFreeEvidence, nmPaymentRefusals) {
+                        if (nmHasOwnKey) providerRepository.tamaModelMetadata(entry, instance) else null
+                    }
+                    val inputModalities = if (metadata == null) entry.model.inputModalities.orEmpty() else metadata.inputs.orEmpty().toList()
+                    val outputModalities = if (metadata == null) entry.model.outputModalities.orEmpty() else metadata.outputs.orEmpty().toList()
                     val hasBadge = inputModalities.any { it in modalityIconKeys } ||
                         outputModalities.any { it in modalityOutputIconKeys }
+                    // nanoMuse: plan availability and list prices are separate.
+                    val priceStatus = remember(entry.model.id, instance, nmPaymentRefusals, nmFreeIds, nmHasOwnKey, nmFreeEvidence) {
+                        if (nmHasOwnKey) providerRepository.tamaProviderModelStatus(instance, entry.model.id) else null
+                    }
+                    val priceHint = priceStatus?.let { stringResource(ai.tama.pricing.freeStatusLabel(it)) } // nanoMuse
+                    val codingHint = if (metadata?.coding == true) stringResource(R.string.nm_model_badge_coding) else null
                     SettingsRow(
                         title = entry.model.displayName,
                         subtitle = buildString {
                             append(entry.model.id)
+                            if (priceHint != null) append("\n").append(priceHint)
+                            if (codingHint != null) append("\n").append(codingHint)
                             if (entry.isHidden) append(" • Hidden")
                         },
                         // onClick = null so SettingsRow doesn't add a second
@@ -732,7 +851,7 @@ fun ProviderDetailScreen(
                         // wrapping Box owns both gestures.
                         onClick = null,
                         showChevron = true,
-                        showDivider = idx != entries.lastIndex,
+                        showDivider = idx != nmDisplayedEntries.lastIndex,
                         // [T-android-settings-ui-md3] #8 two-line row (name + id)
                         // uses the MD3 double-line height (72dp).
                         minHeight = 72.dp,

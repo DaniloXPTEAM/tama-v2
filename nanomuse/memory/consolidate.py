@@ -212,11 +212,16 @@ def plan(items: list[MemoryItem], reply: str) -> tuple[list[dict[str, Any]], lis
     for raw in _objects(reply):
         op = str(raw.get("op", "")).lower()
         if op == "merge":
-            ids = [str(i) for i in (raw.get("ids") or []) if str(i) in by_id]
-            ids = list(dict.fromkeys(ids))
+            raw_ids = raw.get("ids")
+            if not isinstance(raw_ids, list) or any(
+                not isinstance(mid, str) or mid not in by_id for mid in raw_ids
+            ):
+                skipped.append("merge: every source must be a known memory id")
+                continue
+            ids = list(dict.fromkeys(raw_ids))
             content = str(raw.get("content") or "").strip()[:MAX_CONTENT]
             if len(ids) < 2 or not content:
-                skipped.append(f"merge of {raw.get('ids')}: needs two known ids and a line")
+                skipped.append(f"merge of {ids}: needs two known ids and a line")
                 continue
             if any(i in touched for i in ids):
                 skipped.append(f"merge of {ids}: a line is already in another change")
@@ -261,18 +266,28 @@ def plan(items: list[MemoryItem], reply: str) -> tuple[list[dict[str, Any]], lis
     return ops, skipped
 
 
+def _sources(op: dict[str, Any]) -> list[MemoryItem]:
+    return op["items"] if op["op"] == "merge" else [op["item"]]
+
+
+def _skip_stale(report: TidyReport, op: str, ids: list[str]) -> None:
+    report.skipped.append(f"{op} {', '.join(ids)}: a source changed while planning")
+
+
 def apply(store: MemoryStore, ops: list[dict[str, Any]], report: TidyReport) -> None:
     for op in ops:
+        sources = _sources(op)
+        ids = [m.id for m in sources]
         if op["op"] == "merge":
-            change = store.replace(
-                [m.id for m in op["items"]], op["content"], category=op["category"], action="merge"
-            )
+            change = store.replace(ids, op["content"], category=op["category"], expected=sources)
             if change is not None:
                 report.merged.append(change)
         else:
-            change = store.drop(op["item"].id, reason=op["reason"])
+            change = store.drop(ids[0], reason=op["reason"], expected=sources[0])
             if change is not None:
                 report.dropped.append(change)
+        if change is None:
+            _skip_stale(report, op["op"], ids)
 
 
 async def tidy(store: MemoryStore, llm: BaseLLM, dry_run: bool = False) -> TidyReport:
@@ -291,27 +306,19 @@ async def tidy(store: MemoryStore, llm: BaseLLM, dry_run: bool = False) -> TidyR
     ops, report.skipped = plan(items, reply.content or "")
     if dry_run:
         for op in ops:
+            sources = _sources(op)
+            ids = [m.id for m in sources]
+            if any(store.get(m.id) != m for m in sources):
+                _skip_stale(report, op["op"], ids)
+                continue
+            preview = {"op": op["op"], "ids": ids, "before": [m.content for m in sources]}
             if op["op"] == "merge":
-                report.planned.append(
-                    {
-                        "op": "merge",
-                        "ids": [m.id for m in op["items"]],
-                        "before": [m.content for m in op["items"]],
-                        "content": op["content"],
-                        "category": op["category"],
-                    }
-                )
+                preview.update(content=op["content"], category=op["category"])
             else:
-                report.planned.append(
-                    {
-                        "op": "drop",
-                        "ids": [op["item"].id],
-                        "before": [op["item"].content],
-                        "reason": op["reason"],
-                    }
-                )
-        return report
-    apply(store, ops, report)
+                preview["reason"] = op["reason"]
+            report.planned.append(preview)
+    else:
+        apply(store, ops, report)
     return report
 
 

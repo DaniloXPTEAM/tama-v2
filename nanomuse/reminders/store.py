@@ -185,20 +185,39 @@ class ReminderStore:
         self._conn.commit()
         return cur.rowcount > 0
 
-    def mark_fired(self, reminder_id: str, now: datetime | None = None) -> Reminder | None:
-        """Called when the item was handed to the agent: a routine moves to its next
-        occurrence, a one-off is done."""
+    def mark_fired(
+        self,
+        reminder_id: str,
+        now: datetime | None = None,
+        *,
+        occurrence: str | None = None,
+        began: bool = True,
+    ) -> Reminder | None:
+        """Consume the named occurrence, not the next one if its acknowledgement is replayed."""
         item = self.get(reminder_id)
         if item is None or item.status != "active":
             return None
+        if occurrence is not None and item.next_at != occurrence:
+            return item
         now = now or _now()
-        nxt = next_check_in(item.repeat, now.astimezone()) if item.repeat else None
-        self._conn.execute(
-            "UPDATE reminders SET next_at = ?, status = ?, last_fired_at = ?, fired = fired + 1 "
-            "WHERE id = ?",
-            (_iso(nxt) if nxt else "", "active" if nxt else "done", _iso(now), reminder_id),
-        )
-        self._conn.commit()
+        scheduled = datetime.fromisoformat(item.next_at) if item.next_at else now
+        nxt = next_check_in(item.repeat, max(now, scheduled).astimezone()) if item.repeat else None
+        with self._conn:
+            self._conn.execute(
+                "UPDATE reminders SET next_at = ?, status = ?, "
+                "last_fired_at = CASE WHEN ? THEN ? ELSE last_fired_at END, fired = fired + ? "
+                "WHERE id = ? AND status = 'active' AND next_at = ? AND repeat = ?",
+                (
+                    _iso(nxt) if nxt else "",
+                    "active" if nxt else ("done" if began else "cancelled"),
+                    began,
+                    _iso(now),
+                    began,
+                    reminder_id,
+                    item.next_at,
+                    item.repeat,
+                ),
+            )
         return self.get(reminder_id)
 
     # ------------------------------------------------------------------ read

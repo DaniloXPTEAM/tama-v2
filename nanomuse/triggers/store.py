@@ -234,19 +234,22 @@ class TriggerStore:
         self._conn.commit()
         return cur.rowcount > 0
 
-    def mark_fired(self, trigger_id: str, key: str) -> bool:
-        """Record one firing for ``key``; False when this key already fired (nothing changes)."""
-        try:
-            self._conn.execute(
-                "INSERT INTO fired (trigger_id, key, at) VALUES (?,?,?)", (trigger_id, key, _now())
+    def mark_fired(self, trigger_id: str, key: str, *, began: bool = True) -> bool:
+        """Consume a trigger key once. A discarded occurrence is not counted as a firing."""
+        now = _now()
+        with self._conn:
+            cur = self._conn.execute(
+                "INSERT INTO fired (trigger_id, key, at) SELECT id, ?, ? FROM triggers "
+                "WHERE id = ? ON CONFLICT(trigger_id, key) DO NOTHING",
+                (key, now, trigger_id),
             )
-        except sqlite3.IntegrityError:
-            return False
-        self._conn.execute(
-            "UPDATE triggers SET fired = fired + 1, last_fired_at = ? WHERE id = ?",
-            (_now(), trigger_id),
-        )
-        self._conn.commit()
+            if not cur.rowcount:
+                return False
+            if began:
+                self._conn.execute(
+                    "UPDATE triggers SET fired = fired + 1, last_fired_at = ? WHERE id = ?",
+                    (now, trigger_id),
+                )
         return True
 
     def has_fired(self, trigger_id: str, key: str) -> bool:

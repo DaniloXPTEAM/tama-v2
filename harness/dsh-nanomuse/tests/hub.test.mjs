@@ -140,6 +140,34 @@ test('an incoming call is answered by its handler; unknown actions are refused',
   h.client.stop()
 })
 
+for (const fail of [false, true]) {
+  test(`incoming ${fail ? 'failure' : 'result'} and progress stay on the receiving socket`, async (t) => {
+    const h = harness()
+    t.after(() => h.client.stop())
+    const old = await connected(h)
+    const release = Promise.withResolvers()
+    h.client.handle('notify', async (args, call) => {
+      if (args.text === 'previous') await release.promise
+      call.event({ stage: 'shown', text: args.text })
+      if (args.text === 'previous' && fail) throw new Error('previous fixture failure')
+      return { text: args.text }
+    })
+    const frame = { type: 'call', id: 'result-lane', from: { id: 'phone-1' }, action: 'notify' }
+    old.push({ ...frame, args: { text: 'previous' } })
+    h.client.restart()
+    const next = await connected(h)
+    assert.notEqual(next, old)
+    release.resolve()
+    await tick()
+    next.push({ ...frame, args: { text: 'current' } })
+    await tick()
+    assert.deepEqual(next.sent.slice(1), [
+      { type: 'event', id: frame.id, body: { stage: 'shown', text: 'current' } },
+      { type: 'result', id: frame.id, ok: true, body: { text: 'current' } },
+    ])
+  })
+}
+
 test('a dropped socket reconnects; a refused key stops and reports', async () => {
   const h = harness()
   let states = 0

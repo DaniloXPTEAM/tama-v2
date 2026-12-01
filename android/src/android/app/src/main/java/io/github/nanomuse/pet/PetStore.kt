@@ -1,7 +1,13 @@
 package io.github.nanomuse.pet
 
+import ai.tama.pet.PetGrowthStage
+import ai.tama.pet.PetWorldCodec
+import ai.tama.pet.PetWorldCreature
+import ai.tama.pet.PetWorldLifecycle
+import ai.tama.pet.PetWorldRehearsal
 import android.content.Context
 import android.content.SharedPreferences
+import com.openminis.app.BuildConfig
 import com.openminis.app.logging.AppLogger
 import io.github.nanomuse.identity.NanoMuseIdentity
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,7 +26,10 @@ data class PetState(
     val curiosity: Int = 50,
     val diary: PetDiaryEntry? = null,
     val archives: List<PetArchive> = emptyList(),
+    val world: PetWorldCreature? = null,
 ) {
+    val incubating: Boolean get() = world?.stage == PetGrowthStage.EGG
+    val allowsCare: Boolean get() = !life.grieving && !incubating
     val mood: PetMood get() = PetMood.of(needs, aloneHours = aloneHours)
     val outfit: PetOutfit get() = wardrobe.wornAt(progress.level)
 }
@@ -66,6 +75,8 @@ object PetStore {
     private const val KEY_ARCHIVES = "tama.pet.archives_v1"
     private const val KEY_CURIOSITY = "tama.pet.curiosity_v1"
     private const val KEY_DIARY = "tama.pet.diary_v1"
+    private const val KEY_WORLD = "tama.pet.world"
+    private const val TEST_APP = "ai.tama.assistant.tamav2test"
     private const val TAG = "PetStore"
 
     private val _state = MutableStateFlow(PetState(PetLadder.progressFor(0), PetNeeds(), 0))
@@ -82,6 +93,14 @@ object PetStore {
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    private fun isWorldTest(context: Context): Boolean =
+        BuildConfig.APPLICATION_ID == TEST_APP && context.packageName == TEST_APP
+
+    internal fun rehearsal(context: Context): PetWorldRehearsal? =
+        if (isWorldTest(context)) context.applicationContext as? PetWorldRehearsal else null
+
+    internal fun now(context: Context): Long = rehearsal(context)?.worldClock?.value ?: System.currentTimeMillis()
+
     private fun identity(context: Context, fallback: String = "TAMA AI"): String =
         runCatching { NanoMuseIdentity.name(context).trim().take(120) }
             .getOrNull()?.takeIf { it.isNotEmpty() } ?: fallback
@@ -93,11 +112,15 @@ object PetStore {
      * time: an unattended phone must not manufacture an endless chain of unseen generations.
      */
     @Synchronized
-    fun load(context: Context, nowMillis: Long = System.currentTimeMillis()) {
+    fun load(context: Context, nowMillis: Long = now(context)) {
         val now = nowMillis.coerceAtLeast(0L)
         val p = prefs(context)
+        // nanoMuse: Test-only, with policy injection only via a Context implemented in androidTest.
+        val worldEnabled = isWorldTest(context)
+        val timing = rehearsal(context)?.worldTiming
         var migratedTurnDay: Long? = null
-        if (!loaded) {
+        var newWorld = false
+        val before = if (!loaded) {
             lastSeenMillis = p.getLong(KEY_LAST_SEEN, 0L).coerceAtLeast(0L)
             decayRemainderMillis = p.getLong(KEY_DECAY_REMAINDER, 0L).coerceIn(0L, PetDecay.HOUR_MS - 1L)
             var streakLast = p.getLong(KEY_STREAK_LAST, -1L).takeIf { it >= 0L }
@@ -114,8 +137,19 @@ object PetStore {
             val missionCounts = PetMission.entries.associateWith { mission ->
                 p.getInt(KEY_MISSION + mission.name, 0).coerceIn(0, mission.target)
             }
-            _state.value = PetState(
-                progress = PetLadder.progressFor(p.getLong(KEY_XP, 0L)),
+            val progress = PetLadder.progressFor(p.getLong(KEY_XP, 0L))
+            val generation = p.getLong(KEY_GENERATION, 1L).coerceAtLeast(1L)
+            val existing = p.contains(KEY_BORN) || p.contains(KEY_GENERATION) || p.contains(KEY_XP) || p.contains(KEY_LAST_SEEN)
+            val world = if (!worldEnabled) null else if (p.contains(KEY_WORLD)) {
+                // Unknown schema or a mismatched record is never overwritten by a new draw.
+                PetWorldCodec.decode(p.getString(KEY_WORLD, null))?.takeIf { it.generation == generation }
+            } else {
+                newWorld = true
+                if (timing != null && !existing) PetWorldLifecycle.egg(generation, now, timing)
+                else PetWorldLifecycle.create(generation, timing?.let { PetWorldLifecycle.candidateStage(progress.stage) }, now)
+            }
+            PetState(
+                progress = progress,
                 needs = PetNeeds(
                     satiety = p.getInt(KEY_SATIETY, PetNeeds.HIGH).coerceIn(0, 100),
                     energy = p.getInt(KEY_ENERGY, PetNeeds.HIGH).coerceIn(0, 100),
@@ -136,23 +170,36 @@ object PetStore {
                     firstDay = p.getLong(KEY_FIRST_DAY, -1L).takeIf { it >= 0L },
                 ),
                 life = PetLife(
-                    generation = p.getLong(KEY_GENERATION, 1L).coerceAtLeast(1L),
-                    bornAt = p.getLong(KEY_BORN, now).coerceAtLeast(0L),
-                    lastFedAt = p.getLong(KEY_LAST_FED, now).coerceAtLeast(0L),
+                    generation = generation,
+                    bornAt = if (world?.stage == PetGrowthStage.EGG) 0L else p.getLong(KEY_BORN, now).coerceAtLeast(0L),
+                    lastFedAt = if (world?.stage == PetGrowthStage.EGG) 0L else p.getLong(KEY_LAST_FED, now).coerceAtLeast(0L),
                     deathAt = p.getLong(KEY_DEATH, -1L).takeIf { it >= 0L },
-                    name = p.getString(KEY_NAME, null)?.takeIf { it.isNotBlank() } ?: identity(context),
+                    name = p.getString(KEY_NAME, null)?.takeIf { it.isNotBlank() }
+                        ?: if (worldEnabled && !existing) "Pip" else identity(context),
                 ),
                 daily = PetDaily(day, p.getInt(KEY_DAILY_XP, 0).coerceIn(0, PetRewards.DAILY_CAP), missionCounts),
                 curiosity = p.getInt(KEY_CURIOSITY, 50).coerceIn(0, 100),
                 diary = PetDiaryEntry.decode(p.getString(KEY_DIARY, null)),
                 archives = PetArchiveCodec.decode(p.getString(KEY_ARCHIVES, null)),
+                world = world,
             )
-            loaded = true
-        }
+        } else _state.value
 
-        val before = _state.value
-        val named = if (before.life.grieving) before.life else before.life.copy(name = identity(context, before.life.name))
-        val life = PetLifeRules.reconcile(named, now)
+        val day = PetStreak.dayOf(now)
+        if (before.incubating) {
+            // Do not auto-hatch on reopen. The player sees the due notice, then consumes this egg.
+            if (!newWorld || editState(context, before).commit()) {
+                loaded = true
+                publish(before)
+            } else AppLogger.warning(TAG, "could not persist the Test Pet egg")
+            return
+        }
+        // The Test creature's saved name is independent of the assistant's profile.
+        val named = if (worldEnabled || before.life.grieving) before.life else before.life.copy(name = identity(context, before.life.name))
+        val life = if (timing == null) PetLifeRules.reconcile(named, now) else {
+            val due = timing.deathAt(named.lastFedAt)
+            if (named.grieving || now < due) named else named.copy(deathAt = due)
+        }
         val newDeath = before.life.deathAt == null && life.deathAt != null
         // The need decay stops at death. A resumed screen is presence, not absence, but does not
         // stop the separate feeding clock. Backwards clock changes never move lastSeen backwards.
@@ -164,34 +211,44 @@ object PetStore {
         val hours = (elapsed / PetDecay.HOUR_MS + fractional / PetDecay.HOUR_MS).coerceAtMost(PetDecay.MAX_DECAY_HOURS)
         decayRemainderMillis = fractional % PetDecay.HOUR_MS
         lastSeenMillis = maxOf(lastSeenMillis, now)
-        val day = PetStreak.dayOf(now)
         val base = before.copy(
             needs = PetDecay.after(before.needs, hours * PetDecay.HOUR_MS),
             aloneHours = if (before.life.grieving) before.aloneHours else elapsed / PetDecay.HOUR_MS,
             life = life,
             daily = PetRewards.onDay(before.daily, day),
+            world = before.world?.let { if (timing == null) it else PetWorldLifecycle.grow(it, life, now, timing) },
         )
 
-        if (PetLifeRules.griefFinished(life, now)) {
-            val archive = PetArchive(life, base.progress, base.needs, base.wardrobe, base.streak, base.memory, base.curiosity, base.diary)
-            val generation = if (life.generation == Long.MAX_VALUE) Long.MAX_VALUE else life.generation + 1L
+        val memorialFinished = if (timing == null) PetLifeRules.griefFinished(life, now) else
+            life.deathAt?.let { now >= timing.memorialEndsAt(it) } == true
+        if (memorialFinished && life.generation < Long.MAX_VALUE) {
+            val archive = PetArchive(life, base.progress, base.needs, base.wardrobe, base.streak, base.memory, base.curiosity, base.diary, base.world)
+            val generation = life.generation + 1L
             lastSeenMillis = now
             decayRemainderMillis = 0L
+            val nextWorld = if (base.world == null) null else if (timing != null) PetWorldLifecycle.egg(generation, now, timing)
+                else PetWorldLifecycle.create(generation, null, now)
             val next = PetState(
                 progress = PetLadder.progressFor(0L),
                 needs = PetNeeds(),
                 aloneHours = 0L,
-                streak = PetStreak.afterVisit(PetStreak(), day),
-                memory = PetMemory().firstSeen(day),
-                life = PetLife(generation, now, now, null, identity(context, life.name)),
+                streak = if (nextWorld?.stage == PetGrowthStage.EGG) PetStreak() else PetStreak.afterVisit(PetStreak(), day),
+                memory = if (nextWorld?.stage == PetGrowthStage.EGG) PetMemory() else PetMemory().firstSeen(day),
+                life = if (nextWorld?.stage == PetGrowthStage.EGG) PetLife(generation = generation, name = "Pip")
+                    else PetLife(generation, now, now, null, if (worldEnabled) "Pip" else identity(context, life.name)),
                 daily = base.daily,
                 archives = before.archives + archive,
+                world = nextWorld,
             )
             val edit = editState(context, next)
                 .putString(KEY_ARCHIVES, PetArchiveCodec.append(p.getString(KEY_ARCHIVES, null), archive))
                 .putLong(KEY_DAY, day)
                 .putInt(KEY_TURNS_TODAY, 0)
-            if (!edit.commit()) AppLogger.warning(TAG, "could not persist the Pet archive")
+            if (!edit.commit()) {
+                AppLogger.warning(TAG, "could not persist the Pet archive")
+                if (worldEnabled) return
+            }
+            loaded = true
             publish(next)
             return
         }
@@ -203,16 +260,20 @@ object PetStore {
         val edit = editState(context, after).apply {
             if (migratedTurnDay != null) putLong(KEY_DAY, migratedTurnDay)
         }
-        if (newDeath) {
-            if (!edit.commit()) AppLogger.warning(TAG, "could not persist the Pet's mourning state")
+        if (newDeath || newWorld || before.world?.stage != after.world?.stage) {
+            if (!edit.commit()) {
+                AppLogger.warning(TAG, "could not persist the Pet lifecycle transition")
+                if (worldEnabled) return
+            }
         } else edit.apply()
+        loaded = true
         publish(after)
     }
 
     fun currentXp(): Long = _state.value.progress.xp
 
     @Synchronized
-    fun setVisible(context: Context, visible: Boolean, nowMillis: Long = System.currentTimeMillis()) {
+    fun setVisible(context: Context, visible: Boolean, nowMillis: Long = now(context)) {
         if (screenVisible == visible) return
         load(context, nowMillis)
         screenVisible = visible
@@ -220,9 +281,9 @@ object PetStore {
 
     /** A run started in grief can never pay a later generation. */
     @Synchronized
-    fun generationForRun(context: Context, nowMillis: Long = System.currentTimeMillis()): Long {
+    fun generationForRun(context: Context, nowMillis: Long = now(context)): Long {
         load(context, nowMillis)
-        return if (_state.value.life.grieving) -1L else _state.value.life.generation
+        return if (!_state.value.allowsCare) -1L else _state.value.life.generation
     }
 
     internal data class TurnResult(val state: PetState, val recorded: Boolean)
@@ -240,7 +301,7 @@ object PetStore {
         val recent = PetTurnLedger.decode(p.getString(KEY_RECENT_TURNS, null))
         if (!PetTurnLedger.shouldRecord(turnId, recent)) return TurnResult(_state.value, false)
         val before = _state.value
-        if (before.life.grieving || (expectedGeneration != null && expectedGeneration != before.life.generation)) {
+        if (!before.allowsCare || (expectedGeneration != null && expectedGeneration != before.life.generation)) {
             p.edit().putString(KEY_RECENT_TURNS, PetTurnLedger.encodeWith(turnId, recent)).apply()
             return TurnResult(before, false)
         }
@@ -279,7 +340,7 @@ object PetStore {
         context: Context,
         event: PetEvent,
         eventId: String,
-        nowMillis: Long = System.currentTimeMillis(),
+        nowMillis: Long = now(context),
         expectedGeneration: Long? = null,
     ): PetState {
         load(context, nowMillis)
@@ -289,7 +350,7 @@ object PetStore {
         val recent = PetTurnLedger.decode(p.getString(KEY_RECENT_EVENTS, null))
         if (!PetTurnLedger.shouldRecord(key, recent)) return _state.value
         val before = _state.value
-        val blocked = before.life.grieving || (expectedGeneration != null && expectedGeneration != before.life.generation)
+        val blocked = !before.allowsCare || (expectedGeneration != null && expectedGeneration != before.life.generation)
         val reward = if (blocked) PetRewardState(before.progress.xp, before.daily)
             else PetRewards.event(PetRewardState(before.progress.xp, before.daily), event)
         val after = before.copy(progress = PetLadder.progressFor(reward.xp), daily = reward.daily)
@@ -299,16 +360,25 @@ object PetStore {
     }
 
     /** Feeding is the only action that resets the life clock; it must happen before death. */
-    @Synchronized
     fun care(
         context: Context,
         need: PetCareAction,
-        nowMillis: Long = System.currentTimeMillis(),
+        nowMillis: Long = now(context),
         expectedGeneration: Long? = null,
-    ): PetState {
+    ): PetState = performCare(context, need, nowMillis, expectedGeneration).state
+
+    internal data class CareReceipt(val state: PetState, val accepted: Boolean)
+
+    @Synchronized
+    internal fun performCare(
+        context: Context,
+        need: PetCareAction,
+        nowMillis: Long = now(context),
+        expectedGeneration: Long? = null,
+    ): CareReceipt {
         load(context, nowMillis)
         val before = _state.value
-        if (before.life.grieving || (expectedGeneration != null && expectedGeneration != before.life.generation)) return before
+        if (!before.allowsCare || (expectedGeneration != null && expectedGeneration != before.life.generation)) return CareReceipt(before, false)
         val needs = when (need) {
             PetCareAction.FEED -> PetCare.feed(before.needs)
             PetCareAction.REST -> PetCare.rest(before.needs)
@@ -323,21 +393,78 @@ object PetStore {
             aloneHours = 0,
             memory = before.memory.afterCare(need),
         )
-        editState(context, after).apply()
+        val edit = editState(context, after)
+        if (before.world == null) edit.apply()
+        else if (!edit.commit()) return CareReceipt(before, false)
         publish(after)
-        return after
+        return CareReceipt(after, true)
+    }
+
+    /** At most one hatch per ID. Commit the birth before a player can see its animation. */
+    @Synchronized
+    internal fun hatch(context: Context, expectedId: java.util.UUID, nowMillis: Long = now(context)): Boolean {
+        load(context, nowMillis)
+        val before = _state.value
+        val egg = before.world?.takeIf { it.id == expectedId && before.incubating } ?: return false
+        val now = nowMillis.coerceAtLeast(0L)
+        val world = PetWorldLifecycle.hatch(egg, now)
+        if (world == egg) return false
+        val day = PetStreak.dayOf(now)
+        val born = before.copy(
+            life = before.life.copy(bornAt = now, lastFedAt = now),
+            world = world, memory = before.memory.firstSeen(day), streak = PetStreak.afterVisit(before.streak, day),
+        )
+        val prevSeen = lastSeenMillis
+        val prevRemainder = decayRemainderMillis
+        lastSeenMillis = now
+        decayRemainderMillis = 0L
+        if (!editState(context, born).commit()) {
+            lastSeenMillis = prevSeen
+            decayRemainderMillis = prevRemainder
+            return false
+        }
+        publish(born)
+        return true
+    }
+
+    @Synchronized
+    internal fun rename(context: Context, expectedId: java.util.UUID, input: String, nowMillis: Long = now(context)): Boolean {
+        val name = PetWorldLifecycle.validName(input) ?: return false
+        load(context, nowMillis)
+        val before = _state.value
+        if (before.life.grieving || before.world?.id != expectedId) return false
+        val after = before.copy(life = before.life.copy(name = name))
+        if (!editState(context, after).commit()) return false
+        publish(after)
+        return true
+    }
+
+    internal enum class BathResult { WASHED, ALREADY_CLEAN, UNAVAILABLE, SAVE_FAILED }
+
+    /** Only a completed, valid wash mutates hygiene. Animation and rewards are not part of this edit. */
+    @Synchronized
+    internal fun wash(context: Context, expectedGeneration: Long, nowMillis: Long = now(context)): BathResult {
+        load(context, nowMillis)
+        val before = _state.value
+        if (!before.allowsCare || before.life.generation != expectedGeneration) return BathResult.UNAVAILABLE
+        val world = before.world ?: return BathResult.UNAVAILABLE
+        if (world.cleanliness(nowMillis) == 100) return BathResult.ALREADY_CLEAN
+        val after = before.copy(world = world.copy(cleanSince = maxOf(world.cleanSince, nowMillis)))
+        if (!editState(context, after).commit()) return BathResult.SAVE_FAILED
+        publish(after)
+        return BathResult.WASHED
     }
 
     @Synchronized
     fun wear(
         context: Context,
         outfit: PetOutfit,
-        nowMillis: Long = System.currentTimeMillis(),
+        nowMillis: Long = now(context),
         expectedGeneration: Long? = null,
     ): PetState {
         load(context, nowMillis)
         val before = _state.value
-        if (before.life.grieving || (expectedGeneration != null && expectedGeneration != before.life.generation)) return before
+        if (!before.allowsCare || (expectedGeneration != null && expectedGeneration != before.life.generation)) return before
         val after = before.copy(wardrobe = before.wardrobe.choose(outfit))
         editState(context, after).apply()
         publish(after)
@@ -353,12 +480,12 @@ object PetStore {
     fun activity(
         context: Context,
         activity: PetActivity,
-        nowMillis: Long = System.currentTimeMillis(),
+        nowMillis: Long = now(context),
         expectedGeneration: Long? = null,
     ): ActivityOutcome {
         load(context, nowMillis)
         val before = _state.value
-        if (before.life.grieving || (expectedGeneration != null && expectedGeneration != before.life.generation)) {
+        if (!before.allowsCare || (expectedGeneration != null && expectedGeneration != before.life.generation)) {
             return ActivityOutcome(before, ActivityStatus.UNAVAILABLE)
         }
         val result = PetActivities.perform(activity, before.needs, before.curiosity)
@@ -391,11 +518,11 @@ object PetStore {
         number: Int?,
         sessionId: String,
         generation: Long,
-        nowMillis: Long = System.currentTimeMillis(),
+        nowMillis: Long = now(context),
     ): MiniGameOutcome {
         load(context, nowMillis)
         val before = _state.value
-        if (before.life.grieving || before.life.generation != generation || sessionId.isBlank() || sessionId.length > 1024 ||
+        if (!before.allowsCare || before.life.generation != generation || sessionId.isBlank() || sessionId.length > 1024 ||
             !PetMiniGames.won(game, colors, number)) return MiniGameOutcome(before, false)
         val p = prefs(context)
         val key = PetRewards.eventKey("GAME", sessionId)
@@ -413,7 +540,7 @@ object PetStore {
     }
 
     @Synchronized
-    fun touch(context: Context, nowMillis: Long = System.currentTimeMillis()) = load(context, nowMillis)
+    fun touch(context: Context, nowMillis: Long = now(context)) = load(context, nowMillis)
 
     private fun publish(state: PetState) {
         _state.value = state
@@ -448,6 +575,7 @@ object PetStore {
             .putInt(KEY_DAILY_XP, state.daily.earned)
             .putInt(KEY_CURIOSITY, state.curiosity)
             .putString(KEY_DIARY, state.diary?.encode())
+        state.world?.let { edit.putString(KEY_WORLD, PetWorldCodec.encode(it)) }
         for (mission in PetMission.entries) edit.putInt(KEY_MISSION + mission.name, state.daily.count(mission))
         return edit
     }
@@ -474,5 +602,3 @@ object PetStore {
         publish(PetState(PetLadder.progressFor(0), PetNeeds(), 0))
     }
 }
-
-enum class PetCareAction { FEED, REST, PLAY }

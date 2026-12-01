@@ -1,6 +1,6 @@
 import { LayoutGrid, Lightbulb, Loader2, MessageCircle, Newspaper, SquareCheckBig, WifiOff } from "lucide-react";
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
-import { api, setToken } from "./api";
+import { api, getToken, setToken } from "./api";
 import { BrandMark } from "./components/BrandMark";
 import { DesktopRemoteHint } from "./components/DesktopRemoteHint";
 import { ChatsDrawer } from "./components/ChatsDrawer";
@@ -73,8 +73,9 @@ export default function App() {
     };
   }, [setTab]);
 
-  // `#devices` etc. opens a section straight away — the desktop tray menu links here.
+  // `#devices` etc. opens a section once, or when the fragment changes.
   useEffect(() => {
+    getToken(); // Remove the auth part of a launch link before reading its section.
     const jump = () => {
       const tab = window.location.hash.slice(1) as Tab;
       if (tab && TABS.some((x) => x.id === tab)) setTab(tab);

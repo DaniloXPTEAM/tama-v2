@@ -1,12 +1,25 @@
 package com.openminis.app.tools
 
 import android.content.Context
+import ai.tama.net.DirectModelUseGuard // nanoMuse
+import ai.tama.media.ImageUploadApproval
+import com.openminis.app.R
+import ai.tama.pricing.ModelCostGuard
+import ai.tama.providers.KeyDestinationGuard
+import ai.tama.providers.ProviderEndpoints
+import ai.tama.router.AutoModelRuntime
+import ai.tama.router.AutoModelStore
 import com.openminis.app.data.model.LLMMessage
 import com.openminis.app.data.model.ModelEntry
+import com.openminis.app.data.model.ProviderCredential
 import com.openminis.app.data.model.ProviderInstance
 import com.openminis.app.data.model.hasImageInput
 import com.openminis.app.data.repository.ProviderRepository
 import com.openminis.app.provider.ProviderFactory
+import com.openminis.app.provider.anthropic.AnthropicProvider
+import com.openminis.app.provider.gemini.GeminiProvider
+import com.openminis.app.provider.openai.OpenAIProvider
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.ensureActive // nanoMuse
 import kotlinx.coroutines.withTimeout
@@ -36,11 +49,36 @@ object VisionGroupResolver {
 
     // The existing Vision Group can route to an unrelated paid model. Until it
     // participates in automatic consent and price checks, do not dispatch it
-    // behind the automatic chat selector. Manual mode is unchanged.
-    private fun nmAutomaticVisionBlocked(context: Context?): Boolean =
-        nmParallel && (context == null || ai.tama.router.AutoModelStore.enabled(context))
+    // behind the automatic chat selector. Manual requires separate cost permission.
+    private fun nmAutomaticVisionBlocked(context: Context?): Boolean = nmParallel &&
+        (context == null || runCatching { AutoModelStore.enabled(context) }.getOrDefault(true))
+
+    // nanoMuse: the bound group scopes permission to its members; choosing it
+    // is not cost consent. A free text ticket cannot authorize a vision request.
+    internal enum class Access { READY, AUTOMATIC_BLOCKED, COST_BLOCKED, NO_ELIGIBLE_MODEL }
+
+    internal fun attachmentAccess(repo: ProviderRepository, context: Context?, freeOnly: Boolean): Access = when {
+        nmAutomaticVisionBlocked(context) -> Access.AUTOMATIC_BLOCKED
+        freeOnly || !ModelCostGuard.permits() -> Access.COST_BLOCKED
+        candidates(repo, context).none { (instance, entry) -> nmEligible(repo, instance, entry) } ->
+            Access.NO_ELIGIBLE_MODEL
+        else -> Access.READY
+    }
+
+    private fun nmEligible(repo: ProviderRepository, instance: ProviderInstance, entry: ModelEntry): Boolean {
+        // A fresh auxiliary client must not trigger an implicit OAuth refresh.
+        if (instance.credentialType != ProviderCredential.apiKey || entry.isHidden ||
+            !instance.isEnabled || !instance.providerType.isUsable ||
+            !entry.model.hasImageInput || !entry.model.isTextOutput || !repo.tamaAllowsChatModel(instance, entry.model.id) ||
+            repo.tamaFreeChatOnly(instance)) return false
+        val key = repo.usableApiKey(instance)?.takeIf(String::isNotBlank) ?: return false
+        val base = if (instance.azureMode) instance.customBaseURL else
+            ProviderEndpoints.factoryBase(instance.providerType, instance.customBaseURL, instance.appendV1Suffix)
+        return KeyDestinationGuard.permits(key, base)
+    }
 
     private class NmVisionBlocked : Exception()
+    private class NmVisionIncomplete : Exception()
 
     /**
      * Fixed instruction given to the describing model. Asks for transcription as
@@ -138,7 +176,7 @@ object VisionGroupResolver {
             val modelName: String,
             val priorFailures: List<Pair<String, String>> = emptyList(),
         ) : VisionResult()
-        data class Failure(val reason: String) : VisionResult()
+        data class Failure(val reason: String, val timedOut: Boolean = false) : VisionResult() // nanoMuse
     }
 
     /** Progress ping before each candidate attempt, so the UI can name the model at work. */
@@ -156,11 +194,8 @@ object VisionGroupResolver {
 
     /**
      * Send [imageData] to the Vision Group and return the description text.
-     * Walks the candidates in order, returning the first non-empty description;
-     * returns [VisionResult.Failure] only when every candidate failed. The caller
-     * turns Failure into a SUCCESSFUL tool result carrying failure text so the
-     * main model can tell the user — never an errored tool call (that tends to
-     * trigger a retry loop).
+     * Normal Android retains the upstream fallback. The Test build filters
+     * candidates locally, then permits at most one non-replayable dispatch.
      */
     suspend fun describe(
         repo: ProviderRepository,
@@ -177,9 +212,37 @@ object VisionGroupResolver {
         // the caller can show which model is currently reading, and surface a
         // fallback switch as it happens rather than only in the final result.
         onAttempt: ((VisionAttempt) -> Unit)? = null,
+        nmFreeOnly: () -> Boolean = { false }, // nanoMuse: a free-only chat must not spend on auxiliary vision.
+        nmStillOwned: () -> Boolean = { true },
+        nmSessionId: String? = null,
     ): VisionResult {
         if (nmAutomaticVisionBlocked(context)) return VisionResult.Failure(NM_AUTOMATIC_VISION_UNVERIFIED)
-        val entries = candidates(repo, context, seed)
+        val requireCurrent: (() -> Unit)? = if (nmParallel) {
+            if (nmFreeOnly() || !ModelCostGuard.permits()) {
+                return VisionResult.Failure("vision cost is not authorized or this turn requires a verified free route")
+            }
+            val currentContext = checkNotNull(context)
+            val mode = try {
+                DirectModelUseGuard.observeManual(true) { AutoModelStore.directModelMode(currentContext) }
+            } catch (_: DirectModelUseGuard.Blocked) {
+                return VisionResult.Failure(NM_AUTOMATIC_VISION_UNVERIFIED)
+            }
+            val cost = ModelCostGuard.observe()
+            val revision = repo.config.value.revision
+            val group = repo.visionGroupId
+            val accountRevision = AutoModelRuntime.accountRevision()
+            val check: () -> Unit = {
+                mode()
+                if (!nmStillOwned() || !cost.isCurrent() || nmFreeOnly() || repo.visionGroupId != group ||
+                    repo.config.value.revision != revision || AutoModelRuntime.accountRevision() != accountRevision) {
+                    throw NmVisionBlocked()
+                }
+            }
+            check
+        } else null
+        val resolved = candidates(repo, context, seed)
+        val entries = if (nmParallel) resolved.filter { (instance, entry) -> nmEligible(repo, instance, entry) }
+            else resolved
         if (entries.isEmpty()) {
             return VisionResult.Failure("no vision-capable model is available in the configured Vision Group")
         }
@@ -197,19 +260,46 @@ object VisionGroupResolver {
         // different failures the user was told only about the third — useless
         // for working out which model is misconfigured.
         val failures = mutableListOf<Pair<String, String>>()
-        val attempts = entries.take(MAX_ATTEMPTS)
+        // nanoMuse: skip ineligible members locally. Once a request might have
+        // been sent, never try a second paid vision member on an uncertain result.
+        val attempts = entries.take(if (nmParallel) 1 else MAX_ATTEMPTS)
         for ((idx, pair) in attempts.withIndex()) {
             if (nmAutomaticVisionBlocked(context)) return VisionResult.Failure(NM_AUTOMATIC_VISION_UNVERIFIED)
             val (instance, entry) = pair
             val name = displayName(instance, entry)
             onAttempt?.invoke(VisionAttempt(idx + 1, attempts.size, name))
             try {
-                val text = describeOnce(repo, context, instance, entry, imageData, mimeType, instruction)
+                val recheck = requireCurrent?.let { check ->
+                    {
+                        check()
+                        if (!nmEligible(repo, instance, entry)) throw NmVisionBlocked()
+                    }
+                }
+                // nanoMuse: changing settings or reading a photo locally does not authorize vision upload.
+                val text = if (recheck == null) {
+                    describeOnce(repo, context, instance, entry, imageData, mimeType, instruction, null)
+                } else {
+                    val app = checkNotNull(context)
+                    val sid = nmSessionId ?: throw ImageUploadApproval.Blocked()
+                    val key = repo.usableApiKey(instance) ?: throw ImageUploadApproval.Blocked()
+                    val host = instance.effectiveBaseURL?.let { runCatching { java.net.URI(it).host }.getOrNull() }
+                    val target = io.github.nanomuse.net.ProviderReach.redactedText(
+                        if (host == null) name else "${entry.model.id} ($host)", listOf(key), 180,
+                    )
+                    val preview = ImageUploadApproval.preview(imageData) ?: throw ImageUploadApproval.Blocked()
+                    ImageUploadApproval.request(sid, app.getString(R.string.nm_image_upload_once, target), listOf(preview)) {
+                        recheck()
+                        repo.usableApiKey(instance) == key
+                    }.use { approval ->
+                        describeOnce(repo, app, instance, entry, imageData, mimeType, instruction, approval::requireCurrent)
+                    }
+                }
+                recheck?.invoke()
                 if (nmAutomaticVisionBlocked(context)) return VisionResult.Failure(NM_AUTOMATIC_VISION_UNVERIFIED)
                 val trimmed = text.trim()
                 if (trimmed.isEmpty()) {
                     failures.add(name to "returned an empty description")
-                    if (nmParallel) android.util.Log.w("VisionGroup", "[Vision] candidate returned empty — trying next")
+                    if (nmParallel) android.util.Log.w("VisionGroup", "[Vision] candidate returned no description")
                     else android.util.Log.w("VisionGroup", "[Vision] candidate ${idx + 1} (${entry.model.id}) returned empty — trying next")
                     continue
                 }
@@ -219,21 +309,29 @@ object VisionGroupResolver {
                 }
                 return VisionResult.Success(trimmed, name, failures.toList())
             } catch (_: NmVisionBlocked) {
+                return VisionResult.Failure("vision authorization changed. Do not retry automatically; a request already sent may be charged")
+            } catch (_: DirectModelUseGuard.Blocked) {
                 return VisionResult.Failure(NM_AUTOMATIC_VISION_UNVERIFIED)
+            } catch (_: NmVisionIncomplete) {
+                return VisionResult.Failure("the vision model did not finish its description")
+            } catch (_: ImageUploadApproval.Blocked) {
+                return VisionResult.Failure(checkNotNull(context).getString(R.string.nm_image_permission_needed))
             } catch (e: TimeoutCancellationException) {
                 // A caller's cancellation is not a candidate timeout and must
                 // not trigger further provider requests in the parallel app.
-                if (nmParallel) kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if (nmParallel) {
+                    currentCoroutineContext().ensureActive()
+                    return VisionResult.Failure("vision request timed out", timedOut = true)
+                }
                 failures.add(name to "timed out after ${PER_ATTEMPT_TIMEOUT_MS / 1000}s")
-                if (nmParallel) android.util.Log.w("VisionGroup", "[Vision] candidate timed out — trying next")
-                else android.util.Log.w("VisionGroup", "[Vision] candidate ${idx + 1} (${entry.model.id}) timed out — trying next")
+                android.util.Log.w("VisionGroup", "[Vision] candidate ${idx + 1} (${entry.model.id}) timed out — trying next")
             } catch (e: Exception) {
                 if (nmParallel && e is kotlinx.coroutines.CancellationException) throw e
                 val reason = ai.tama.net.ProviderLogPrivacy.failureDetail(
                     nmParallel, e.message ?: if (nmParallel) null else e.toString(), "request failed",
                 )
                 failures.add(name to reason)
-                if (nmParallel) android.util.Log.w("VisionGroup", "[Vision] candidate failed — trying next")
+                if (nmParallel) android.util.Log.w("VisionGroup", "[Vision] vision attempt failed")
                 else android.util.Log.w("VisionGroup", "[Vision] candidate ${idx + 1} (${entry.model.id}) failed: $reason — trying next")
             }
         }
@@ -251,15 +349,17 @@ object VisionGroupResolver {
         imageData: ByteArray,
         mimeType: String,
         instruction: String,
+        requireCurrent: (() -> Unit)?, // nanoMuse
     ): String {
+        requireCurrent?.invoke()
         // [T-empty-key-compat-endpoints] usableApiKey returns "" for keyless
         // third-party compatible endpoints, so they stay routable for vision.
         val apiKey = repo.usableApiKey(instance) ?: throw IllegalStateException("no credential")
         // Guard: only route to a model that actually declares image input.
         if (!entry.model.hasImageInput) throw IllegalStateException("model is not vision-capable")
-        val provider = ProviderFactory.create(instance, apiKey, entry.model, context)
-        if (nmParallel) android.util.Log.i("VisionGroup", "[Vision] describing image")
-        else android.util.Log.i("VisionGroup", "[Vision] describing via ${provider.name} model=${entry.model.id} bytes=${imageData.size}")
+        // nanoMuse: keep the concrete transport and do not replicate the auxiliary request to a recorder.
+        val provider = ProviderFactory.create(instance, apiKey, entry.model, context, record = !nmParallel)
+        if (!nmParallel) android.util.Log.i("VisionGroup", "[Vision] describing via ${provider.name} model=${entry.model.id} bytes=${imageData.size}")
 
         return withTimeout(PER_ATTEMPT_TIMEOUT_MS) {
             // Images go through the provider's dedicated `imageParts` argument
@@ -274,12 +374,38 @@ object VisionGroupResolver {
             // some models otherwise return an empty body with a reasoning-only
             // stop reason.
             if (nmAutomaticVisionBlocked(context)) throw NmVisionBlocked()
+            if (requireCurrent != null) {
+                val owner = currentCoroutineContext()
+                val beforeRequest = {
+                    owner.ensureActive()
+                    requireCurrent()
+                    if (repo.usableApiKey(instance) != apiKey) throw NmVisionBlocked()
+                }
+                // nanoMuse: same one-shot transport controls as direct model use. Revalidate after
+                // serialization, just before I/O; no redirects or HTTP replay of a billable read.
+                when (provider) {
+                    is OpenAIProvider -> provider.apply {
+                        singleUseDirectRequest = true
+                        beforeDirectRequest = beforeRequest
+                    }
+                    is AnthropicProvider -> provider.apply {
+                        singleUseDirectRequest = true
+                        beforeDirectRequest = beforeRequest
+                    }
+                    is GeminiProvider -> provider.apply {
+                        singleUseImageRequest = true
+                        beforeDirectRequest = beforeRequest
+                    }
+                    else -> throw NmVisionBlocked()
+                }
+            }
             val response = provider.sendMessage(
                 messages = listOf(message),
                 systemPrompt = SYSTEM_PROMPT,
                 maxTokens = 2048,
                 imageParts = listOf(LLMMessage.ImagePart(data = imageData, mimeType = mimeType)),
             )
+            if (nmParallel && response.stopReason !in setOf("stop", "end_turn", "completed")) throw NmVisionIncomplete()
             response.text
         }
     }

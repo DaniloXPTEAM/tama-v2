@@ -61,7 +61,12 @@ import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -84,6 +89,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
@@ -572,6 +578,7 @@ fun ChatScreen(
     // Callers needing the full history (compact / fork / regenerate / send)
     // continue to read viewModel.messages directly inside the VM.
     val messages by viewModel.uiMessages.collectAsState()
+    val nmTestChat = BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test" // nanoMuse
     val hasOlderMessages by viewModel.hasOlderMessages.collectAsState()
     val isStreaming by viewModel.isStreaming.collectAsState()
     // nanoMuse: a local diagnostic preview is not a chat message or a model request.
@@ -581,9 +588,13 @@ fun ChatScreen(
         val last by viewModel.nmActiveProfile.collectAsState()
         val compacting by viewModel.isCompacting.collectAsState()
         val failure by viewModel.nmDiagnosticFailure.collectAsState()
+        val imageAttempt by viewModel.nmImageDiagnostic.collectAsState()
+        // nanoMuse: only the matching decision's labels are shown, outside the copied report.
+        val eligibility by viewModel.nmImageEligibility.collectAsState()
         ai.tama.diagnostics.DiagnosticDialog(
-            snapshot = ai.tama.diagnostics.DiagnosticCapture.chat(selected, last, isStreaming, compacting, failure),
+            snapshot = ai.tama.diagnostics.DiagnosticCapture.chat(selected, last, isStreaming, compacting, failure, imageAttempt),
             onDismiss = viewModel::nmDismissDiagnostic,
+            localModels = eligibility?.takeIf { it.report === imageAttempt?.eligibility }?.labels.orEmpty(),
         )
     }
     // nanoMuse: a rejected Android service request needs a persistent, actionable warning.
@@ -967,6 +978,8 @@ fun ChatScreen(
     // AIChatView.showThinkingLevelSheet.
     var showThinkingLevelSheet by remember { mutableStateOf(false) }
     var showAttachMenu by remember { mutableStateOf(false) }
+    // nanoMuse: Live is a foreground session, not a selection for the existing voice or chat engines.
+    var showGeminiLive by remember(nmDisplayedSessionId) { mutableStateOf(false) }
     var showChatMenu by remember { mutableStateOf(false) }
     var showSkillsSheet by remember { mutableStateOf(false) }
     // [T-mcp-integration-android] MCPs-in-Session sheet visibility.
@@ -1432,7 +1445,9 @@ fun ChatScreen(
 
     // nanoMuse: streaming can move list geometry without user input. Keep reading
     // intent separate, driven by the nested user-scroll connection below.
-    var userScrolledAway by remember { mutableStateOf(false) }
+    var userScrolledAway by remember(if (nmTestChat) listState else Unit) {
+        mutableStateOf(nmTestChat && !isNearBottom.value)
+    }
 
     // [T-android-scrollbtn-turn-walk] Up-button turn-walk state, mirroring iOS
     // `lastJumpedUserId` (dcdec3c5). Holds the id of the user message the
@@ -1738,23 +1753,53 @@ fun ChatScreen(
         android.content.res.Configuration.HARDKEYBOARDHIDDEN_NO
 
     /**
-     * [T-android-hwkeyboard-keep-focus] Release the composer after a send —
-     * except on a hardware keyboard, where focus is kept so the user can keep
-     * typing. Centralised so every send path makes the same choice; there are
-     * four of them (button, Enter, slash-command via either) and they had
-     * drifted into repeating the same two lines.
+     * [T-android-hwkeyboard-keep-focus] Keep hardware Enter usable without re-focusing the composer.
+     * In the Test, a touch or soft IME send releases focus even on mixed hardware/IME devices.
+     * Button, swipe, Enter and slash-command sends all share this policy.
      */
-    val releaseComposerAfterSend: () -> Unit = {
-        if (!hasHardwareKeyboard) {
-            keyboardController?.hide()
-            focusManager.clearFocus()
+    val nmComposerIme = if (nmTestChat) WindowInsets.ime else null
+    val nmComposerDensity = LocalDensity.current
+    val nmComposerView = if (nmTestChat) LocalView.current else null
+    var nmPendingImeRelease by remember(sessionId) { mutableStateOf<Any?>(null) }
+    fun nmSoftImeShown() = (nmComposerIme?.getBottom(nmComposerDensity) ?: 0) > 0
+    fun nmHideWindowIme() {
+        val view = nmComposerView ?: return
+        if (!view.isAttachedToWindow || !view.hasWindowFocus()) return
+        androidx.core.view.ViewCompat.getWindowInsetsController(view)
+            ?.hide(androidx.core.view.WindowInsetsCompat.Type.ime())
+    }
+    val releaseComposerAfterSend: (physicalEnter: Boolean) -> Unit = { physicalEnter ->
+        // nanoMuse: a hardware keyboard can coexist with an on-screen IME.
+        // On Test, Send must free that space even when Android reports QWERTY.
+        val clear = !hasHardwareKeyboard || (nmTestChat && (!physicalEnter || nmSoftImeShown()))
+        if (nmTestChat || clear) keyboardController?.hide()
+        if (clear) focusManager.clearFocus(force = nmTestChat)
+        if (nmTestChat && clear) {
+            nmHideWindowIme()
+            nmPendingImeRelease = Any()
+        }
+    }
+    // nanoMuse: an IME show already in flight can arrive after the focus clears.
+    // Make one window-level retry during the send transition, not during later typing.
+    val nmImeRelease = nmPendingImeRelease
+    LaunchedEffect(nmImeRelease, nmConversationVisible) {
+        if (nmImeRelease == null) return@LaunchedEffect
+        try {
+            if (!nmConversationVisible) return@LaunchedEffect
+            withFrameNanos { }
+            withTimeoutOrNull(1_200L) {
+                snapshotFlow { inputFocused || nmSoftImeShown() }.first { it }
+            }
+            if (!inputFocused && nmSoftImeShown()) nmHideWindowIme()
+        } finally {
+            if (nmPendingImeRelease === nmImeRelease) nmPendingImeRelease = null
         }
     }
 
     val performSendOrEnqueue: (String) -> Unit = handler@{ rawText ->
         if (viewModel.tryExecuteInputAsSlashCommand(rawText)) {
             viewModel.setInputText("")
-            releaseComposerAfterSend()
+            releaseComposerAfterSend(false)
             return@handler
         }
         lastSendTimeMs = System.currentTimeMillis()
@@ -1773,7 +1818,7 @@ fun ChatScreen(
         // command-row paths keep their own restore behaviour untouched.
         viewModel.endSlashSessionForSend()
         viewModel.setInputText("")
-        releaseComposerAfterSend()
+        releaseComposerAfterSend(false)
         viewModel.nmMarkPersonTurn() // nanoMuse: the person started this turn (StarPrompt counts those)
         viewModel.sendMessage(rawText)
         noteSendForInputModePref()
@@ -1855,6 +1900,9 @@ fun ChatScreen(
         // (send button / Enter / enqueue-while-streaming / future
         // entry points) restores auto-follow even if a call-site reset
         // was missed.
+        // nanoMuse: a published row (for example a queued or synced turn) is
+        // not a new tap. The Test send buttons already reattach explicitly.
+        if (nmTestChat && userScrolledAway) return@LaunchedEffect
         lastUserAppendMs = System.currentTimeMillis()
         userScrolledAway = false
         tracedScrollToItem("LE(messages.size)USER-SEND-SNAP", 0, 0)
@@ -2031,7 +2079,9 @@ fun ChatScreen(
     // assistant content, so this state doesn't tick during a stream.
     val streamingNowFlag = isStreaming
     LaunchedEffect(streamingNowFlag) {
-        if (streamingNowFlag) return@LaunchedEffect  // edge fires only on streaming→idle
+        // nanoMuse: Test reveals the published response row below; do not
+        // race it with a timed snap to whatever happens to be at index 0.
+        if (streamingNowFlag || nmTestChat) return@LaunchedEffect
         // [T-android-stream-end-reflow-flicker-v18] The user-was-reading
         // branch is a HARD NO-OP. After the v18 ChatFlatItems fix (keep
         // rawFragments on the last assistant turn regardless of
@@ -2276,9 +2326,17 @@ fun ChatScreen(
     // gallery (list + start index) so callers can pass sibling images (input
     // chip row, message attachments, file-browser dir contents). Single-image
     // taps still work — they pass a 1-item list.
-    var previewImageGallery by remember {
+    var previewImageGallery by remember(if (nmTestChat) nmDisplayedSessionId else Unit) {
         mutableStateOf<Pair<List<com.openminis.app.ui.components.ImageGalleryItem>, Int>?>(null)
     }
+    // nanoMuse: a Test attachment opens in the screen-owned gallery. The
+    // source row can be disposed when the full-screen window changes insets.
+    val openChatAttachmentGallery: ((List<com.openminis.app.ui.components.ImageGalleryItem>, Int) -> Unit)? =
+        if (nmTestChat) { items, startIndex ->
+            keyboardController?.hide()
+            focusManager.clearFocus()
+            previewImageGallery = items to startIndex
+        } else null
     // Video links from chat go through MinisFullscreenVideoPlayer rather than
     // FilePreviewScreen → InlineVideoPlayer. The inline player wraps a bare
     // VideoView with an anchored MediaController and never starts playback,
@@ -2375,7 +2433,7 @@ fun ChatScreen(
     // only contains still images. Resolution of `minis://` → host File is
     // deferred to the gallery's Coil model — Coil's MinisImageFetcher walks
     // the same session-aware resolver we use for inline rendering.
-    val markdownImageTapHandler = remember<(String, String) -> Unit>(messages, sessionId) {
+    val markdownImageTapHandler = remember<(String, String) -> Unit>(messages, nmDisplayedSessionId) {
         handler@{ tappedMessageId, tappedUrl ->
             val imageRegex = Regex("!\\[([^\\]]*)\\]\\(([^)\\s]+)\\)")
             data class Ref(val messageId: String, val source: String, val title: String)
@@ -2398,32 +2456,41 @@ fun ChatScreen(
                     refs.add(Ref(msg.id, src, title))
                 }
             }
-            if (refs.isEmpty()) {
-                // Defensive: tap arrived for a URL that isn't in the visible
-                // window (compacted away, just deleted, etc.). Fall back to
-                // the single-item URL handler so the user still sees the
-                // tapped image rather than swallowing the tap silently.
-                urlClickHandler(tappedUrl)
-                return@handler
-            }
             val startIndex = refs.indexOfFirst { it.messageId == tappedMessageId && it.source == tappedUrl }
                 .takeIf { it >= 0 }
                 ?: refs.indexOfFirst { it.source == tappedUrl }.takeIf { it >= 0 }
-                ?: 0
+                ?: run {
+                    if (refs.isNotEmpty() && BuildConfig.APPLICATION_ID != "ai.tama.assistant.tamav2test") return@run 0
+                    // nanoMuse: native image receipts are not in the model's text gallery.
+                    // Open the tapped attachment itself, even if other replies have images.
+                    urlClickHandler(tappedUrl)
+                    return@handler
+                }
             val items = refs.map { ref ->
                 // Resolve minis://... / file:// / /abs → host File so Coil
                 // doesn't have to re-walk PRootKernel for every page swipe.
                 // Falls back to the raw URL string when resolution misses —
                 // AsyncImage will route it through MinisImageFetcher anyway.
-                val resolved = resolveMdMediaFile(context, ref.source, sessionId)
+                val owned = if (BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test")
+                    ai.tama.media.ConversationImages.outputFile(context.filesDir, nmDisplayedSessionId, ref.source) else null
+                val resolved = owned ?: resolveMdMediaFile(context, ref.source, nmDisplayedSessionId)
                 com.openminis.app.ui.components.ImageGalleryItem(
                     model = resolved ?: ref.source,
                     caption = ref.title,
+                    referenceMessageId = ref.messageId.takeIf { owned != null },
                 )
             }
             previewImageGallery = items to startIndex
         }
     }
+
+    val useChatImageAsReference: ((com.openminis.app.ui.components.ImageGalleryItem) -> Boolean)? =
+        if (BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") { item ->
+            val messageId = item.referenceMessageId
+            val selected = messageId != null && viewModel.nmChooseChatReference(nmDisplayedSessionId, messageId, item.model)
+            if (!selected) android.widget.Toast.makeText(context, R.string.nm_reference_edit_choose_chat_photo, android.widget.Toast.LENGTH_SHORT).show()
+            selected
+        } else null
 
     CompositionLocalProvider(
         LocalBrowserTabPool provides viewModel.browserTabPool,
@@ -2444,6 +2511,8 @@ fun ChatScreen(
         onOpenProviderSettings = { ChatLinkResolver.dispatchDeepLink(context, "minis://settings/providers") },
     ) { openProviderErrorDetail ->
     ai.tama.ui.chat.PromptSizeDetailHost(sessionId) { openPromptSizeDetail ->
+    val nmReserveHeader = nmTestChat // nanoMuse
+    val nmHeaderExtra = if (nmReserveHeader) (44 * (LocalDensity.current.fontScale - 1f).coerceAtLeast(0f)).dp else 0.dp
     Scaffold(
         containerColor = nmChatBackground, // nanoMuse: chat-only canvas
         contentWindowInsets = WindowInsets(0),
@@ -2495,7 +2564,7 @@ fun ChatScreen(
                                 // behind. Horizontal 32dp keeps the fallback
                                 // pulse highlight comfortably padded around
                                 // the longest title.
-                                .padding(horizontal = 32.dp, vertical = 2.dp),
+                                .padding(horizontal = if (nmReserveHeader) 8.dp else 32.dp, vertical = 2.dp),
                         ) {
                             // nanoMuse: the face above the name, as in Muse's
                             // header. Its mood follows this session's streaming
@@ -2768,9 +2837,13 @@ fun ChatScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             style = noFontPad,
-                                            // Yield first when space is tight; the
-                                            // badge to the right stays intrinsic.
-                                            modifier = Modifier.weight(1f, fill = false),
+                                            // In Test the model text opens its info and usage;
+                                            // the group row above still opens the model picker.
+                                            modifier = Modifier.weight(1f, fill = false).then(
+                                                if (nmReserveHeader) Modifier.clickable(
+                                                    onClickLabel = stringResource(R.string.nm_chat_model_info_title),
+                                                ) { showTokenUsageSheet = true } else Modifier,
+                                            ),
                                         )
                                         // Show the badge whenever thinking is on,
                                         // and ALSO when it's Off but the active
@@ -3220,13 +3293,13 @@ fun ChatScreen(
                 // capsule padding sit on top of that. In the home shell the
                 // main chat's disc (76dp) needs more, a side chat's one-line
                 // title less.
-                expandedHeight = when {
+                expandedHeight = (when {
                     nmHome == null -> 108.dp
                     // nanoMuse: disc (per the Avatar size setting; 10dp spacer when hidden)
                     // + the two-line name tag area, + the model rows when on.
                     nmHome.isMainChat -> (nmAvatarSize.disc ?: 10.dp) + 55.dp + (if (nmHideModelRows) 0.dp else 20.dp)
                     else -> 72.dp
-                },
+                }) + nmHeaderExtra,
             )
             } // nanoMuse: close the header-fade wrapper
         },
@@ -3241,7 +3314,9 @@ fun ChatScreen(
                 // nanoMuse: the message list slides under the header, which is an
                 // overlay, so only the bottom bar insets the content. The
                 // header itself is a scrim over the scrolling list.
-                .padding(bottom = padding.calculateBottomPadding())
+                // nanoMuse: in the test app a reply scrolls below, not underneath, the header.
+                .padding(top = if (nmReserveHeader) padding.calculateTopPadding() else 0.dp,
+                    bottom = padding.calculateBottomPadding())
                 .imePadding()
                 .onGloballyPositioned { chatPaneWidthPx = it.size.width },
         ) {
@@ -3582,6 +3657,37 @@ fun ChatScreen(
                         }
                     }
                 }
+                val lastAssistantHasError = messages.lastOrNull { it.role == "assistant" }?.error?.isNotBlank() == true
+                val nmLastId = messages.lastOrNull()?.id
+                val nmRemoteTail = nmLastId != null && nmLastId.substringBefore('#') in nmRemoteRows
+                val hasResumeBanner = canResume && !isStreaming && error == null && !lastAssistantHasError && nmContinueAsk == null && !nmRemoteTail
+                val nmStarAsk = nmStarNudge?.takeUnless { isStreaming }
+                val nmLatestRowKey = if (nmTestChat && nmConversationVisible) flatItems.lastOrNull()?.key else null
+                val nmReplyKey = if (nmLatestRowKey != null && !isStreaming) {
+                    val replyId = messages.lastOrNull()?.takeIf { it.role == "assistant" && !it.isStreaming }?.id
+                    if (replyId == null) null else flatItems.lastOrNull { row ->
+                        when (row) {
+                            is FlatChatItem.AssistantMarkdownBlock -> row.messageId == replyId
+                            is FlatChatItem.AssistantLegacyContent -> row.messageId == replyId
+                            is FlatChatItem.AssistantError -> row.messageId == replyId
+                            else -> false
+                        }
+                    }?.key
+                } else null
+                var nmObservedTail by remember(listState) { mutableStateOf<Pair<String, String?>?>(null) }
+                LaunchedEffect(listState, nmLatestRowKey, nmReplyKey) {
+                    val latest = (nmLatestRowKey ?: return@LaunchedEffect) to nmReplyKey
+                    val previous = nmObservedTail
+                    nmObservedTail = latest
+                    // First publication is history restoration, not an arrival.
+                    if (previous == null || previous == latest || userScrolledAway || isUserDragging) return@LaunchedEffect
+                    snapshotFlow { userScrolledAway || isUserDragging || !listState.isScrollInProgress }.first { it }
+                    if (userScrolledAway || isUserDragging) return@LaunchedEffect
+                    // nanoMuse: this scope is subcomposed during measurement.
+                    // Schedule the new tail for the next measure, never force one here.
+                    listState.requestScrollToItem(0)
+                }
+
                 // T304: when a new tool-use item appears at the trailing
                 // edge (head of flatItems with reverseLayout=true), pin
                 // back to the bottom so the just-arrived tool card is
@@ -3811,7 +3917,25 @@ fun ChatScreen(
                 // initial list measure, or per-row composition.
                 val perfFirstLayoutFired = remember(sessionId) { java.util.concurrent.atomic.AtomicBoolean(false) }
                 Box {
-                AlwaysStretchOverscrollBox { sharedEffect ->
+                // nanoMuse: the Test transcript gets a real viewport ending
+                // above the footer. Padding inside a full-height LazyColumn
+                // still lets text land behind the composer during remeasure.
+                AlwaysStretchOverscrollBox(
+                    modifier = if (nmTestChat) Modifier.padding(bottom = bottomChromeHeight).clipToBounds() else Modifier,
+                ) { sharedEffect ->
+                // nanoMuse: compare actual Test list height with the insets that reserved its space.
+                val nmTestViewportProbe = if (nmTestChat && BuildConfig.DEBUG) {
+                    val density = LocalDensity.current
+                    val ime = WindowInsets.ime
+                    Modifier.semantics {
+                        this[ai.tama.ui.chat.TestChatViewportKey] = with(density) {
+                            ai.tama.ui.chat.TestChatViewport(
+                                padding.calculateTopPadding().roundToPx(), bottomChromeHeight.roundToPx(),
+                                ime.getBottom(density), nmToolBarShown,
+                            )
+                        }
+                    }
+                } else Modifier
                 LazyColumn(
                     state = listState,
                     reverseLayout = true,
@@ -3834,14 +3958,17 @@ fun ChatScreen(
                     // measured height (status bar included), plus breathing room.
                     // The bottom clears the floating pill bar the same way.
                     contentPadding = PaddingValues(
-                        top = padding.calculateTopPadding() + 8.dp,
-                        // nanoMuse: use this layout pass's full footer height.
-                        bottom = bottomChromeHeight + bottomReserve,
+                        top = (if (nmReserveHeader) 0.dp else padding.calculateTopPadding()) + 8.dp,
+                        // nanoMuse: Test already reserves the footer in the viewport.
+                        bottom = if (nmTestChat) bottomReserve else bottomChromeHeight + bottomReserve,
                     ),
                     modifier = Modifier
                         // nanoMuse: detach on the user's first movement, before any next chunk.
                         .nestedScroll(readingScrollConnection)
                         .fillMaxWidth()
+                        // nanoMuse: the Test pane keeps a stable height even
+                        // when only one short row is ready during startup.
+                        .then(if (nmTestChat) Modifier.fillMaxHeight() else Modifier)
                         // [T-android-chat-max-content-width] Cap the reading
                         // measure on a wide window, mirroring iOS
                         // AIChatView.maxContentWidth (900pt when the horizontal
@@ -3858,6 +3985,7 @@ fun ChatScreen(
                         .wrapContentWidth(Alignment.CenterHorizontally)
                         .widthIn(max = CHAT_MAX_CONTENT_WIDTH)
                         .padding(horizontal = 16.dp)
+                        .then(nmTestViewportProbe)
                         .onGloballyPositioned {
                             listRootCoords = it
                             if (perfFirstLayoutFired.compareAndSet(false, true)) {
@@ -3927,10 +4055,6 @@ fun ChatScreen(
                     // covers that turn, and showing both at once is confusing
                     // (Resume on a turn that hit rate-limit would just retrace
                     // into the same failure).
-                    val lastAssistantHasError = messages
-                        .lastOrNull { it.role == "assistant" }
-                        ?.error
-                        ?.isNotBlank() == true
                     // [T-android-compact-progress] Live compaction status, so a
                     // long-running compact reads as "working" rather than
                     // "hung". Sits above the resume banner because the two are
@@ -3945,14 +4069,12 @@ fun ChatScreen(
                     }
                     // nanoMuse: the last line came from another device (C9) — never this phone's
                     // turn to resume; while that device works, say so in the banner's place.
-                    val nmLastId = messages.lastOrNull()?.id
-                    val nmRemoteTail = nmLastId != null && nmLastId.substringBefore('#') in nmRemoteRows
-                    if (nmRemoteTail) {
+                    if (nmRemoteTail && nmLastId != null) {
                         item(key = "__nm_working__", contentType = "nm_working") {
                             io.github.nanomuse.ui.chat.NmWorkingLine(viewModel.realSessionId.ifEmpty { sessionId }, nmLastId)
                         }
                     }
-                    if (canResume && !isStreaming && error == null && !lastAssistantHasError && nmContinueAsk == null && !nmRemoteTail) {
+                    if (hasResumeBanner) {
                         item(key = "__resume_banner__", contentType = "resume_banner") {
                             ResumeBanner(onResume = {
                                 viewModel.resume()
@@ -3980,8 +4102,7 @@ fun ChatScreen(
                     }
                     // nanoMuse: the ask for a star under a finished task, or on the 7th / 30th
                     // day (reverseLayout: declared first, drawn at the bottom).
-                    val nmStarAsk = nmStarNudge
-                    if (nmStarAsk != null && !isStreaming) {
+                    if (nmStarAsk != null) {
                         item(key = "__star_nudge__", contentType = "star_nudge") {
                             io.github.nanomuse.community.StarNudgeCard(
                                 text = remember(nmStarAsk) { io.github.nanomuse.community.StarPrompt.text(context, nmStarAsk) },
@@ -4057,6 +4178,9 @@ fun ChatScreen(
                         Box(
                             modifier = Modifier
                                 .alpha(rowAlpha)
+                                .then( // nanoMuse: distinguish one photo row from older copies of the same image.
+                                    if (nmTestChat && item is FlatChatItem.UserBubble) Modifier.testTag(item.key) else Modifier,
+                                )
                                 .then(
                                     if (isNewestItem) {
                                         Modifier.onPlaced {
@@ -4128,7 +4252,8 @@ fun ChatScreen(
                                 // option reappears. Gating execution alone
                                 // wasn't enough — users still saw a tappable
                                 // Retry that silently no-op'd.
-                                onRetry = if (isStreaming) null else ({
+                                // nanoMuse: reference edits require a fresh person send and one-time consent.
+                                onRetry = if (isStreaming || item.message.isLocalReferenceEdit) null else ({
                                     coroutineScope.launch {
                                         tracedScrollToItem("RETRY-FROM-MSG", 0, 0)
                                     }
@@ -4148,7 +4273,8 @@ fun ChatScreen(
                                 // from this turn (inclusive) before persisting
                                 // the edited content. Gated on isStreaming the
                                 // same way Retry is.
-                                onEdit = if (isStreaming || item.message.isQueued) null else ({
+                                // nanoMuse: do not turn a private edit reference into a chat attachment.
+                                onEdit = if (isStreaming || item.message.isQueued || item.message.isLocalReferenceEdit) null else ({
                                     val prefill = viewModel.editMessage(item.message.id)
                                     if (prefill != null) {
                                         viewModel.setInputText(prefill)
@@ -4161,6 +4287,7 @@ fun ChatScreen(
                                 onWithdraw = if (item.message.isQueued) {
                                     { safeMutate { viewModel.withdrawQueuedMessage(item.message.id) } }
                                 } else null,
+                                onOpenImageGallery = openChatAttachmentGallery, // nanoMuse
                                 onPreviewFile = { uri, name ->
                                     // T150: turn the persisted file:// URI back
                                     // into a FileItem and hand off to the host
@@ -4450,6 +4577,7 @@ fun ChatScreen(
                                             context.getString(R.string.nm_stream_unconfirmed),
                                             context.getString(R.string.nm_auto_none),
                                             context.getString(R.string.nm_auto_disabled_during_turn),
+                                            context.getString(R.string.nm_model_cost_blocked), // nanoMuse: exact local refusal, not a provider body.
                                             context.getString(R.string.nm_error_private_generic),
                                             context.getString(R.string.chat_error_stream_dropped_partial),
                                             context.getString(R.string.error_empty_response_generic),
@@ -4812,7 +4940,9 @@ fun ChatScreen(
                             // bottom resets the up-button's turn-walk (iOS does
                             // the same in its forceScrollToBottom handler).
                             lastJumpedUserId = null
-                            coroutineScope.launch {
+                            if (nmTestChat) {
+                                listState.requestScrollToItem(0) // nanoMuse: use the same deferred tail layout as follow.
+                            } else coroutineScope.launch {
                                 tracedScrollToItem("FAB-DOWN", 0, 0)
                                 // Second pin after a frame: the first scroll may
                                 // land short while late-measuring items shift the
@@ -5648,7 +5778,7 @@ fun ChatScreen(
                             // past the top-right; no extra spacedBy needed.
                             horizontalArrangement = Arrangement.spacedBy(0.dp),
                         ) {
-                            items(attachments, key = { it.id }) { attachment ->
+                            itemsIndexed(attachments, key = { _, attachment -> attachment.id }) { index, attachment ->
                                 // T-pwa-2: long-press menu only appears for
                                 // .html / .htm attachments. The menu lives in
                                 // a Box that anchors to the chip; the sheet
@@ -5662,6 +5792,11 @@ fun ChatScreen(
                                 Box {
                                 AttachmentChip(
                                     attachment = attachment,
+                                    // nanoMuse: reference positions match the ordered consent and upload.
+                                    referenceIndex = (index + 1).takeIf {
+                                        BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test" &&
+                                            attachments.size > 1 && attachments.all { it.isImage }
+                                    },
                                     onRemove = { viewModel.removeAttachment(attachment.id) },
                                     // TODO(webapp-hidden): long-press opened
                                     // the WebApp "Add to Home Screen" menu —
@@ -5846,14 +5981,14 @@ fun ChatScreen(
                         // on, so the IME shows the send icon AND fires
                         // onSend; this lambda is the single source of
                         // truth for what "press Enter to send" means.
-                        val performEnterSend: () -> Boolean = handler@{
+                        val performEnterSend: (physicalEnter: Boolean) -> Boolean = handler@{ physicalEnter ->
                             if (inputText.isBlank() && attachments.isEmpty()) return@handler false
                             // Intercept slash commands so "/compact" et al.
                             // run locally instead of being sent as a chat
                             // turn. Mirrors iOS performSend().
                             if (viewModel.tryExecuteInputAsSlashCommand(inputText)) {
                                 viewModel.setInputText("")
-                                releaseComposerAfterSend()
+                                releaseComposerAfterSend(physicalEnter)
                                 return@handler true
                             }
                             // T160: snapshot → clear state + IME →
@@ -5865,7 +6000,7 @@ fun ChatScreen(
                             val toSend = inputText
                             lastSendTimeMs = System.currentTimeMillis()
                             viewModel.setInputText("")
-                            releaseComposerAfterSend()
+                            releaseComposerAfterSend(physicalEnter)
                             viewModel.nmMarkPersonTurn() // nanoMuse: the person started this turn (StarPrompt counts those)
                             viewModel.sendMessage(toSend)
                             noteSendForInputModePref()
@@ -5941,7 +6076,7 @@ fun ChatScreen(
                                         if (caret in 1..newText.length &&
                                             newText[caret - 1] == '\n'
                                         ) {
-                                            performEnterSend()
+                                            performEnterSend(false)
                                             return@BasicTextField
                                         }
                                     }
@@ -6149,7 +6284,7 @@ fun ChatScreen(
                                         !event.isShiftPressed &&
                                         sendOnEnter
                                     ) {
-                                        performEnterSend()
+                                        performEnterSend(true)
                                     } else false
                                 },
                             textStyle = mergedTextStyle,
@@ -6168,7 +6303,7 @@ fun ChatScreen(
                                 imeAction = if (sendOnEnter) ImeAction.Send else ImeAction.Default,
                             ),
                             keyboardActions = KeyboardActions(
-                                onSend = { performEnterSend() },
+                                onSend = { performEnterSend(false) },
                             ),
                             interactionSource = interactionSource,
                             decorationBox = { innerTextField ->
@@ -6300,6 +6435,31 @@ fun ChatScreen(
                         }
                     } else if (!nmPill) nmTextField(Modifier.fillMaxWidth())
 
+                    // nanoMuse: keep microphone consent and credentials inside the separate Live dialog.
+                    val nmCanStartLive = !isStreaming && !recIsRecording && !nmChoosingName &&
+                        !com.openminis.app.ui.chat.voice.VoiceModePrefs.isVoiceActive
+                    if (nmTestChat && showGeminiLive) {
+                        ai.tama.voice.GeminiLiveDialog(
+                            providers = providerRepository,
+                            canStart = nmCanStartLive,
+                            ensureMic = ensureMicPermissionFlow,
+                            dismiss = { showGeminiLive = false },
+                        )
+                    }
+
+                    // nanoMuse: explain that the photo-edit draft is a new turn, not a history rewrite.
+                    if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test" &&
+                        editingId != null && !isStreaming && attachments.singleOrNull()?.isImage == true &&
+                        remember(inputText) { ai.tama.router.ReferenceEditIntent.select(inputText, hasImage = true,
+                            person = true, parallelTest = true) != null }) {
+                        Text(
+                            text = stringResource(R.string.nm_reference_edit_append_hint),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ChatColors.secondaryText,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        )
+                    }
+
                     // Button row below text field (iOS layout: + / ... mic send)
                     // nanoMuse: in the pill this is THE row — "+", the field, mic/send.
                     Row(
@@ -6342,6 +6502,18 @@ fun ChatScreen(
                                             showAttachMenu = false
                                             viewModel.setInputText(viewModel.showSlashMenuOverInput(inputText))
                                             try { inputFocusRequester.requestFocus() } catch (_: IllegalStateException) {}
+                                        },
+                                    )
+                                }
+                                // nanoMuse: a separate Gemini Live session, only in TAMA Test.
+                                if (nmTestChat && com.openminis.app.speech.SpeechRecognitionManager.hasMicrophoneHardware) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.nm_live_title)) },
+                                        leadingIcon = { Icon(Icons.Default.Mic, contentDescription = null) },
+                                        enabled = nmCanStartLive,
+                                        onClick = {
+                                            showAttachMenu = false
+                                            showGeminiLive = true
                                         },
                                     )
                                 }
@@ -7115,9 +7287,29 @@ fun ChatScreen(
 
     // Session Token Usage bottom sheet
     if (showTokenUsageSheet) {
+        val parallelTest = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test"
+        val info = if (parallelTest) {
+            val config by providerRepository.config.collectAsState()
+            val activeEntryId by viewModel.activeEntryId.collectAsState()
+            val evidence by providerRepository.tamaFreeEvidence.collectAsState()
+            val refusals by providerRepository.tamaPaymentRefusals.collectAsState()
+            val entry = config.modelEntries.singleOrNull { it.id == activeEntryId }
+            val instance = config.instances.singleOrNull { it.id == entry?.providerInstanceId }
+            val metadata = remember(entry, instance, evidence, refusals) {
+                if (entry != null && instance != null) providerRepository.tamaModelMetadata(entry, instance) else null
+            }
+            ActiveChatModelInfo(modelName, providerName, entry, metadata)
+        } else null
         TokenUsageSheet(
             viewModel = viewModel,
             onDismiss = { showTokenUsageSheet = false },
+            activeModel = info,
+            displayedSessionId = nmDisplayedSessionId,
+            streaming = isStreaming,
+            onChangeModel = {
+                showTokenUsageSheet = false
+                showModelPicker = true
+            },
         )
     }
 
@@ -7201,6 +7393,7 @@ fun ChatScreen(
             defaultPrimaryGroupId = config.defaultPrimaryGroupId,
             config = config,
             providerRepository = providerRepository,
+            ownChatModeBusy = isStreaming, // nanoMuse: do not interrupt an in-flight turn from the picker
             onSelectGroup = { groupId ->
                 val group = availableGroups.firstOrNull { it.id == groupId }
                 val firstEntry = group?.memberEntryIds?.firstNotNullOfOrNull(::entryById)
@@ -7255,6 +7448,13 @@ fun ChatScreen(
             },
             onSelectEntry = { entryId ->
                 val entry = entryById(entryId)
+                val instance = entry?.let { providerRepository.instance(it.providerInstanceId) }
+                if (entry != null && instance != null && providerRepository.tamaFreeChatOnly(instance) &&
+                    !providerRepository.tamaAllowsChatModel(instance, entry.model.id)) {
+                    android.widget.Toast.makeText(context, context.getString(ai.tama.pricing.freeStatusAction(
+                        providerRepository.tamaFreeChatStatus(instance, entry.model.id))), android.widget.Toast.LENGTH_LONG).show()
+                    return@ModelPickerSheet
+                }
                 val label = entry?.model?.let(::nonTextLabelFor)
                 if (entry != null && label != null) {
                     pendingNonTextSelection = PendingNonTextSelection.Entry(
@@ -7319,7 +7519,7 @@ fun ChatScreen(
     }
 
     // Offload permission dialog
-    OffloadPermissionDialog()
+    OffloadPermissionDialog(chatSessionId = nmDisplayedSessionId)
 
     // URL preview sheet — shown when a markdown link is tapped
     previewUrl?.let { url ->
@@ -7380,6 +7580,7 @@ fun ChatScreen(
             items = items,
             startIndex = startIdx,
             onDismiss = { previewImageGallery = null },
+            onUseReference = useChatImageAsReference,
         )
     }
 

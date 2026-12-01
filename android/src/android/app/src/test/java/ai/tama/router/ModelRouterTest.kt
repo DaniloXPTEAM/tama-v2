@@ -50,6 +50,24 @@ class ModelRouterTest {
         assertTrue(none.rejected.any { Need.IMAGE_GENERATION in it.missing })
     }
 
+    @Test fun `cost and destination blocks do not erase capability credential or consent`() {
+        val vision = setOf(Need.CHAT, Need.VISION)
+        val ready = candidate("free-list", capabilities = vision)
+        val choices = listOf(
+            ready.copy(accessBlock = ModelRouter.AccessBlock.FREE_ONLY),
+            ready.copy(entryId = "payment", accessBlock = ModelRouter.AccessBlock.PAYMENT),
+            ready.copy(entryId = "destination", accessBlock = ModelRouter.AccessBlock.DESTINATION),
+            ready.copy(entryId = "transport", accessBlock = ModelRouter.AccessBlock.TRANSPORT),
+            ready.copy(entryId = "key", credentialed = false),
+            ready.copy(entryId = "consent", automaticApproved = false),
+        )
+        val blocked = ModelRouter.pick(choices, vision, ready.entryId) as ModelRouter.Choice.None
+        assertEquals(listOf(ModelRouter.Reason.FREE_ONLY_BLOCKED, ModelRouter.Reason.PAYMENT_REQUIRED,
+            ModelRouter.Reason.DESTINATION_BLOCKED, ModelRouter.Reason.UNSUPPORTED_TRANSPORT,
+            ModelRouter.Reason.NO_CREDENTIAL, ModelRouter.Reason.NOT_APPROVED), blocked.rejected.map { it.reason })
+        assertEquals(ready, selected(ModelRouter.pick(choices.drop(1) + ready, vision, ready.entryId)))
+    }
+
     @Test fun stickyOnlyWhileEligibleThenPreferenceAndFreeAreHonored() {
         val free = candidate("free").copy(verifiedFree = true)
         val paidApproved = candidate("paid").copy(preference = 1)
@@ -119,4 +137,36 @@ class ModelRouterTest {
         assertFalse(CapabilityEvidence.explicitlyUnsupportedTools(429, yes.first()))
         assertEquals(setOf(Need.CHAT), CapabilityEvidence.effective(setOf(Need.CHAT, Need.TOOLS), setOf(Need.TOOLS)))
     }
+
+    @Test fun `approved chat can recover after reopen without a personal key bound to the chat`() {
+        val unapprovedInitial = ModelRouter.Candidate("initial", "keyless", setOf(Need.CHAT), Profile.LEAN, 80, 64)
+        // The saved route has consent, but its in-memory catalogue was lost, including CHAT evidence.
+        val saved = unapprovedInitial.copy(entryId = "saved", providerId = "owned", capabilities = emptySet(),
+            credentialed = false, automaticApproved = true, automaticCostAllowed = false)
+        val choices = listOf(unapprovedInitial, saved)
+        val needs = setOf(Need.CHAT)
+        val none = ModelRouter.pick(choices, needs, currentEntryId = unapprovedInitial.entryId) as ModelRouter.Choice.None
+        assertEquals(setOf(saved.entryId), AutoChatEvidenceRecovery.candidates(none, choices, needs))
+        // Read-only metadata may establish this exact route; fetching it is not enough on its own.
+        val documented = saved.copy(capabilities = needs, credentialed = true, automaticCostAllowed = true)
+        val selected = ModelRouter.pick(listOf(unapprovedInitial, documented), needs, unapprovedInitial.entryId) as ModelRouter.Choice.Selected
+        assertEquals(saved.entryId, selected.candidate.entryId)
+        // Unknown price even after catalogue refresh, or no saved consent: no dispatch.
+        assertTrue(ModelRouter.pick(listOf(documented.copy(automaticCostAllowed = false)), needs) is ModelRouter.Choice.None)
+        assertTrue(ModelRouter.pick(listOf(documented.copy(automaticApproved = false)), needs) is ModelRouter.Choice.None)
+
+        val missingVision = needs + Need.VISION
+        val noVision = ModelRouter.pick(choices, missingVision) as ModelRouter.Choice.None
+        assertTrue(AutoChatEvidenceRecovery.candidates(noVision, choices, missingVision).isEmpty())
+        val onlyFree = saved.copy(credentialed = true, accessBlock = ModelRouter.AccessBlock.FREE_ONLY)
+        val restricted = ModelRouter.pick(listOf(onlyFree), needs) as ModelRouter.Choice.None
+        assertEquals(setOf(saved.entryId), AutoChatEvidenceRecovery.candidates(restricted, listOf(onlyFree), needs))
+        val payment = onlyFree.copy(accessBlock = ModelRouter.AccessBlock.PAYMENT)
+        assertTrue(AutoChatEvidenceRecovery.candidates(ModelRouter.pick(listOf(payment), needs) as ModelRouter.Choice.None,
+            listOf(payment), needs).isEmpty())
+        val noConsent = choices.map { it.copy(automaticApproved = false) }
+        val blocked = ModelRouter.pick(noConsent, needs) as ModelRouter.Choice.None
+        assertTrue(AutoChatEvidenceRecovery.candidates(blocked, noConsent, needs).isEmpty())
+    }
+
 }

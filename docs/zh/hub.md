@@ -63,7 +63,7 @@ hub 传递以下请求：
 
   发起设备可用 `stop {call}` 停止任务，`call` 是原始 `task` 帧 ID；也可用 `stop {conversation}`，指定当时命名的对话，省略对话名时就是它自身对应的设备对话。目标会在当前步骤结束后取消运行，返回 `{stopped: true}`，原 `task` 调用随后以 `cancelled` 失败。`{stopped: false}` 表示没有属于该发起设备的可停止任务，一台设备不能停止其他设备发起的任务。运行时、桌面版和手机都遵守这项规则。
 
-  运行时收到的 `task` 如果指定了正在执行任务的对话，会立即返回 `busy`。发起方应等待前一任务完成，或先停止它，再发起新任务。超过 hub 时限仍无回答时返回 `timeout`；目标智能体无法执行时返回 `failed`。任务虽已送达对话，但在请求模型前就被拒绝、未开始执行时，也返回 `failed` 并提供说明，不会返回空答案。桌面版收到新任务时，如果对应聊天在上次交付后已归档，会恢复该聊天，与用户打开聊天继续输入的行为一致。
+  运行时收到的 `task` 如果指定了正在执行任务的对话，会立即返回 `busy`。发起方应等待前一任务完成，或先停止它，再发起新任务。超过 hub 时限仍无回答时返回 `timeout`。Python 运行时的本轮任务若没有最终回答，则返回 `no_answer`，不会把中途文字或其他轮次的答案作为结果。目标设备无法执行任务时还可返回 `failed`。运行时和桌面版只在收到调用的连接上发送进度与结果，不会在重连后把这些帧转发到新连接。桌面版收到新任务时，如果对应聊天在上次交付后已归档，会恢复该聊天，与用户打开聊天继续输入的行为一致。
 
   `stream: true` 表示发起方会把每条 `text` 更新到上一个 `tool` 之后的文字位置。此时 nanoMuse 桌面版还会发送 `text {text, interim, partial: true}`，包含模型正在撰写的消息，最多每 250 ms 更新一次，完成后仍发送完整消息。未请求流式显示的客户端每条消息只收到一次；Android 的 `nanomuse-pc task` 会把每条 `text` 列为一个步骤。运行时目前忽略 `stream`。
 
@@ -147,6 +147,13 @@ hub 通过 `WS /v1/hub` 传输 JSON 文本帧，使用 `Authorization: Bearer nm
 ← sync     {what:"conversations", cursor, from}   another device pushed or deleted synced conversations; pull /v1/sync/changes
 ← working  {cid, from, device_name, working, at, state?, detail?}  another device started (true) or finished (false) a turn in that synced conversation; on a true, since relay 0.31, what it is doing (`state`: working | waiting; `detail`: the step, up to 160 characters)
 ```
+
+### 调用关联 {#call-correlation}
+
+发起方提供长度为 1 至 128 个字符的 ID，中继在返回给发起方的消息帧中保留该 ID。每次转发都会给目标设备分配独立的不透明 ID，目标必须在进度帧和最终结果帧中原样回传。路由绑定双方的活动连接。连接断开或被替换后，即使设备身份相同，旧连接也不能向后续调用发送消息帧。
+
+`stop {call}` 只会把当前发起连接的原始任务 ID 转换成对应目标 ID。未知或不明确的引用不转发，而是返回 `{stopped: false}`。精确停止不会回退到 `conversation`。超时后，双方连接仍有效时，可以保留精确停止路由，但不会继续转发回复。在超时前收到最终回复时，两条路由都会关闭。同一个连接不能重用任务 ID，达到 4,096 个后，必须重新连接才能发起新任务。重连不会恢复精确停止路由，也不能保证已经开始的工作已停止。`task.status` 和 `stop {conversation, turn_id}` 仍使用既有的持久轮次协议，不使用这些传输 ID。
+
 
 关闭码含义如下：
 

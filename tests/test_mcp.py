@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -261,3 +262,53 @@ async def test_a_handshake_that_stalls_skips_the_server(monkeypatch):
         assert await manager.connect() == []
     finally:
         await manager.close()
+
+
+@pytest.mark.parametrize("cancel_startup", [True, False], ids=["startup-cancel", "early-delete"])
+async def test_mcp_handshake_owner_can_be_retired(tmp_path: Path, cancel_startup: bool):
+    """A stopped startup reaps its children; a deletion before discovery excludes that server."""
+    registry = ToolCollection()
+
+    def config(name: str, stall: bool = False) -> MCPServerSettings:
+        return MCPServerSettings(
+            name=name,
+            command=sys.executable,
+            args=[str(SERVER), "--wait-for-eof"] if stall else [str(SERVER)],
+            env={"TAMA_TEST_MCP_JOURNAL": str(tmp_path / name)},
+        )
+
+    manager = MCPManager(
+        [config("live"), config("waiting", stall=True), config("unstarted")], registry=registry
+    )
+    discovery = asyncio.create_task(manager.connect())
+    waiting = tmp_path / "waiting"
+    try:
+        async with asyncio.timeout(10):
+            while not waiting.is_file() or not waiting.stat().st_size:
+                await asyncio.sleep(0.01)
+        assert "live__echo" in registry and not discovery.done()
+        if cancel_startup:
+            discovery.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(discovery, timeout=10)
+            assert not registry
+        else:
+            await manager.close_server("unstarted")
+            await asyncio.wait_for(manager.close_server("waiting"), timeout=10)
+            assert {tool.server for tool in await asyncio.wait_for(discovery, timeout=10)} == {
+                "live"
+            }
+            assert "live__echo" in registry
+        assert "waiting__echo" not in registry and not (tmp_path / "unstarted").exists()
+        if os.name == "posix":
+            pid = int(waiting.read_text().strip().removeprefix("pid="))
+            with pytest.raises(ProcessLookupError):
+                os.kill(pid, 0)
+    finally:
+        await manager.close()
+        await asyncio.gather(discovery, return_exceptions=True)
+    assert not registry
+    if os.name == "posix":
+        pid = int((tmp_path / "live").read_text().strip().removeprefix("pid="))
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)

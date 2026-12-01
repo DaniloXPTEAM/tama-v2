@@ -1,0 +1,175 @@
+name: Pip identical-pose Android contrast, no recording
+
+on:
+  push:
+    branches: ['arena/a4704b56-tama-v2']
+    paths:
+      - '.github/workflows/tama-pip-cadence.yml'
+      - 'scripts/android/*pip-cadence*'
+      - 'scripts/android/start-pip-guest.sh'
+      - 'android/src/android/app/src/androidTestTamaTest/java/io/github/nanomuse/isolated/PipCadence*.kt'
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: github.repository == 'DaniloXPTEAM/tama-v2' && contains(github.event.head_commit.message, '[tama-pip-cadence]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        renderer: >-
+          ${{ fromJSON(contains(github.event.head_commit.message, '[tama-pip-habitat]') &&
+          contains(github.event.head_commit.message, '[tama-pip-swangle-only]') &&
+          '["swangle"]' || '["swangle","swiftshader"]') }}
+    env:
+      NDK_VERSION: 27.2.12479018
+      TAMA_PIP_CADENCE_ONLY: 'true'
+      TAMA_PIP_PRESENTATION_ONLY: ${{ contains(github.event.head_commit.message, '[tama-pip-presentation-only]') }}
+      TAMA_PIP_HABITAT_ONLY: ${{ contains(github.event.head_commit.message, '[tama-pip-habitat]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache-jdk: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26'
+          cache: false
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platforms;android-36 build-tools;35.0.0 cmake;3.22.1 ndk;${{ env.NDK_VERSION }} emulator system-images;android-35;google_apis;x86_64
+      - name: Prepare native dependencies
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          bash scripts/android/build-natives.sh
+      - name: Prepare the pinned Perfetto reader
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          stage=download
+          trap 'printf "::error title=Pip trace reader::Failure at %s.\n" "$stage"' ERR
+          d=$(mktemp -d "$RUNNER_TEMP/pip-cadence-tools.XXXXXX")
+          curl -fsSL --retry 2 --max-time 75 https://github.com/google/perfetto/releases/download/v59.1/linux-amd64.zip -o "$d/linux-amd64.zip"
+          stage=integrity
+          printf '%s  %s\n' 7deb8c2572c6ae7ec80cd719d388041079827b0c44a1659694d5d88faa4f501e "$d/linux-amd64.zip" | sha256sum -c --status
+          stage=extraction
+          binary="$d/trace_processor_shell"
+          unzip -p "$d/linux-amd64.zip" linux-amd64/trace_processor_shell > "$binary"
+          chmod 700 "$binary"
+          stage=version_check
+          "$binary" --version >/dev/null
+          printf 'PIP_TRACE_PROCESSOR=%s\n' "$binary" >> "$GITHUB_ENV"
+      - name: Make the matched 45-pose control inputs
+        run: |
+          set -euo pipefail
+          umask 077
+          d=$(mktemp -d "$RUNNER_TEMP/pip-cadence-py.XXXXXX")
+          python3 -m pip install --quiet --disable-pip-version-check --target "$d" 'pillow==11.3.0'
+          PYTHONPATH="$d" python3 scripts/android/build-pip-cadence.py \
+            android/src/android/app/src/androidTestTamaTest/assets/pip-cadence
+      - name: Assemble the x86_64 Test and instrumentation only
+        id: assemble
+        working-directory: android/src/android
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "${TAMA_TEST_KEYSTORE_FILE:-}"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          log=$(mktemp "$RUNNER_TEMP/pip-cadence-build.XXXXXX")
+          trap 'rm -f -- "$log"' EXIT
+          # Keep the same repositories and inputs. A slow dependency response is not a guest failure.
+          net=()
+          if [[ "$TAMA_PIP_HABITAT_ONLY" == true ]]; then
+            net=(-Dorg.gradle.internal.http.connectionTimeout=45000 -Dorg.gradle.internal.http.socketTimeout=90000)
+          fi
+          for attempt in 1 2; do
+            if ./gradlew --max-workers=1 --console=plain --no-daemon "${net[@]}" \
+              '-Dorg.gradle.jvmargs=-Xmx4608m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8' \
+              -Pkotlin.compiler.execution.strategy=in-process -Pkotlin.incremental=false \
+              -Pnm.abi=x86_64 -PtamaTestInstrumentation=true -PtamaHabitatCarePreview=true \
+              :app:assembleTamaTest :app:assembleTamaTestAndroidTest > "$log" 2>&1; then
+              exit 0
+            else
+              status=$?
+            fi
+            if [[ "$TAMA_PIP_HABITAT_ONLY" == true ]]; then
+              retry=false
+              facts=$(python3 ../../../scripts/android/diagnose-pip-cadence-build.py "$log" "$status") && retry=true
+              printf '::notice title=Pip build transport::attempt=%s exit=%s %s\n' "$attempt" "$status" "$facts"
+              if [[ "$attempt" == 1 && "$retry" == true ]]; then
+                # One retry after a backoff, only for a recognized transient transport failure.
+                sleep 20
+                continue
+              fi
+            elif [[ "$attempt" == 1 ]] && ! grep -Eq '^e: .*app/src/.*[.]kt:' "$log" &&
+              grep -Eqi 'Could not (download|GET|HEAD|resolve[[:space:]])|Connection timed out|UnknownHostException' "$log"; then
+              printf '::notice title=Pip build::Retrying one dependency-resolution failure before guest assembly.\n'
+              continue
+            fi
+            python3 ../../../scripts/android/summarize-build-failure.py "$log" "$status" || true
+            exit "$status"
+          done
+      - name: Enable KVM for the disposable guest
+        id: kvm
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+      - name: Reserve disk for the disposable Habitat guest
+        if: env.TAMA_PIP_HABITAT_ONLY == 'true'
+        run: |
+          set -euo pipefail
+          # The freshly assembled APKs are in outputs. Nothing after assembly consumes these
+          # intermediates. On this runner avoid competing with the disposable AVD for disk.
+          a=android/src/android/app/build
+          rm -rf -- "$a/intermediates" "$a/tmp"
+          available() { df -PB1 "$RUNNER_TEMP" | awk 'NR == 2 {print $4}'; }
+          before=$(available)
+          # A 4 GiB data partition is only part of the AVD footprint (system overlays,
+          # cache, install and trace staging also need space). The hosted runner denied a
+          # boot at 7.32 GB, so reserve 10 GiB on the actual filesystem used by the AVD.
+          floor=$((10 * 1024 ** 3))
+          if (( before < floor )); then
+            [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$(realpath "${ANDROID_HOME:?}")" == /usr/local/lib/android/sdk ]]
+            rm -rf -- "${HOME:?}/.gradle/caches" "${HOME:?}/.gradle/wrapper/dists"
+            go clean -cache -modcache
+            # Assembly is over. Drop the hosted image's other NDKs as well; the emulator
+            # and install/readback tools use no NDK after this step.
+            sudo rm -rf -- "$ANDROID_HOME/ndk"
+          fi
+          after=$(available)
+          printf '::notice title=Pip Habitat runner budget::before_bytes=%s after_bytes=%s floor_bytes=%s\n' "$before" "$after" "$floor"
+          if (( after < floor )); then
+            printf '::error title=Pip Habitat runner budget::The hosted runner cannot provide the 10 GiB boot reserve.\n'
+            exit 1
+          fi
+      - name: Measure the matched inputs on ${{ matrix.renderer }}, without a recorder
+        timeout-minutes: 9
+        env:
+          TAMA_PIP_RENDERER: ${{ matrix.renderer }}
+        run: |
+          set -euo pipefail
+          if [[ "$TAMA_PIP_HABITAT_ONLY" != true ]]; then
+            exec bash scripts/android/start-pip-guest.sh
+          fi
+          status=0
+          bash scripts/android/start-pip-guest.sh || status=$?
+          if [[ $status != 75 ]]; then exit "$status"; fi
+          printf '::warning title=Pip Habitat preflight::Retrying one boot failure before any installation or measurements.\n'
+          bash scripts/android/start-pip-guest.sh
+      - name: Discard APKs and temporary inputs, never publish them
+        if: ${{ always() }}
+        run: |
+          a=android/src/android/app
+          rm -f -- "$a"/build/outputs/apk/tamaTest/*.apk "$a"/build/outputs/apk/androidTest/tamaTest/*.apk
+          rm -rf -- "$a/src/androidTestTamaTest/assets/pip-cadence"

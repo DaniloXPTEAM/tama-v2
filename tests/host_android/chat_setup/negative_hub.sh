@@ -74,8 +74,8 @@ compile "$OUT/no-witness.jar" "$MAIN/HubTasks.kt" "${HUB_DEPENDENCIES[@]}" \
     "$OUT/no-witness/HubExecutionFixture.kt" "$HERE/HubJourneyFixtureHostTest.kt"
 expect_failure no-witness io.github.nanomuse.hub.HubJourneyFixtureHostTest journalAndTaskWiringRejectTheCollisionAndStopOnlyTheAcceptedRun "$OUT/no-witness.jar"
 
-mutate "$OUT/stop/HubStopFixture.kt" 'return running.stopExact(call.from.optString("id"), id, live, cancel)' \
-    'return running.stop(call.from.optString("id"), id, null, cancel)'
+mutate "$OUT/stop/HubStopFixture.kt" 'running.stopExact(sender, live.callId, live, cancel)' \
+    'running.stop(sender, live.callId, null, cancel)'
 compile "$OUT/session-wide.jar" "$MAIN/HubTasks.kt" "$HERE/stubs/BuildConfig.kt" \
     "$OUT/stop/HubStopFixture.kt" "$HERE/HubStopFixtureHostTest.kt"
 expect_failure session-wide io.github.nanomuse.hub.HubStopFixtureHostTest parallelPersistentStopMarksOnlyTheSelectedCall "$OUT/session-wide.jar"
@@ -83,8 +83,14 @@ expect_failure session-wide io.github.nanomuse.hub.HubStopFixtureHostTest parall
 # A normal-package setup failure keeps its inherited cleanup boundary.
 python3 "$HERE/prepare_hub_execution.py" "$OUT/no-legacy-boundary"
 mutate "$OUT/no-legacy-boundary/HubExecutionFixture.kt" 'if (!parallel) Provenance.arm(sessionId, Provenance.RUN_HUB)' 'if (!parallel) Unit'
-mutate "$OUT/no-legacy-boundary/HubExecutionFixture.kt" 'if (parallel) Provenance.arm(sessionId, Provenance.RUN_HUB)' 'Provenance.arm(sessionId, Provenance.RUN_HUB)'
+mutate "$OUT/no-legacy-boundary/HubExecutionFixture.kt" 'if (parallel && beforeDispatch == null) Provenance.arm(sessionId, Provenance.RUN_HUB)' 'Provenance.arm(sessionId, Provenance.RUN_HUB)'
 compile "$OUT/no-legacy-boundary.jar" "$MAIN/HubTasks.kt" "${HUB_DEPENDENCIES[@]}" \
     "$OUT/no-legacy-boundary/HubExecutionFixture.kt" "$HERE/HubExecutionFixtureHostTest.kt"
 expect_failure no-legacy-boundary io.github.nanomuse.hub.HubExecutionFixtureHostTest normalPackageKeepsLegacyCleanupWhenProvenanceFails "$OUT/no-legacy-boundary.jar"
-echo 'All six temporary Hub controls failed in their intended tests.'
+# Removing the send-boundary check must let an already-vetoed prompt reach the runner.
+python3 "$HERE/prepare_hub_execution.py" "$OUT/no-dispatch-veto"
+mutate "$OUT/no-dispatch-veto/HubExecutionFixture.kt" 'beforeDispatch?.invoke()' 'Unit'
+compile "$OUT/no-dispatch-veto.jar" "$MAIN/HubTasks.kt" "${HUB_DEPENDENCIES[@]}" \
+    "$OUT/no-dispatch-veto/HubExecutionFixture.kt" "$HERE/HubJourneyFixtureHostTest.kt"
+expect_failure no-dispatch-veto io.github.nanomuse.hub.HubJourneyFixtureHostTest stopAfterAcceptanceBeforePromptPreventsTheDispatch "$OUT/no-dispatch-veto.jar"
+echo 'All seven temporary Hub controls failed in their intended tests.'

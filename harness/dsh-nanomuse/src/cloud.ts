@@ -994,14 +994,17 @@ export default class NanomuseCloud extends Service {
                 if (args.new_conversation !== true) throw new HubError('context_lost', 'The remote conversation no longer exists')
                 return runner.createTaskSession(call.from)
               },
-                async (session, event) => {
+                async (session, event, beginDispatch) => {
                   if (this.state.account?.id !== identity.account) throw new HubError('denied', 'The account changed')
                   const key = JSON.stringify([identity.account, identity.caller, identity.conversation])
                   if (this.state.taskSessions?.[key] !== session) {
                     this.state.taskSessions = { ...this.state.taskSessions, [key]: session }
                     await this.writeState()
                   }
-                  return runner.task(args, { ...call, event }, session as SessionId)
+                  return runner.task(args, { ...call, event }, session as SessionId, (cancel) => {
+                    if (this.state.account?.id !== identity.account) throw new HubError('denied', 'The account changed')
+                    beginDispatch(cancel)
+                  })
                 })
             }
             await this.permit(call.from, 'task', brief('task', args))
@@ -1016,8 +1019,7 @@ export default class NanomuseCloud extends Service {
       ctx.effect(() => this.hub.handle('stop', async (args, call) => {
         if (args.turn_id === undefined) return runner.stop(args, call)
         const identity = owner(args, call.from)
-        const id = (await endpoint()).callId(identity, String(args.turn_id))
-        return id ? runner.stop({ call: id }, call) : { stopped: false }
+        return { stopped: await (await endpoint()).stop(identity, String(args.turn_id)) }
       }), 'nanomuse cloud: stop')
       ctx.effect(() => this.hub.handle('approve', (args, call) => this.phoneApprove(args, call) ?? runner.approve(args, call)), 'nanomuse cloud: approve')
       ctx.effect(() => () => {

@@ -282,6 +282,7 @@ internal fun AttachmentChip(
     onRemove: () -> Unit,
     onClick: () -> Unit = {},
     onLongClick: (() -> Unit)? = null,
+    referenceIndex: Int? = null, // nanoMuse
 ) {
     // iOS UserAttachmentList parity: 64dp chip + xmark.circle.fill remove
     // badge at the top-right that sits HALF on the chip and HALF outside
@@ -316,6 +317,14 @@ internal fun AttachmentChip(
                         .clip(chipShape)
                         .border(1.dp, ChatColors.thumbnailBorder, chipShape),
                     contentScale = ContentScale.Crop,
+                )
+                // nanoMuse: the attachments row and the consent use the same ordinals.
+                if (referenceIndex != null) Text(
+                    text = "#$referenceIndex",
+                    modifier = Modifier.align(Alignment.BottomStart)
+                        .background(MaterialTheme.colorScheme.surface).padding(horizontal = 4.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
             } else {
                 // File chip (iOS: icon + filename inside a tinted square)

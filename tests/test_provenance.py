@@ -166,9 +166,11 @@ class FakeCloud:
 
 
 @pytest.fixture()
-def cloud() -> Iterator[FakeCloud]:
+def cloud(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeCloud]:
     """A signed-in runtime: the fake relay installed, the device named; undone after."""
     fake = FakeCloud()
+    # A new relay fixture starts ready; don't inherit backoff from another test's relay.
+    monkeypatch.setattr(telemetry, "_paused_until", 0.0)
     telemetry.install(fake, lambda: "key-1")  # type: ignore[arg-type]
     session.set_device("pc-test0001")
     session.set_cloud_base(RELAY)

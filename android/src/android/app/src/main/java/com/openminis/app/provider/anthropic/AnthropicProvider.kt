@@ -56,9 +56,9 @@ class AnthropicProvider(
     internal var singleUseDirectRequest: Boolean = false
     internal var beforeDirectRequest: (() -> Unit)? = null
 
-    private fun protectDirectRequest(request: Request): Request {
+    private fun protectDirectRequest(request: Request, oneShot: Boolean = singleUseDirectRequest): Request {
         val body = request.body
-        return if (singleUseDirectRequest && body != null)
+        return if (oneShot && body != null)
             request.newBuilder().method(request.method, body.singleUseImageBody()).build()
         else request
     }
@@ -106,6 +106,10 @@ class AnthropicProvider(
         tools: List<AgentToolDefinition>,
         thinkingLevel: ThinkingLevel,
     ): LLMResponse = withContext(Dispatchers.IO) {
+        // nanoMuse: check the destination before exposing a recognized key.
+        if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") {
+            ai.tama.providers.KeyDestinationGuard.requireAllowed(true, apiKey, basePath)
+        }
         // nanoMuse: a selected model or account does not establish its request cost.
         ai.tama.pricing.ModelCostGuard.requireAllowed()
         val body = buildRequestBody(messages, systemPrompt, maxTokens, stream = false, temperature = temperature, imageParts = imageParts, tools = tools, thinkingLevel = thinkingLevel)
@@ -149,6 +153,10 @@ class AnthropicProvider(
         tools: List<AgentToolDefinition>,
         thinkingLevel: ThinkingLevel,
     ): Flow<LLMStreamChunk> = callbackFlow {
+        // nanoMuse: check the destination before exposing a recognized key.
+        if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") {
+            ai.tama.providers.KeyDestinationGuard.requireAllowed(true, apiKey, basePath)
+        }
         // nanoMuse: block unknown-cost streams before building the outbound request.
         ai.tama.pricing.ModelCostGuard.requireAllowed()
         val body = buildRequestBody(messages, systemPrompt, maxTokens, stream = true, temperature = temperature, imageParts = imageParts, tools = tools, thinkingLevel = thinkingLevel)
@@ -157,7 +165,10 @@ class AnthropicProvider(
         // here, once inside buildRequest); each emitted string was tens of
         // MB on long agent loops and stacked under GC pressure.
         val bodyStr = body.toString()
-        val request = protectDirectRequest(buildRequest(bodyStr, body))
+        val imagePost = coroutineContext[ai.tama.media.ChatImagePost] // nanoMuse: scoped to this visual request.
+        val oneShot = singleUseDirectRequest || imagePost != null ||
+            coroutineContext[ai.tama.pricing.ModelCostGuard.ChatReplayConsent] != null // nanoMuse: no hidden POST replay.
+        val request = protectDirectRequest(buildRequest(bodyStr, body), oneShot)
         // nanoMuse: a later model or credential change cannot rewrite this failure's details.
         val requestModel = body.opt("model") as? String
         val credentials = requestCredentials(request)
@@ -173,7 +184,9 @@ class AnthropicProvider(
         // nanoMuse: the guards may have changed while the request was prepared.
         beforeDirectRequest?.invoke()
         ai.tama.pricing.ModelCostGuard.requireAllowed()
-        val requestClient = if (singleUseDirectRequest) client.singleUseImageClient() else client
+        val requestClient = if (oneShot) client.singleUseImageClient() else client // nanoMuse
+        ai.tama.pricing.ModelCostGuard.requireCurrentChatReplay(coroutineContext) // nanoMuse
+        imagePost?.beforePost()
         val response = requestClient.newCall(request).execute()
         val durationMs = System.currentTimeMillis() - startTime
 

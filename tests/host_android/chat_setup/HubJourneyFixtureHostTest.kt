@@ -29,8 +29,10 @@ class HubJourneyFixtureHostTest {
         AgentForegroundService.attempts.set(0)
         AgentForegroundService.fail = false
         Provenance.fail = false
+        Provenance.attempts.set(0)
         HeadlessChatRunner.attempts.set(0)
         HeadlessChatRunner.behavior = { PromptResult() }
+        HeadlessChatRunner.beforeSend = {}
         HeadlessChatRunner.cancelBehavior = { _, _ -> true }
     }
 
@@ -92,4 +94,66 @@ class HubJourneyFixtureHostTest {
             workers.shutdownNow()
         }
     }
+
+    @Test fun stopBeforeHubTasksRegistrationPreventsExecutionSetup() {
+        val hub = HubExecutionFixture()
+        val app = MinisApp()
+        val workers = Executors.newSingleThreadExecutor()
+        val waiting = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        app.chatRepository.dao.beforeLookup = {
+            waiting.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+        }
+        val original = task(oldConversation)
+        val owner = TurnOwner("synthetic-account", "desk", oldConversation)
+        try {
+            val result = workers.submit<JSONObject> { hub.task(app, original) }
+            assertTrue(waiting.await(5, TimeUnit.SECONDS))
+            assertEquals("accepted", EndpointBinding.endpoint.status(owner, turn).getString("state"))
+            assertNull(hub.running.find("desk", original.id, null))
+            assertTrue(hub.stop(app, IncomingCall("stop", "desk", original.args)))
+            release.countDown()
+            assertEquals("cancelled", result.get(5, TimeUnit.SECONDS).getString("state"))
+            assertEquals(listOf("accepted"), original.events.map { it.getString("stage") })
+            assertEquals(0, AgentForegroundService.attempts.get())
+            assertEquals(0, HeadlessChatRunner.attempts.get())
+        } finally {
+            release.countDown()
+            workers.shutdownNow()
+        }
+    }
+
+    @Test fun stopAfterAcceptanceBeforePromptPreventsTheDispatch() {
+        val hub = HubExecutionFixture()
+        val app = MinisApp()
+        val workers = Executors.newSingleThreadExecutor()
+        val waiting = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        HeadlessChatRunner.beforeSend = {
+            waiting.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+        }
+        // No ChatViewModel receipt exists until readiness completes.
+        HeadlessChatRunner.cancelBehavior = { _, _ -> false }
+        val original = task(oldConversation)
+        val owner = TurnOwner("synthetic-account", "desk", oldConversation)
+        try {
+            val result = workers.submit<JSONObject> { hub.task(app, original) }
+            assertTrue(waiting.await(5, TimeUnit.SECONDS))
+            assertEquals("accepted", EndpointBinding.endpoint.status(owner, turn).getString("state"))
+            val stop = IncomingCall("stop-before-dispatch", "desk", original.args)
+            assertTrue("Stop after accepted must not depend on a live ChatViewModel receipt", hub.stop(app, stop))
+            release.countDown()
+            assertEquals("cancelled", result.get(5, TimeUnit.SECONDS).getString("state"))
+            assertEquals(0, HeadlessChatRunner.attempts.get())
+            assertEquals(0, Provenance.attempts.get())
+            assertEquals("cancelled", hub.task(app, original).getString("state"))
+        } finally {
+            release.countDown()
+            workers.shutdownNow()
+            HeadlessChatRunner.beforeSend = {}
+        }
+    }
+
 }

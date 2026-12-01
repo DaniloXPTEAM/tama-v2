@@ -2,6 +2,7 @@ package com.openminis.app.offload
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Bitmap
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -35,6 +36,9 @@ object OffloadPermissionManager {
         val sessionId: String,
         /** A legacy shell image call has no trustworthy person-turn provenance. */
         val oneTimeOnly: Boolean = false,
+        /** Ordered in-memory thumbnails owned by this chat and this one request. */
+        val referencePreviews: List<Bitmap> = emptyList(),
+        val ownerOnly: Boolean = false, // nanoMuse: a different screen must not answer an upload.
     )
 
     enum class PermissionCategory(val displayName: String) {
@@ -426,7 +430,11 @@ object OffloadPermissionManager {
         sessionId: String,
         requireFreshApproval: Boolean = false,
         grantScope: String? = null,
+        referencePreviews: List<Bitmap> = emptyList(),
+        ownerOnly: Boolean = false,
     ): Boolean {
+        require(referencePreviews.isEmpty() || requireFreshApproval)
+        require(!ownerOnly || requireFreshApproval) // nanoMuse: a screen-scoped upload never takes a remembered grant.
         val grant = SessionGrant(toolName, grantScope)
         val (epoch, sessionVersion) = synchronized(permissionStateLock) {
             val current = activeSessionEpochs.getOrPut(sessionId) { SessionEpoch() }
@@ -467,6 +475,8 @@ object OffloadPermissionManager {
                                 description = "Allow ${info?.displayName ?: toolName} access?",
                                 sessionId = sessionId,
                                 oneTimeOnly = requireFreshApproval,
+                                referencePreviews = referencePreviews.toList(),
+                                ownerOnly = ownerOnly,
                             )
                             true
                         }
@@ -488,6 +498,7 @@ object OffloadPermissionManager {
                         (permissionVersions[toolName] ?: 0L) != version) return@withLock false
                     when (response) {
                         Response.ALLOW_SESSION -> {
+                            if (ownerOnly && requireFreshApproval) return@withLock false // nanoMuse: only Allow once can approve this upload.
                             if (!requireFreshApproval) sessionGrants.getOrPut(sessionId) { mutableSetOf() }.add(grant)
                             true
                         }

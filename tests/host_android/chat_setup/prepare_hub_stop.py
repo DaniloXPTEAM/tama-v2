@@ -33,10 +33,10 @@ internal class FakeLive(val callId: String)
 internal class FakeEndpoint {
     var live: FakeLive? = null
     var onActive: (() -> Unit)? = null
-    @Suppress("UNUSED_PARAMETER") fun active(owner: String, turn: String): FakeLive? {
-        val snapshot = live
+    @Suppress("UNUSED_PARAMETER") fun stop(owner: String, turn: String, cancel: (FakeLive) -> Boolean): Boolean {
+        val snapshot = live ?: return false
         onActive?.invoke()
-        return snapshot
+        return cancel(snapshot)
     }
     @Suppress("UNUSED_PARAMETER") fun callId(owner: String, turn: String): String? = live?.callId
 }

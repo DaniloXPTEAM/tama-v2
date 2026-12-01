@@ -11,7 +11,13 @@ leia nesta ordem:
 
 ## Regras para a próxima sessão Arena
 
-- Continue primeiro o TAMA e seu motor. Não inicie Gabi V2 nem novas partes do Pet nesta fase.
+- Continue primeiro o TAMA e seu motor, seguindo o Planner Mestre P01–P38. Não inicie Gabi V2
+  nem novas partes do Pet nesta fase.
+- **Não iniciar testes físicos nem pedir diagnóstico do POCO agora.** Conclua todos os itens
+  aplicáveis de implementação e validação sem aparelho do [portão pré-aparelho](docs/TAMA_V2_MATRIZ_ANDROID_QA.md#portao-pre-aparelho).
+  Depois, com autorização, execute os aceites que só podem ser provados fisicamente. Não descarte
+  itens do Planner nem trate um teste de host como aceite no aparelho. O [recorte P13–P15 e C1/C2](docs/TAMA_V2_P13_CONTRATOS_HOST.md)
+  registra o que já foi provado e as lacunas entre a branch, a REV7 e o W8.
 - Faça todas as alterações na branch desta sessão, preserve os arquivos do usuário e não faça
   merge do nanoMuse. O ZIP começa sem histórico Git; isso não apaga a origem ou as licenças.
 - Não solicite, armazene ou publique credenciais. Não faça chamadas que possam cobrar sem
@@ -29,6 +35,27 @@ leia nesta ordem:
 - O dono escolheu MIT para suas contribuições originais próprias: leia `LICENSE-TAMA-MIT` e
   `LICENCIAMENTO_TAMA.md` e confirme o titular. Preserve `LICENSE`, `android/LICENSE`, `NOTICE`,
   `THIRD_PARTY_NOTICES.md` e as licenças de terceiros; a MIT própria não altera o código herdado.
+
+## Revisão local deste ramo
+
+O [fechamento local do TAMA V2 Test](docs/TAMA_V2_FECHAMENTO_REVISAO_LOCAL.md) identifica a fonte,
+registra correções e regressões de host e separa o próximo teste no POCO da QA Android em guest.
+O [reteste na retomada](docs/TAMA_V2_FECHAMENTO_REVISAO_LOCAL.md#retomada-host) confirmou a mesma
+fonte e 2.121 testes Python sem `live` aprovados no computador, sem falhas. Não há APK desta fonte
+nem aceite em aparelho. Os resultados históricos abaixo não homologam esta fonte.
+
+Para a rodada mais recente, veja a [matriz host e o kit sem APK](docs/TAMA_V2_ENTREGA_HOST.md) e
+as [provas do motor, Hub e eventos Desktop](docs/TAMA_V2_P13_CONTRATOS_HOST.md). O código e os testes
+de host não liberam o portão pré-aparelho nem substituem uma montagem Android autorizada.
+
+## Retomada da QA Android na PR #7
+
+Use o [handoff de QA Android](docs/TAMA_V2_HANDOFF_ANDROID_QA.md) e a
+[matriz de código, UI e provas](docs/TAMA_V2_MATRIZ_ANDROID_QA.md) para continuar a PR #7.
+O primeiro ensaio Android deu prova parcial em API 35; os retestes não produziram prova nova.
+A rota atual usa `tama-local-qa.sh` numa VM descartável, sem aguardar o Actions e sem instalar no
+POCO. As provas host da rotina não substituem a execução Android. A seção abaixo é o estado
+histórico da cópia anterior, não o resultado da QA atual.
 
 ## Estado resumido
 

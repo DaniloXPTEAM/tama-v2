@@ -6,51 +6,49 @@ import io.github.nanomuse.cloud.NanoMuseCloud
 import org.json.JSONObject
 import java.io.File
 import java.io.FileNotFoundException
-import java.util.concurrent.ConcurrentHashMap
 
 internal class PersistentTaskEndpoint(private val journal: PersistentTurns) {
-    private val calls = ConcurrentHashMap<Pair<TurnOwner, String>, LiveTurn>()
-
     fun status(owner: TurnOwner, turn: String): JSONObject {
         val result = journal.status(owner, turn) ?: return PersistentTurns.state("unknown")
-        if (result.optString("state") == "accepted") calls[owner to turn]?.let { result.put("events", it.events()) }
+        if (result.optString("state") == "accepted") active(owner, turn)?.let { result.put("events", it.events()) }
         return result
     }
 
-    // nanoMuse: retain this invocation's identity for a stop that races with id reuse.
-    fun active(owner: TurnOwner, turn: String): LiveTurn? =
-        calls[owner to turn]?.takeIf { journal.status(owner, turn)?.optString("state") == "accepted" }
-
+    fun active(owner: TurnOwner, turn: String): LiveTurn? = journal.active(owner, turn)
     fun callId(owner: TurnOwner, turn: String): String? = active(owner, turn)?.callId
+
+    // Call the executor outside the journal lock. It must still match this invocation.
+    fun stop(owner: TurnOwner, turn: String, cancel: (LiveTurn) -> Boolean): Boolean =
+        when (val stop = journal.stopBeforeDispatch(owner, turn)) {
+            PersistentTurns.Stop.NotLive -> false
+            PersistentTurns.Stop.Prevented -> true
+            is PersistentTurns.Stop.Dispatched -> cancel(stop.invocation)
+        }
 
     fun run(
         owner: TurnOwner, turn: String, call: IncomingCall, create: () -> String,
         execute: (String, (JSONObject) -> Unit, LiveTurn) -> JSONObject, // nanoMuse: pass the live invocation witness.
     ): JSONObject {
-        val reservation = journal.accept(owner, turn, create)
-        if (!reservation.accepted) return reservation.result
-        val key = owner to turn
         val live = LiveTurn(call.id)
-        calls[key] = live
+        val reservation = journal.accept(owner, turn, live, create)
+        if (!reservation.accepted) return reservation.result
         val emit: (JSONObject) -> Unit = { event ->
-            live.record(event)
-            call.event(event)
-        }
-        try {
-            val result = try {
-                emit(JSONObject().put("stage", "accepted").put("turn_id", turn))
-                PersistentTurns.state("completed").put("text", execute(reservation.session, emit, live).optString("text")) // nanoMuse: same witness as active().
-            } catch (failure: HubActions.Refused) {
-                if (failure.code == "cancelled") PersistentTurns.state("cancelled")
-                else PersistentTurns.state("failed").put("error", failure.code).put("message", failure.message)
-            } catch (_: Exception) {
-                PersistentTurns.state("failed").put("error", "failed").put("message", "The execution device could not finish the turn")
+            if (!live.dispatchPrevented) {
+                live.record(event)
+                call.event(event)
             }
-            journal.finish(owner, turn, result)
-            return result
-        } finally {
-            calls.remove(key)
         }
+        val result = try {
+            emit(JSONObject().put("stage", "accepted").put("turn_id", turn))
+            if (live.dispatchPrevented) PersistentTurns.state("cancelled")
+            else PersistentTurns.state("completed").put("text", execute(reservation.session, emit, live).optString("text"))
+        } catch (failure: HubActions.Refused) {
+            if (failure.code == "cancelled") PersistentTurns.state("cancelled")
+            else PersistentTurns.state("failed").put("error", failure.code).put("message", failure.message)
+        } catch (_: Exception) {
+            PersistentTurns.state("failed").put("error", "failed").put("message", "The execution device could not finish the turn")
+        }
+        return journal.finish(owner, turn, result)
     }
 
     companion object {
@@ -71,15 +69,18 @@ internal class PersistentTaskEndpoint(private val journal: PersistentTurns) {
                 "{}"
             }
             val journal = PersistentTurns(initial) { snapshot ->
+                val bytes = snapshot.toByteArray(Charsets.UTF_8)
                 val stream = file.startWrite()
                 try {
-                    stream.write(snapshot.toByteArray(Charsets.UTF_8))
+                    stream.write(bytes)
                     stream.fd.sync()
                     file.finishWrite(stream)
                 } catch (error: Exception) {
                     file.failWrite(stream)
                     throw error
                 }
+                // AtomicFile can log a failed rename without throwing it to the writer.
+                check(file.readFully().contentEquals(bytes)) { "Could not commit the turn journal" }
             }
             return PersistentTaskEndpoint(journal).also { instance = it }
         }

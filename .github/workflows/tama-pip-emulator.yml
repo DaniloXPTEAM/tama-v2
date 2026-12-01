@@ -1,0 +1,296 @@
+name: TAMA Test Habitat on a disposable emulator
+
+on:
+  push:
+    branches: ['arena/a4704b56-tama-v2']
+    paths:
+      - '.github/workflows/tama-pip-emulator.yml'
+      - 'scripts/android/tama-pip-emulator.sh'
+      - 'scripts/android/start-pip-guest.sh'
+      - 'scripts/android/pack-pip-evidence.py'
+      - 'scripts/android/build-pip-egg-fixture.py'
+      - 'scripts/android/build-pip-clip-probe.py'
+      - 'scripts/android/build-pip-care-motion.py'
+      - 'scripts/android/build-pip-decoder-probe.py'
+      - 'scripts/android/build-pip-upgrade-baseline.sh'
+      - 'android/src/android/app/build.gradle.kts'
+      - 'android/src/android/app/src/androidTestTamaTest/**'
+      - 'android/src/android/app/src/tamaTest/assets/pip/**'
+      - 'android/src/android/app/src/tamaHabitatCarePreview/**'
+      - 'android/src/android/app/src/main/java/ai/tama/pet/**'
+      - 'android/src/android/app/src/main/java/io/github/nanomuse/pet/**'
+      - 'android/src/android/app/src/test/java/ai/tama/pet/**'
+      - 'android/src/android/app/src/androidTest/java/io/github/nanomuse/isolated/Pip*InstrumentedTest.kt'
+      - 'android/src/android/app/src/androidTest/java/io/github/nanomuse/isolated/ReferenceRegressionInstrumentedTest.kt'
+      - 'android/src/android/app/src/androidTest/assets/pip-approved/**'
+      - 'android/src/android/app/src/androidTest/java/io/github/nanomuse/pet/**'
+
+permissions:
+  contents: read
+
+jobs:
+  pip-emulator:
+    if: ${{ github.repository == 'DaniloXPTEAM/tama-v2' && (contains(github.event.head_commit.message, '[tama-pip-p1]') || contains(github.event.head_commit.message, '[tama-world-f1]')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 48
+    outputs:
+      media: ${{ steps.pip_report.outputs.media }}
+      clips: ${{ steps.pip_report.outputs.clips }}
+    env:
+      NDK_VERSION: 27.2.12479018
+      TAMA_WORLD_REHEARSAL: ${{ contains(github.event.head_commit.message, '[tama-world-f1]') }}
+      TAMA_WORLD_PROFILE_ONLY: ${{ contains(github.event.head_commit.message, '[tama-world-profile-only]') }}
+      TAMA_WORLD_UI_ONLY: ${{ contains(github.event.head_commit.message, '[tama-world-ui-only]') }}
+      TAMA_WORLD_UPGRADE_ONLY: ${{ contains(github.event.head_commit.message, '[tama-world-upgrade-only]') }}
+      TAMA_WORLD_CLIPS_ONLY: ${{ contains(github.event.head_commit.message, '[tama-world-clips-only]') }}
+      TAMA_HABITAT_CARE_PREVIEW: ${{ contains(github.event.head_commit.message, '[tama-world-care-preview]') }}
+      TAMA_WORLD_CARE_CAPTURE_ONLY: ${{ contains(github.event.head_commit.message, '[tama-world-care-capture-only]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache-jdk: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26'
+          cache: false
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platforms;android-36 build-tools;35.0.0 cmake;3.22.1 ndk;${{ env.NDK_VERSION }} emulator system-images;android-35;google_apis;x86_64
+      - name: Prepare native libraries for the Test APK
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          bash scripts/android/build-natives.sh
+      - name: Build debug-signed emulator APKs and run only pet JUnit tests
+        id: android_build
+        timeout-minutes: 25
+        working-directory: android/src/android
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          log="$RUNNER_TEMP/tama-pip-build.log"
+          trap 'rm -f -- "$log"' EXIT
+          preview=()
+          if [[ $TAMA_HABITAT_CARE_PREVIEW == true ]]; then
+            [[ $TAMA_WORLD_CLIPS_ONLY == true ]]
+            preview=(-PtamaHabitatCarePreview=true)
+          fi
+          for attempt in 1 2; do
+            if ./gradlew "${preview[@]}" --max-workers=1 --no-daemon --console=plain \
+                '-Dorg.gradle.jvmargs=-Xmx4608m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8' \
+                -Pkotlin.compiler.execution.strategy=in-process -Pkotlin.incremental=false \
+                -Pnm.abi=x86_64 -PtamaTestInstrumentation=true :app:assembleTamaTest :app:assembleTamaTestAndroidTest \
+                :app:testTamaTestUnitTest --tests 'ai.tama.pet.*' --tests 'io.github.nanomuse.pet.*' >"$log" 2>&1; then
+              python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree
+          suites = [ElementTree.parse(p).getroot() for p in Path('app/build/test-results/testTamaTestUnitTest').glob('TEST-*.xml')]
+          assert suites and all(s.get('name', '').startswith(('ai.tama.pet.', 'io.github.nanomuse.pet.')) for s in suites)
+          assert all(int(s.get('failures', 0)) == int(s.get('errors', 0)) == 0 for s in suites)
+          count = sum(int(s.get('tests', 0)) - int(s.get('skipped', 0)) for s in suites)
+          assert count > 0
+          print(f'::notice title=tama-pip-junit::{count} pet unit tests passed.')
+          PY
+              exit 0
+            else
+              status=$?
+            fi
+            if [[ "$attempt" == 1 ]] && ! grep -Eq '^e: .*app/src/.*[.]kt:' "$log" &&
+              grep -Eqi 'Could not (download|GET|HEAD|resolve[[:space:]])|Connection timed out|UnknownHostException' "$log"; then
+              echo 'Retrying a dependency fetch failure once.'
+              continue
+            fi
+            python3 ../../../scripts/android/summarize-build-failure.py "$log" "$status" app/build/test-results/testTamaTestUnitTest
+            exit "$status"
+          done
+      - name: Build the pinned pre-F1 Test APK for local replacement
+        if: env.TAMA_WORLD_UPGRADE_ONLY == 'true'
+        timeout-minutes: 15
+        run: bash scripts/android/build-pip-upgrade-baseline.sh
+      - name: Enable KVM for the disposable guest
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+      - name: Prepare the screen recording tools
+        if: env.TAMA_WORLD_PROFILE_ONLY != 'true' && env.TAMA_WORLD_UPGRADE_ONLY != 'true' && (env.TAMA_WORLD_CLIPS_ONLY != 'true' || env.TAMA_HABITAT_CARE_PREVIEW == 'true')
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          tools=$(mktemp -d "$RUNNER_TEMP/tama-pip-av.XXXXXX")
+          fetch_tool() {
+            local name=$1 version=$2 digest=$3 archive="$tools/$1.tgz"
+            if command -v "$name" >/dev/null; then return; fi
+            curl --fail --silent --show-error --location --retry 2 --retry-max-time 85 \
+              --connect-timeout 12 --max-time 60 \
+              "https://registry.npmjs.org/@$name-installer/linux-x64/-/linux-x64-$version.tgz" -o "$archive"
+            printf '%s  %s\n' "$digest" "$archive" | sha256sum --check --status
+            tar -xOzf "$archive" "package/$name" > "$tools/$name"
+            chmod u+x "$tools/$name"
+            rm -- "$archive"
+          }
+          fetch_tool ffmpeg 4.1.0 b836abe532912ae6c3388dbe713952af293a3d005fc9e4d34d52f14da99dda71
+          fetch_tool ffprobe 5.2.0 8b6b2e34bad5ea7cfbe1914185145f514f620f24203a1a421e8d00a698bf8e61
+          printf '%s\n' "$tools" >> "$GITHUB_PATH"
+      - name: Run the selected isolated Android Test evidence suite
+        timeout-minutes: 17
+        run: bash scripts/android/start-pip-guest.sh
+      - name: Repeat the unrecorded performance controls on SwiftShader
+        if: ${{ !cancelled() && steps.android_build.outcome == 'success' && env.TAMA_HABITAT_CARE_PREVIEW == 'true' && env.TAMA_WORLD_CARE_CAPTURE_ONLY != 'true' }}
+        timeout-minutes: 9
+        env:
+          TAMA_PIP_RENDERER: swiftshader
+          TAMA_WORLD_CARE_PROFILE_ONLY: 'true'
+        run: bash scripts/android/start-pip-guest.sh
+      - name: Remove the temporary debug APKs from this runner
+        if: ${{ always() }}
+        working-directory: android/src/android/app
+        run: |
+          rm -f -- build/outputs/apk/tamaTest/*.apk build/outputs/apk/androidTest/tamaTest/*.apk "$RUNNER_TEMP/tama-pip-legacy.apk"
+      - name: Report sanitized timing and test facts
+        if: ${{ !cancelled() }}
+        id: pip_report
+        run: |
+          d="$RUNNER_TEMP/tama-pip-evidence"
+          for f in test-summary metrics metrics-recorded cues egg-metrics egg-cues world-apk world-profile world-profile-recorded world-cycle-cues clip-probe clip-probe-recorded care-walk care-sequence care-sequence-recorded care-sequence-cues care-sequence-timeline; do
+            if [[ ! -s "$d/$f.txt" ]]; then continue; fi
+            value=$(<"$d/$f.txt")
+            printf '::notice title=tama-pip-%s::%s\n' "$f" "${value//$'\n'/%0A}"
+          done
+          for renderer in swangle swiftshader; do
+            f="$d/care-perf-$renderer.txt"
+            if [[ $renderer == swiftshader ]]; then f="$RUNNER_TEMP/tama-pip-perf-swiftshader/care-perf-swiftshader.txt"; fi
+            if [[ -s "$f" ]]; then
+              # Keep each controlled workload below the annotation size limit.
+              python3 - "$f" "$renderer" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          text = Path(sys.argv[1]).read_text()
+          for i, block in enumerate(re.split(r'\n(?=\[[a-z0-9_]+\])', text)):
+              print(f'::notice title=tama-pip-care-perf-{sys.argv[2]}-{i:02}::{block.strip().replace(chr(10), "%0A")}')
+          PY
+            fi
+          done
+          if [[ -s "$RUNNER_TEMP/tama-pip-perf-swiftshader/test-summary.txt" ]]; then
+            value=$(<"$RUNNER_TEMP/tama-pip-perf-swiftshader/test-summary.txt")
+            printf '::notice title=tama-pip-care-perf-swiftshader-summary::%s\n' "${value//$'\n'/%0A}"
+          fi
+          if [[ -f "$d/capture-verified" ]]; then
+            echo 'media=true' >> "$GITHUB_OUTPUT"
+          else
+            rm -f -- "$d/pip-habitat-60s.mp4" "$d/pip-habitat-interacoes.mp4" "$d"/pip-habitat-*.portable.json
+          fi
+          if [[ -f "$d/egg-capture-verified" ]]; then
+            echo 'media=true' >> "$GITHUB_OUTPUT"
+          else
+            rm -f -- "$d/pip-ovo-e-eclosao.mp4" "$d/pip-ovo-e-eclosao.portable.json"
+          fi
+          if [[ -f "$d/world-capture-verified" ]]; then
+            echo 'media=true' >> "$GITHUB_OUTPUT"
+          else
+            rm -f -- "$d/pip-ciclo-f1.mp4" "$d/pip-ciclo-f1.portable.json"
+          fi
+          if [[ -f "$d/pip-habitat-f1-continuo-verified" ]]; then
+            echo 'media=true' >> "$GITHUB_OUTPUT"
+          else
+            rm -f -- "$d/pip-habitat-f1-continuo.mp4" "$d/pip-habitat-f1-continuo.portable.json"
+          fi
+          clips=$(python3 - "$d" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          d = Path(sys.argv[1])
+          names = ('pip-habitat-60s', 'pip-habitat-interacoes', 'pip-ovo-e-eclosao', 'pip-ciclo-f1', 'pip-habitat-f1-continuo')
+          print(json.dumps([name for name in names if (d / f'{name}.portable.json').is_file()]))
+          PY
+          )
+          printf 'clips=%s\n' "$clips" >> "$GITHUB_OUTPUT"
+      - name: Retain opt-in numeric evidence independently of capture success
+        if: ${{ !cancelled() && env.TAMA_HABITAT_CARE_PREVIEW == 'true' && steps.android_build.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pip-care-tests-and-timing
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/tama-pip-evidence/care-*.txt
+            ${{ runner.temp }}/tama-pip-evidence/clip-probe*.txt
+            ${{ runner.temp }}/tama-pip-evidence/world-apk.txt
+            ${{ runner.temp }}/tama-pip-evidence/test-summary.txt
+            ${{ runner.temp }}/tama-pip-perf-swiftshader/care-perf-swiftshader.txt
+            ${{ runner.temp }}/tama-pip-perf-swiftshader/test-summary.txt
+      - name: Retain the synthetic emulator video, never APKs
+        if: ${{ !cancelled() && steps.pip_report.outputs.media == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pip-habitat-emulator-videos
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/tama-pip-evidence/pip-habitat-60s.mp4
+            ${{ runner.temp }}/tama-pip-evidence/pip-habitat-interacoes.mp4
+            ${{ runner.temp }}/tama-pip-evidence/pip-ovo-e-eclosao.mp4
+            ${{ runner.temp }}/tama-pip-evidence/pip-ciclo-f1.mp4
+            ${{ runner.temp }}/tama-pip-evidence/pip-habitat-f1-continuo.mp4
+            ${{ runner.temp }}/tama-pip-evidence/care-sequence-cues.txt
+            ${{ runner.temp }}/tama-pip-evidence/care-sequence-timeline.txt
+            ${{ runner.temp }}/tama-pip-evidence/world-cycle-cues.txt
+            ${{ runner.temp }}/tama-pip-evidence/egg-metrics.txt
+            ${{ runner.temp }}/tama-pip-evidence/egg-cues.txt
+            ${{ runner.temp }}/tama-pip-evidence/test-summary.txt
+            ${{ runner.temp }}/tama-pip-evidence/metrics.txt
+            ${{ runner.temp }}/tama-pip-evidence/metrics-recorded.txt
+            ${{ runner.temp }}/tama-pip-evidence/cues.txt
+            ${{ runner.temp }}/tama-pip-evidence/pip-*.portable.json
+
+  portable-evidence:
+    name: portable-${{ matrix.clip }}
+    needs: pip-emulator
+    if: ${{ !cancelled() && needs.pip-emulator.outputs.media == 'true' && needs.pip-emulator.outputs.clips != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        clip: ${{ fromJSON(needs.pip-emulator.outputs.clips || '[]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    env:
+      CLIP: ${{ matrix.clip }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: pip-habitat-emulator-videos
+          path: ${{ runner.temp }}/tama-pip-portable
+      - name: Expose compact verified video, part 1 of up to 5
+        run: |
+          file="$RUNNER_TEMP/tama-pip-portable/$CLIP.portable.json"
+          if [[ -s "$file" ]]; then python3 scripts/android/pack-pip-evidence.py emit "$file" "$CLIP" 0; fi
+      - name: Expose compact verified video, part 2 of up to 5
+        run: |
+          file="$RUNNER_TEMP/tama-pip-portable/$CLIP.portable.json"
+          if [[ -s "$file" ]]; then python3 scripts/android/pack-pip-evidence.py emit "$file" "$CLIP" 1; fi
+      - name: Expose compact verified video, part 3 of up to 5
+        run: |
+          file="$RUNNER_TEMP/tama-pip-portable/$CLIP.portable.json"
+          if [[ -s "$file" ]]; then python3 scripts/android/pack-pip-evidence.py emit "$file" "$CLIP" 2; fi
+      - name: Expose compact verified video, part 4 of up to 5
+        run: |
+          file="$RUNNER_TEMP/tama-pip-portable/$CLIP.portable.json"
+          if [[ -s "$file" ]]; then python3 scripts/android/pack-pip-evidence.py emit "$file" "$CLIP" 3; fi
+      - name: Expose compact verified video, part 5 of up to 5
+        run: |
+          file="$RUNNER_TEMP/tama-pip-portable/$CLIP.portable.json"
+          if [[ -s "$file" ]]; then python3 scripts/android/pack-pip-evidence.py emit "$file" "$CLIP" 4; fi

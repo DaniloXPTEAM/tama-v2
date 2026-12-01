@@ -1476,6 +1476,13 @@ export interface FileInfo {
   modified: string;
 }
 
+export interface PdfPage {
+  page: number;
+  pages: number;
+  text: string;
+  truncated: boolean;
+}
+
 export type WsMessage =
   | { kind: "hello"; state: StateSnapshot }
   | { kind: "event"; event: TimelineEvent }

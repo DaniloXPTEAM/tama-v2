@@ -5,6 +5,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.openminis.app.browser.BrowserAction
 import com.openminis.app.browser.BrowserActionInput
+import com.openminis.app.browser.BrowserTabPool
 import com.openminis.app.browser.BrowserUseManager
 import io.github.nanomuse.guard.BrowserGuard
 import io.github.nanomuse.guard.RiskClass
@@ -98,6 +99,45 @@ class BrowserGuardInstrumentedTest {
                 RiskGate.decide(it.id, RiskDecision.DENY)
             }
             if (viewCreated) instrumentation.runOnMainSync { view.destroy() }
+        }
+    }
+
+    @Test fun measuresTextReadWithAndWithoutThePageScriptSandbox() {
+        requireIsolatedEmulator()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val evidence = ReferenceEmulatorEvidence(context, "browser-policy-steps.log")
+        LocalOpenAiFixture().use { server ->
+            val body = "<!doctype html><title>Synthetic policy probe</title><p id='datum'>SYNTHETIC-DOM</p>"
+            server.pages = mapOf("/tama-unrestricted" to body, "/tama-sandboxed" to body)
+            server.scriptSandboxPages = setOf("/tama-sandboxed")
+            val pool = runBlocking { withContext(Dispatchers.Main) { BrowserTabPool(context) } }
+            try {
+                for ((label, path) in listOf("POLICY_CONTROL" to "/tama-unrestricted", "POLICY_SANDBOX" to "/tama-sandboxed")) {
+                    val page = evidence.step("${label}_LOAD") {
+                        val url = server.baseUrl + path
+                        runBlocking { pool.execute(BrowserActionInput(BrowserAction.NAVIGATE, url = url)) }.also {
+                            assertTrue(it.success)
+                            assertEquals(url, it.pageURL)
+                            assertTrue(it.readableText == null)
+                        }
+                    }
+                    evidence.step("${label}_TEXT_READ") {
+                        val read = runBlocking { pool.execute(BrowserActionInput(BrowserAction.GET_TEXT,
+                            selector = "#datum", tabId = checkNotNull(page.tabId))) }
+                        assertEquals(page.tabId, read.tabId)
+                        if (read.success) {
+                            assertEquals("SYNTHETIC-DOM", read.readableText)
+                            evidence.observe("${label}_MARKER_EXTRACTED")
+                        } else {
+                            assertTrue(label == "POLICY_SANDBOX" && read.readableText == null)
+                            evidence.observe("POLICY_SANDBOX_NO_SCRIPT_TEXT")
+                        }
+                    }
+                }
+                assertTrue(server.posts.isEmpty() && server.errors.isEmpty())
+            } finally {
+                runBlocking { withContext(Dispatchers.Main) { pool.releaseAllTabs() } }
+            }
         }
     }
 

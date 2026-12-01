@@ -239,12 +239,15 @@ def fake_upstream() -> FastAPI:
     up.state.requests = []
     up.state.chat_503s = 0
     up.state.delay_s = 0.0
+    up.state.release_calls = None
     up.state.cached_tokens = 0  # when set, the usage says this many prompt tokens came from the cache
 
     @up.post("/v1/chat/completions")
     async def chat(request: Request):
         body = await request.json()
         up.state.requests.append(body)
+        if up.state.release_calls is not None:
+            await up.state.release_calls.wait()
         if up.state.delay_s:
             await asyncio.sleep(up.state.delay_s)
         if up.state.chat_503s:
@@ -330,6 +333,19 @@ async def sign_up(client, sender, identifier="13800138000", ua=PHONE_UA):
 
 def rows(cloud) -> list[dict]:
     return [dict(r) for r in cloud.db.calls_since(0)]
+
+
+async def wait_for_gate(client, active: int, waiting: int) -> dict:
+    async with asyncio.timeout(5):
+        while True:
+            live = (await client.get("/v1/admin/live", headers=ADMIN)).json()
+            phases = sorted(c["phase"] for c in live["running"])
+            if (
+                live["gate"] == {"active": active, "waiting": waiting, "limit": 2}
+                and phases == ["upstream"] * active + ["waiting"] * waiting
+            ):
+                return live
+            await asyncio.sleep(0.01)
 
 
 async def test_every_chat_leaves_a_calls_row_with_its_shape_and_how_it_went(stack):
@@ -423,17 +439,19 @@ async def test_the_live_view_shows_the_gate_the_queue_and_the_last_hour(stack):
     assert live["settings"]["chat_concurrency"] == 2 and live["last_10m"]["requests"] == 0 and live["models"]
     assert (await client.get("/v1/admin/live")).status_code == 401
 
-    up.state.delay_s = 0.3
+    # Hold the fake provider until the queue is observable. A fixed sleep can
+    # sample before the third stream arrives or after the first slot is released.
+    release = up.state.release_calls = asyncio.Event()
     tasks = [asyncio.create_task(client.post("/v1/chat/completions", headers=headers, json=plain)) for _ in range(3)]
-    await asyncio.sleep(0.15)
-    live = (await client.get("/v1/admin/live", headers=ADMIN)).json()
-    # two slots, three requests: two with the provider, one waiting for a slot
-    assert live["gate"]["active"] == 2 and live["gate"]["waiting"] == 1
-    phases = sorted(c["phase"] for c in live["running"])
-    assert phases == ["upstream", "upstream", "waiting"]
-    assert all(c["account"].endswith("") and len(c["account"]) == 8 for c in live["running"])
-    for t in tasks:
-        assert (await t).status_code == 200
+    try:
+        live = await wait_for_gate(client, 2, 1)
+        assert all(len(c["account"]) == 8 for c in live["running"])
+        # This is the interval being measured, not a guess at task startup time.
+        await asyncio.sleep(0.11)
+    finally:
+        release.set()
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+    assert all(isinstance(r, httpx.Response) and r.status_code == 200 for r in results)
     live = (await client.get("/v1/admin/live", headers=ADMIN)).json()
     assert live["running"] == [] and live["gate"]["active"] == 0
     assert live["last_10m"]["requests"] == 3 and live["last_10m"]["ok"] == 3 and live["last_10m"]["waited_share"] > 0
@@ -458,7 +476,7 @@ async def test_a_queued_stream_hears_where_it_stands_and_a_slow_one_stays_warm(s
     app, client, sender, up, cloud = stack
     headers, _aid = await sign_up(client, sender)
     plain = {"model": "qwen3.8-27b", "messages": [{"role": "user", "content": "hi"}], "stream": True}
-    up.state.delay_s = 0.4
+    release = up.state.release_calls = asyncio.Event()
 
     async def one():
         r = await client.post("/v1/chat/completions", headers=headers, json=plain)
@@ -466,10 +484,19 @@ async def test_a_queued_stream_hears_where_it_stands_and_a_slow_one_stays_warm(s
         return r.text
 
     tasks = []
-    for _ in range(4):
-        tasks.append(asyncio.create_task(one()))
-        await asyncio.sleep(0.02)  # arrival order is the queue's order
-    texts = [await t for t in tasks]
+    try:
+        for active, waiting in [(1, 0), (2, 0), (2, 1), (2, 2)]:
+            tasks.append(asyncio.create_task(one()))
+            # Confirm admission before starting the next request: ASGI body reads can reorder arrivals.
+            await wait_for_gate(client, active, waiting)
+        # Include at least one status/keepalive tick while the provider is held.
+        await asyncio.sleep(0.11)
+    finally:
+        release.set()
+        responses = await asyncio.gather(*tasks, return_exceptions=True)
+    for response in responses:
+        assert isinstance(response, str), response
+    texts = responses
 
     def statuses(text: str) -> list[dict]:
         out = []
@@ -517,19 +544,20 @@ async def test_a_waiter_that_leaves_the_queue_gives_its_place_back(stack, monkey
     app, client, sender, up, cloud = stack
     headers, _aid = await sign_up(client, sender)
     plain = {"model": "qwen3.8-27b", "messages": [{"role": "user", "content": "hi"}], "stream": True}
-    up.state.delay_s = 0.4
-    tasks = [asyncio.create_task(client.post("/v1/chat/completions", headers=headers, json=plain)) for _ in range(3)]
-    await asyncio.sleep(0.15)
-    live = (await client.get("/v1/admin/live", headers=ADMIN)).json()
-    assert live["gate"] == {"active": 2, "waiting": 1, "limit": 2}
-    tasks[2].cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await tasks[2]
-    await asyncio.sleep(0.05)
-    live = (await client.get("/v1/admin/live", headers=ADMIN)).json()
-    assert live["gate"]["waiting"] == 0 and live["gate"]["active"] == 2
-    for t in tasks[:2]:
-        assert (await t).status_code == 200
+    release = up.state.release_calls = asyncio.Event()
+    tasks = []
+    try:
+        for active, waiting in [(1, 0), (2, 0), (2, 1)]:
+            tasks.append(asyncio.create_task(client.post("/v1/chat/completions", headers=headers, json=plain)))
+            await wait_for_gate(client, active, waiting)
+        tasks[2].cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tasks[2]
+        await wait_for_gate(client, 2, 0)
+    finally:
+        release.set()
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+    assert all(isinstance(r, httpx.Response) and r.status_code == 200 for r in results[:2])
     live = (await client.get("/v1/admin/live", headers=ADMIN)).json()
     assert live["gate"] == {"active": 0, "waiting": 0, "limit": 2}
     assert live["since_start"]["counts"].get("client_gone", 0) == 1

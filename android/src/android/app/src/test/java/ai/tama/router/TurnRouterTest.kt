@@ -95,6 +95,63 @@ class TurnRouterTest {
         assertEquals(Profile.FULL, TurnRouter.route("oi", override = Profile.FULL).profile)
     }
 
+    @Test fun `current year anime ranking can use web without inheriting old photos`() {
+        val text = "me mostra a lista dos mllhores animes desse ano"
+        val previousPhotoTurn = SessionState(Profile.LEAN, setOf(ToolGroup.VISION), previousTurnUsedTools = false)
+        for (session in listOf(SessionState(), previousPhotoTurn)) {
+            val route = TurnRouter.route(text, session, parallelTest = true)
+            assertEquals(Profile.BASIC, route.profile)
+            assertEquals(setOf(ToolGroup.WEB), route.hints)
+            assertEquals(setOf(Need.CHAT, Need.TOOLS), route.needs)
+            assertTrue(route.browserReadRequested)
+            assertFalse(route.referenceImage)
+        }
+        val normal = TurnRouter.route(text)
+        assertEquals(Profile.LEAN, normal.profile)
+        assertFalse(normal.browserReadRequested)
+        assertTrue(TurnRouter.route("Liste os melhores animes deste ano", parallelTest = true).browserReadRequested)
+        assertTrue(TurnRouter.route("Show me the best anime this year", parallelTest = true).browserReadRequested)
+        assertFalse(TurnRouter.route(text, hasImageAttachment = true, parallelTest = true).browserReadRequested)
+        val manualLight = TurnRouter.route(text, override = Profile.LEAN, parallelTest = true)
+        assertEquals(Profile.LEAN, manualLight.profile)
+        assertTrue(manualLight.browserReadRequested)
+        assertTrue(Need.TOOLS in manualLight.needs)
+    }
+
+    @Test fun `only scoped lookups require web evidence`() {
+        for (text in listOf("Recomende bons animes", "Liste os melhores animes de todos os tempos",
+            "Me mostra as minhas melhores lembranças desse ano", "Liste os melhores animes desse ano offline")) {
+            val route = TurnRouter.route(text, parallelTest = true)
+            assertFalse(text, route.browserReadRequested)
+            assertFalse(text, ToolGroup.WEB in route.hints)
+        }
+        assertTrue(TurnRouter.route("Leia https://example.test/ e resuma", parallelTest = true).browserReadRequested)
+        val httpsProbe = "Leia https://pypi.org/pypi/sampleproject/4.0.0/json e cite o wheel da versão 4.0.0"
+        assertTrue(TurnRouter.route(httpsProbe, parallelTest = true).browserReadRequested)
+        assertTrue(TurnRouter.route("Pesquise o horário da biblioteca", parallelTest = true).browserReadRequested)
+        assertFalse(TurnRouter.route("Abra https://example.test/", parallelTest = true).browserReadRequested)
+        assertFalse(TurnRouter.route("Faça login no site e consulte o extrato", parallelTest = true).browserReadRequested)
+        assertFalse(TurnRouter.route("Pesquise o tema e grave o arquivo", parallelTest = true).browserReadRequested)
+    }
+
+    @Test fun `personal chat can write code without weakening tool or continuity needs`() {
+        for (text in listOf("Escreva um código de exemplo", "Faz um script em Python", "Write a Python function")) {
+            val route = TurnRouter.route(text, preferTextCode = true)
+            assertTrue(text, route.codeRequested)
+            assertEquals(text, Profile.LEAN, route.profile)
+            assertEquals(text, setOf(Need.CHAT), route.needs)
+        }
+        val code = "Escreva um script"
+        val actions = listOf("$code e rode", "$code no arquivo", "$code e busque na web", "Write a script and run it", "Write a function and run it")
+        actions.forEach { assertTrue(it, Need.TOOLS in TurnRouter.route(it, preferTextCode = true).needs) }
+        assertTrue(Need.TOOLS in TurnRouter.route(code).needs)
+        assertTrue(Need.TOOLS in TurnRouter.route(code, hasFileAttachment = true, preferTextCode = true).needs)
+        assertTrue(Need.TOOLS in TurnRouter.route(code, override = Profile.BASIC, preferTextCode = true).needs)
+        val follow = TurnRouter.route(code, SessionState(Profile.BASIC, setOf(ToolGroup.FILES), true), preferTextCode = true)
+        assertTrue(Need.TOOLS in follow.needs)
+        assertTrue(ToolGroup.FILES in follow.hints)
+    }
+
     @Test fun `spent minute lowers the profile before rejecting an account`() {
         val route = TurnRouter.route("faça login e pesquise no site")
         assertEquals(Profile.FULL, route.profile)

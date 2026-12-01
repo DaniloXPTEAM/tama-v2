@@ -1,6 +1,10 @@
 package io.github.nanomuse.pet
 
+import ai.tama.pet.PetWorldCodec
+import ai.tama.pet.PetWorldCreature
 import java.util.Base64
+
+enum class PetCareAction { FEED, REST, PLAY }
 
 /** Dates are wall-clock instants; elapsed thresholds are not calendar days or a fixed time zone. */
 data class PetLife(
@@ -48,6 +52,7 @@ data class PetArchive(
     val memory: PetMemory,
     val curiosity: Int,
     val diary: PetDiaryEntry? = null,
+    val world: PetWorldCreature? = null,
 )
 
 /**
@@ -64,21 +69,23 @@ object PetArchiveCodec {
         val encoder = Base64.getUrlEncoder().withoutPadding()
         val name = encoder.encodeToString(a.life.name.toByteArray(Charsets.UTF_8))
         val diary = a.diary?.encode()?.let { encoder.encodeToString(it.toByteArray(Charsets.UTF_8)) }.orEmpty()
-        return listOf(
-            "2", a.life.generation, name, a.life.bornAt, a.life.lastFedAt, a.life.deathAt ?: -1L,
+        val fields = listOf(
+            if (a.world == null) "2" else "3", a.life.generation, name, a.life.bornAt, a.life.lastFedAt, a.life.deathAt ?: -1L,
             a.progress.xp, a.needs.satiety, a.needs.energy, a.needs.mood, a.needs.bond,
             a.wardrobe.chosenId, a.streak.lastDay ?: -1L, a.streak.days, a.streak.best,
             a.memory.careCount, a.memory.lastCare?.name ?: "", a.memory.firstDay ?: -1L,
             a.memory.turnsTogether, a.curiosity, diary,
-        ).joinToString("|")
+        )
+        val world = a.world?.let { encoder.encodeToString(PetWorldCodec.encode(it).toByteArray(Charsets.UTF_8)) }
+        return (if (world == null) fields else fields + world).joinToString("|")
     }
 
     private fun decodeLine(line: String): PetArchive? = runCatching {
         val p = line.split('|')
-        require((p.size == 20 && p[0] == "1") || (p.size == 21 && p[0] == "2"))
+        require((p.size == 20 && p[0] == "1") || (p.size == 21 && p[0] == "2") || (p.size == 22 && p[0] == "3"))
         val decoder = Base64.getUrlDecoder()
         val name = String(decoder.decode(p[2]), Charsets.UTF_8)
-        val diary = if (p.size == 21 && p[20].isNotEmpty()) {
+        val diary = if (p.size >= 21 && p[20].isNotEmpty()) {
             PetDiaryEntry.decode(String(decoder.decode(p[20]), Charsets.UTF_8))
         } else null
         val death = p[5].toLong().takeIf { it >= 0L }
@@ -97,6 +104,9 @@ object PetArchiveCodec {
             ),
             curiosity = p[19].toInt(),
             diary = diary,
+            world = p.getOrNull(21)?.let { encoded ->
+                runCatching { PetWorldCodec.decode(String(decoder.decode(encoded), Charsets.UTF_8)) }.getOrNull()
+            }?.takeIf { it.generation == p[1].toLong() && it.stage != ai.tama.pet.PetGrowthStage.EGG },
         )
     }.getOrNull()
 }

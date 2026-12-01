@@ -356,7 +356,7 @@ export class HubClient {
     })
     socket.addEventListener('message', (event: { data: unknown }) => {
       if (this.socket !== socket) return
-      this.receive(typeof event.data === 'string' ? event.data : String(event.data))
+      this.receive(socket, typeof event.data === 'string' ? event.data : String(event.data))
     })
     socket.addEventListener('error', () => {
       if (this.socket !== socket) return
@@ -397,7 +397,7 @@ export class HubClient {
     })
   }
 
-  private receive(raw: string): void {
+  private receive(socket: SocketLike, raw: string): void {
     let frame: Record<string, unknown>
     try {
       const parsed: unknown = JSON.parse(raw)
@@ -473,36 +473,37 @@ export class HubClient {
         return
       }
       case 'call':
-        void this.answer(frame)
+        void this.answer(socket, frame)
         return
       default:
         return
     }
   }
 
-  private async answer(frame: Record<string, unknown>): Promise<void> {
+  private async answer(socket: SocketLike, frame: Record<string, unknown>): Promise<void> {
     const id = String(frame.id ?? '')
     const action = String(frame.action ?? '')
     const from = toCaller(frame.from)
     const args = frame.args && typeof frame.args === 'object' ? (frame.args as Record<string, unknown>) : {}
+    // A durable task can finish after reconnect. Its frames still belong to its old socket.
+    const reply = (body: Record<string, unknown>) => this.send({ id, ...body }, socket)
     const handler = this.handlers.get(action)
     if (!handler) {
-      this.send({ type: 'result', id, ok: false, error: 'unknown_action', message: `this computer does not do '${action}'` })
+      reply({ type: 'result', ok: false, error: 'unknown_action', message: `this computer does not do '${action}'` })
       return
     }
-    const call: IncomingCall = { id, from, event: (body) => this.send({ type: 'event', id, body }) }
+    const call: IncomingCall = { id, from, event: (body) => reply({ type: 'event', body }) }
     try {
       const body = await handler(args, call)
-      this.send({ type: 'result', id, ok: true, body })
+      reply({ type: 'result', ok: true, body })
     } catch (error: unknown) {
       const code = error instanceof HubError ? error.code : 'failed'
-      this.send({ type: 'result', id, ok: false, error: code, message: message(error) })
+      reply({ type: 'result', ok: false, error: code, message: message(error) })
     }
   }
 
-  private send(frame: Record<string, unknown>): void {
-    const socket = this.socket
-    if (!socket || socket.readyState !== OPEN) return
+  private send(frame: Record<string, unknown>, socket = this.socket): void {
+    if (!socket || socket !== this.socket || socket.readyState !== OPEN) return
     try {
       socket.send(JSON.stringify(frame))
     } catch (error: unknown) {

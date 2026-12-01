@@ -6,6 +6,7 @@ import contextlib
 import uuid
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from nanomuse import prompts
 from nanomuse.agent import MuseAgent
@@ -59,6 +60,10 @@ from nanomuse.tools.phone import PhoneAct, PhoneScreen, PhoneTask
 from nanomuse.triggers import TriggerStore
 from nanomuse.ui import UI
 from nanomuse.vault import CredentialVault
+from nanomuse.workspace_files import WorkspaceFiles
+
+if TYPE_CHECKING:
+    from nanomuse.server.outbox import DeliveryOutbox
 
 
 class NanoMuseApp:
@@ -125,15 +130,6 @@ class NanoMuseApp:
         mcp_servers = list(settings.mcp.servers)
         if self.device is not None and self.device.has_host:
             mcp_servers.append(device_mcp_server(self.device))
-        self.mcp = (
-            MCPManager(
-                mcp_servers,
-                resolve=lambda v: self.vault.resolve(v, strict=False),
-                redact=self.vault.redact,
-            )
-            if mcp_servers
-            else None
-        )
         # This computer's own screen and hands (docs/every-device.md); the link exists when
         # there is a display to look at, the tools only while [hands] is on.
         self.computer: ComputerLink | None = None
@@ -144,6 +140,16 @@ class NanoMuseApp:
                 on_event=getattr(ui, "on_hands", None),
             )
         self.tools = self._build_tools()
+        self.mcp = (
+            MCPManager(
+                mcp_servers,
+                resolve=lambda v: self.vault.resolve(v, strict=False),
+                redact=self.vault.redact,
+                registry=self.tools,  # nanoMuse: publish and retire tools with their session
+            )
+            if mcp_servers
+            else None
+        )
         self.agent = MuseAgent(
             settings=settings,
             llm=self.llm,
@@ -445,6 +451,7 @@ class NanoMuseApp:
             headless=s.browser.headless,
             timeout_ms=s.browser.timeout_ms,
             workspace=s.agent.workspace,
+            download_files=WorkspaceFiles(s.agent.workspace, (s.data_dir,)),
             backend_mode=s.browser.backend,
             default_profile=s.browser.profile,
             link=self.phone,
@@ -559,8 +566,7 @@ class NanoMuseApp:
     async def start(self) -> NanoMuseApp:
         """Connect optional MCP servers. Call once before using the agent."""
         if self.mcp is not None:
-            for tool in await self.mcp.connect():
-                self.tools.add(tool)
+            await self.mcp.connect()  # nanoMuse: the session owners update the shared registry
         return self
 
     async def close(self) -> None:
@@ -587,16 +593,60 @@ class NanoMuseApp:
     async def run(self, task: str) -> str:
         return await self.agent.run(task)
 
-    async def advance_goal(self, goal_id: str) -> str:
+    async def advance_goal(self, goal_id: str, *, deliveries: DeliveryOutbox | None = None) -> str:
+        """The terminal uses the same admission boundary as the server, not a second writer."""
+        if deliveries is None:
+            from nanomuse.server.outbox import DeliveryOutbox
+
+            with contextlib.closing(
+                DeliveryOutbox(self.settings.data_dir / "scheduled-deliveries.db")
+            ) as outbox:
+                outbox.acquire_writer()
+                outbox.recover_interrupted()
+                return await self.advance_goal(goal_id, deliveries=outbox)
+        # The CLI has no timeline. Leave other kinds of source ACKs to MuseService.
+        for previous in deliveries.unfinalized():
+            if previous.kind == "goal":
+                if previous.status == "indeterminate":
+                    self.goals.pause_active(previous.source_id)
+                    logger.warning(
+                        "Goal run {} has no confirmed result. Check for effects before retrying.",
+                        previous.id,
+                    )
+                deliveries.finalized(previous.id)
         goal = self.goals.get(goal_id)
         if goal is None:
             raise ValueError(f"no goal {goal_id}")
         if goal.status != "active":
             raise ValueError(f"goal {goal_id} is {goal.status}")
-        self.agent.reset()
-        return await self.agent.run(
-            prompts.ADVANCE_GOAL_PROMPT.format(goal=goal.render()), run="goal"
+        prompt = prompts.ADVANCE_GOAL_PROMPT.format(
+            goal=goal.render(), surfacing=prompts.SURFACING["high"]
         )
+        occurrence = uuid.uuid4().hex
+        entry = deliveries.claim(
+            f"goal:{goal.id}:{occurrence}",
+            kind="goal",
+            source_id=goal.id,
+            occurrence=occurrence,
+            thread="main",
+            text=prompt,
+            label=f"Working on your goal: {goal.title}",
+            begin_immediately=True,
+        )
+        if entry is None:
+            raise RuntimeError(
+                "This goal already has an open delivery. Let the runtime settle it first."
+            )
+        try:
+            self.agent.reset()
+            result = await self.agent.run(prompt, run="goal")
+        except BaseException:
+            deliveries.interrupt(entry.id)
+            self.goals.pause_active(goal.id)
+            raise  # keep the source acknowledgement for the next startup's notice
+        deliveries.complete(entry.id)
+        deliveries.finalized(entry.id)
+        return result
 
 
 __all__ = ["NanoMuseApp"]

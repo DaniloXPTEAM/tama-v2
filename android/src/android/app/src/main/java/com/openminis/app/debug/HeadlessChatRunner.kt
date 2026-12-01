@@ -1,5 +1,7 @@
 package com.openminis.app.debug
 
+import ai.tama.scheduled.TestRoutinePrompt // nanoMuse: an alarm prompt owns a new saved row.
+import ai.tama.scheduled.TestRoutineRetry // nanoMuse: a checked retry replays an existing saved row.
 import android.content.Context
 import androidx.lifecycle.ViewModelProvider
 import com.openminis.app.MinisApp
@@ -8,7 +10,11 @@ import com.openminis.app.ui.chat.ChatViewModel
 import com.openminis.app.ui.chat.ChatViewModelStore
 import com.openminis.app.ui.chat.InputAttachment
 import com.openminis.app.ui.chat.addAttachment
+import io.github.nanomuse.chat.RoutineWakes
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -148,7 +154,8 @@ internal object HeadlessChatRunner {
      * Send a prompt into [sessionId]. When `wait` is true, suspend until
      * `isStreaming` flips back to false (or `timeoutMs` elapses) and return
      * the concatenated text of the last assistant message; otherwise return
-     * immediately with `responseText=null`.
+     * immediately with `responseText=null`. A persistent Hub turn or a verified Test alarm
+     * waits for its own receipt instead of sampling the last assistant message.
      */
     suspend fun prompt(
         context: Context,
@@ -159,11 +166,14 @@ internal object HeadlessChatRunner {
         wait: Boolean,
         timeoutMs: Long,
         persistentTurn: String? = null, // nanoMuse: persistent Hub results and stops name this turn.
+        beforeDispatch: (() -> Unit)? = null, // nanoMuse: a synchronous veto for an unattended routine.
+        alarmWake: RoutineWakes.Wake? = null, // nanoMuse: only new Test alarm prompts get an owned wake.
     ): PromptResult = withContext(Dispatchers.Main) {
+        val testApp = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test"
+        require(alarmWake == null || (testApp && wait && persistentTurn == null && beforeDispatch != null && thinkingLevel == null))
         // Parallel persistent turns currently carry only text. Do not put caller
         // media into the shared local composer's draft, even if the turn is refused.
-        val strictPersistent = persistentTurn != null &&
-            com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test"
+        val strictPersistent = (persistentTurn != null || alarmWake != null) && testApp
         if (strictPersistent && attachments.isNotEmpty()) return@withContext PromptResult("Blocked", null, false)
         val vm = viewModel(context, sessionId)
         // Apply per-call thinking override BEFORE sendMessage so streamMessage
@@ -208,6 +218,7 @@ internal object HeadlessChatRunner {
         // the thinkingLevel wait above).
         val ready = withContext(Dispatchers.Default) {
             withTimeoutOrNull(5000L) {
+                if (alarmWake != null) vm.nmAwaitRoutineSessionLoaded() // nanoMuse: load the transcript as well as the model.
                 vm.activeEntryId.first { it != null }
             }
         }
@@ -219,6 +230,29 @@ internal object HeadlessChatRunner {
             )
         }
         if (!strictPersistent) for (att in attachments) vm.addAttachment(att)
+        // nanoMuse: send only after the alarm's cost check, on Main, and wait for its own saved rows.
+        if (alarmWake != null) {
+            val caller = currentCoroutineContext()
+            var routine: TestRoutinePrompt? = null
+            val outcome = try {
+                io.github.nanomuse.hub.HeadlessTurn.run(
+                    turnId = java.util.UUID.randomUUID().toString(), timeoutMs = timeoutMs, strict = true,
+                    send = { receipt ->
+                        val owned = TestRoutinePrompt(sessionId, alarmWake, receipt)
+                        routine = owned
+                        caller.ensureActive()
+                        checkNotNull(beforeDispatch).invoke()
+                        vm.nmSendRoutinePrompt(text, owned)
+                    },
+                    stop = { vm.nmCancelRoutinePrompt(checkNotNull(routine)) },
+                    text = ::extractText,
+                )
+            } catch (e: CancellationException) {
+                routine?.let(vm::nmCancelRoutinePrompt)
+                throw e
+            }
+            return@withContext outcome.toPromptResult()
+        }
         // nanoMuse: bind persistent results to a saved user row, never the session's last reply.
         if (persistentTurn != null) {
             require(wait) { "A verified turn must wait for its result" }
@@ -226,17 +260,22 @@ internal object HeadlessChatRunner {
                 turnId = persistentTurn,
                 timeoutMs = timeoutMs,
                 strict = strictPersistent,
-                send = { receipt -> vm.nmSendHeadless(text, receipt) },
+                send = { receipt ->
+                    // nanoMuse: after all suspending setup, while still on Main. If
+                    // dispatch wins, an exact Stop on Main can see the receipt.
+                    beforeDispatch?.invoke()
+                    vm.nmSendHeadless(text, receipt)
+                },
                 stop = { receipt -> vm.nmCancelHeadless(receipt) },
                 text = ::extractText,
             )
-            return@withContext when (outcome) {
-                io.github.nanomuse.hub.HeadlessTurn.Outcome.NotStarted -> PromptResult("Blocked", null, false)
-                io.github.nanomuse.hub.HeadlessTurn.Outcome.TimedOut -> PromptResult("Timeout", null, true)
-                io.github.nanomuse.hub.HeadlessTurn.Outcome.Cancelled -> PromptResult("Cancelled", null, false)
-                io.github.nanomuse.hub.HeadlessTurn.Outcome.Failed -> PromptResult("Error", null, false)
-                is io.github.nanomuse.hub.HeadlessTurn.Outcome.Completed -> PromptResult("Completed", outcome.text, false)
-            }
+            return@withContext outcome.toPromptResult() // nanoMuse: the outcome mapping is shared with Test alarm retry.
+        }
+        // nanoMuse: provider readiness can suspend. Check the original alarm's
+        // policy again before the VM can send or enqueue its prompt.
+        beforeDispatch?.let { check ->
+            currentCoroutineContext().ensureActive()
+            check()
         }
         vm.nmSendAutomatedMessage(text) // nanoMuse: a routine or RPC prompt is not a person typing in chat.
         if (!wait) return@withContext PromptResult(status = "Running", responseText = null, timedOut = false)
@@ -277,7 +316,10 @@ internal object HeadlessChatRunner {
         messageId: String?,
         wait: Boolean,
         timeoutMs: Long,
+        beforeDispatch: (() -> Unit)? = null, // nanoMuse: a synchronous veto for an unattended routine.
+        verifyAlarmRetry: Boolean = false, // nanoMuse: only Test alarm retry needs this stronger result.
     ): PromptResult = withContext(Dispatchers.Main) {
+        require(!verifyAlarmRetry || (wait && beforeDispatch != null))
         val app = app(context)
         val vm = viewModel(context, sessionId)
         val targetMsgId = messageId ?: run {
@@ -308,6 +350,32 @@ internal object HeadlessChatRunner {
                 retriedMessageId = targetMsgId,
             )
         }
+        val dispatchContext = currentCoroutineContext()
+        fun checkHandoff() {
+            // nanoMuse: veto a stale alarm immediately before it enters the VM.
+            beforeDispatch?.let { check ->
+                dispatchContext.ensureActive()
+                check()
+            }
+        }
+        if (verifyAlarmRetry) {
+            // nanoMuse: the selected existing user row is the anchor, not a new prompt.
+            lateinit var retry: TestRoutineRetry
+            val outcome = io.github.nanomuse.hub.HeadlessTurn.run(
+                turnId = java.util.UUID.randomUUID().toString(),
+                timeoutMs = timeoutMs,
+                strict = true,
+                send = { receipt ->
+                    retry = TestRoutineRetry(target, receipt)
+                    checkHandoff()
+                    vm.nmRetryRoutine(retry)
+                },
+                stop = { vm.nmCancelRoutineRetry(retry) },
+                text = ::extractText,
+            )
+            return@withContext outcome.toPromptResult()
+        }
+        checkHandoff()
         vm.retryFromMessage(targetMsgId)
         if (!wait) {
             return@withContext PromptResult(
@@ -575,6 +643,15 @@ internal object HeadlessChatRunner {
             }
             sb.toString().ifEmpty { null }
         } catch (_: Exception) { partsJson.ifEmpty { null } }
+    }
+
+    // nanoMuse: only a verified terminal reply carries answer text.
+    private fun io.github.nanomuse.hub.HeadlessTurn.Outcome.toPromptResult(): PromptResult = when (this) {
+        io.github.nanomuse.hub.HeadlessTurn.Outcome.NotStarted -> PromptResult("Blocked", null, false)
+        io.github.nanomuse.hub.HeadlessTurn.Outcome.TimedOut -> PromptResult("Timeout", null, true)
+        io.github.nanomuse.hub.HeadlessTurn.Outcome.Cancelled -> PromptResult("Cancelled", null, false)
+        io.github.nanomuse.hub.HeadlessTurn.Outcome.Failed -> PromptResult("Error", null, false)
+        is io.github.nanomuse.hub.HeadlessTurn.Outcome.Completed -> PromptResult("Completed", text, false)
     }
 
     data class PromptResult(

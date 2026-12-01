@@ -4,7 +4,8 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 HERE="$ROOT/tests/host_android/chat_setup"
 MAIN="$ROOT/android/src/android/app/src/main/java/io/github/nanomuse/hub"
-TEST="$ROOT/android/src/android/app/src/test/java/io/github/nanomuse/hub"
+TEST_ROOT="$ROOT/android/src/android/app/src/test"
+TEST="$TEST_ROOT/java/io/github/nanomuse/hub"
 : "${TAMA_JARS_DIR:?Set TAMA_JARS_DIR to a directory containing JUnit, Hamcrest and JSON-java}"
 KOTLINC=$(command -v kotlinc)
 KOTLIN_HOME=$(cd "$(dirname "$(readlink -f "$KOTLINC")")/.." && pwd)
@@ -26,10 +27,11 @@ kotlinc -nowarn -cp "$CP" -include-runtime -d "$OUT/hub-tests.jar" \
     "$HERE/stubs/HubEndpointAtomicFile.kt" "$HERE/stubs/HubEndpointCloud.kt" "$HERE/stubs/HubEndpointClient.kt" \
     "$OUT/execution/HubExecutionFixture.kt" "$OUT/stop/HubStopFixture.kt" \
     "$HERE/HubExecutionFixtureHostTest.kt" "$HERE/HubJourneyFixtureHostTest.kt" "$HERE/HubStopFixtureHostTest.kt" \
-    "$TEST/HubTasksTest.kt" "$TEST/PersistentTaskEndpointTest.kt"
-java -cp "$OUT/hub-tests.jar:$CP" org.junit.runner.JUnitCore \
+    "$TEST/HubTasksTest.kt" "$TEST/PersistentTaskEndpointTest.kt" "$TEST/PersistentTurnsTest.kt"
+java -cp "$OUT/hub-tests.jar:$TEST_ROOT/resources:$CP" org.junit.runner.JUnitCore \
     io.github.nanomuse.hub.HubTasksTest \
     io.github.nanomuse.hub.PersistentTaskEndpointTest \
+    io.github.nanomuse.hub.PersistentTurnsTest \
     io.github.nanomuse.hub.HubExecutionFixtureHostTest \
     io.github.nanomuse.hub.HubJourneyFixtureHostTest \
     io.github.nanomuse.hub.HubStopFixtureHostTest

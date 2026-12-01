@@ -364,16 +364,25 @@ class GoalStore:
         self._conn.commit()
         return self.get(goal_id)
 
+    def pause_active(self, goal_id: str) -> bool:
+        """Do not offer another automatic pass after an uncertain run."""
+        with self._conn:
+            cur = self._conn.execute(
+                "UPDATE goals SET status = 'paused', updated_at = ? WHERE id = ? AND status = 'active'",
+                (_now(), goal_id),
+            )
+        return cur.rowcount == 1
+
     def append_note(self, goal_id: str, note: str) -> Goal | None:
-        goal = self.get(goal_id)
-        if not goal:
-            return None
-        notes = (goal.notes + "\n" if goal.notes else "") + f"[{_now()}] {note.strip()}"
-        self._conn.execute(
-            "UPDATE goals SET notes = ?, updated_at = ? WHERE id = ?", (notes, _now(), goal_id)
-        )
-        self._conn.commit()
-        return self.get(goal_id)
+        # Append under SQLite's write lock, not to a snapshot another connection can invalidate.
+        now = _now()
+        with self._conn:
+            cur = self._conn.execute(
+                "UPDATE goals SET notes = (CASE WHEN notes = '' THEN '' ELSE notes || char(10) END)"
+                " || ?, updated_at = ? WHERE id = ?",
+                (f"[{now}] {note.strip()}", now, goal_id),
+            )
+        return self.get(goal_id) if cur.rowcount else None
 
     def delete(self, goal_id: str) -> bool:
         cur = self._conn.execute("DELETE FROM goals WHERE id = ?", (goal_id,))
@@ -392,22 +401,30 @@ class GoalStore:
         ).fetchall()
         return [g for g in (self.get(r["id"]) for r in rows) if g]
 
-    def mark_checked_in(self, goal_id: str, now: datetime | None = None) -> Goal | None:
-        """Move the reminder to the occurrence after the one that was due (or, for a check-in
-        sent early by hand, after the one that is scheduled)."""
+    def mark_checked_in(
+        self, goal_id: str, now: datetime | None = None, *, occurrence: str | None = None
+    ) -> Goal | None:
+        """Move past the occurrence that was consumed, even on an early manual check-in."""
         goal = self.get(goal_id)
-        if not goal:
-            return None
+        if not goal or not goal.check_in or goal.status != "active":
+            return goal
+        if occurrence is not None and goal.next_check_in != occurrence:
+            return goal
         after = (now or datetime.now(UTC)).astimezone()
         if goal.next_check_in:
-            scheduled = datetime.fromisoformat(goal.next_check_in).astimezone()
-            after = max(after, scheduled)
-        nxt = next_check_in(goal.check_in, after=after) if goal.check_in else None
-        self._conn.execute(
-            "UPDATE goals SET next_check_in = ? WHERE id = ?",
-            (nxt.astimezone(UTC).isoformat(timespec="seconds") if nxt else "", goal_id),
-        )
-        self._conn.commit()
+            after = max(after, datetime.fromisoformat(goal.next_check_in).astimezone())
+        nxt = next_check_in(goal.check_in, after=after)
+        with self._conn:
+            self._conn.execute(
+                "UPDATE goals SET next_check_in = ? WHERE id = ? AND status = 'active' "
+                "AND next_check_in = ? AND check_in = ?",
+                (
+                    nxt.astimezone(UTC).isoformat(timespec="seconds") if nxt else "",
+                    goal_id,
+                    goal.next_check_in,
+                    goal.check_in,
+                ),
+            )
         return self.get(goal_id)
 
     # ------------------------------------------------------------------ proposals
@@ -466,16 +483,15 @@ class GoalStore:
 
     # ------------------------------------------------------------------ steps
     def add_step(self, goal_id: str, title: str) -> Goal | None:
-        goal = self.get(goal_id)
-        if not goal:
-            return None
-        idx = (max((s.idx for s in goal.steps), default=0)) + 1
-        self._conn.execute(
-            "INSERT INTO steps (id,goal_id,idx,title,status,note,updated_at) VALUES (?,?,?,?,?,?,?)",
-            ("s_" + uuid.uuid4().hex[:6], goal_id, idx, title.strip(), "pending", "", _now()),
-        )
-        self._conn.commit()
-        return self.get(goal_id)
+        # Calculate the index and check the parent in the same write as the insert.
+        with self._conn:
+            cur = self._conn.execute(
+                "INSERT INTO steps (id,goal_id,idx,title,status,note,updated_at) "
+                "SELECT ?, g.id, COALESCE((SELECT MAX(idx) FROM steps WHERE goal_id = g.id), 0) + 1, "
+                "?, 'pending', '', ? FROM goals AS g WHERE g.id = ?",
+                ("s_" + uuid.uuid4().hex[:6], title.strip(), _now(), goal_id),
+            )
+        return self.get(goal_id) if cur.rowcount else None
 
     def update_step(
         self, goal_id: str, step_index: int, status: str | None = None, note: str | None = None

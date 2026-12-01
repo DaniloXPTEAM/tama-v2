@@ -405,11 +405,13 @@ for (const { reason, remoteStop } of [
     const { endpoint, reopen } = await endpointFixture(t)
     const call = fakeCall('c1')
     const result = endpoint.run(owner, turn, call, () => r.createTaskSession(call.from),
-      (session, event) => r.task({ text: 'work', conversation: owner.conversation }, { ...call, event }, session))
+      (session, event, beginDispatch) => r.task({ text: 'work', conversation: owner.conversation }, { ...call, event }, session, beginDispatch))
     for (let i = 0; i < 200 && !h.agents.get('session-1')?.sent.length; i++) await wait(5)
     assert.ok(h.agents.get('session-1')?.sent.length)
     if (remoteStop) {
-      assert.deepEqual(await r.stop({ call: endpoint.callId(owner, turn) }, fakeCall('stop')), { stopped: true })
+      assert.equal(await endpoint.stop(owner, turn), true)
+      assert.equal(await endpoint.stop(owner, turn), false)
+      assert.deepEqual(h.agents.get('session-1').cancelled, [{ kind: 'user' }])
     }
     h.emit('session-1', 'assistant/message', { message: { content: [{ type: 'text', text: 'late reply after stop' }] }, interrupted: true })
     h.emit('session-1', 'turn/end', { turn: 1, reason })
@@ -417,3 +419,81 @@ for (const { reason, remoteStop } of [
     assert.deepEqual((await reopen()).status(owner, turn), { state: 'cancelled' })
   })
 }
+
+test('Stop after acceptance, during agent resolution, is saved before any prompt', { timeout: 5000 }, async (t) => {
+  const h = fakeContext()
+  const { r, off } = runner(h)
+  t.after(off)
+  const { endpoint, reopen } = await endpointFixture(t)
+  const call = fakeCall('preparing')
+  const resolving = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const resolveAgent = h.ctx.sessionController.resolveAgent.bind(h.ctx.sessionController)
+  h.ctx.sessionController.resolveAgent = async (session) => {
+    resolving.resolve()
+    await release.promise
+    const resolved = await resolveAgent(session)
+    const agent = resolved.agent
+    const send = agent.followup.bind(agent)
+    agent.followup = (message) => {
+      send(message)
+      h.emit(session, 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+    }
+    return resolved
+  }
+  const result = endpoint.run(owner, turn, call, () => r.createTaskSession(call.from),
+    (session, event, beginDispatch) => r.task({ text: 'fixture' }, { ...call, event }, session, beginDispatch))
+  await resolving.promise
+  const accepted = endpoint.status(owner, turn).state
+  let stopped, stateOnDisk
+  try {
+    for (const wrong of [{ ...owner, caller: 'other-phone' }, { ...owner, account: 'other-account' },
+      { ...owner, conversation: '33333333-3333-4333-8333-333333333333' }]) {
+      assert.equal(await endpoint.stop(wrong, turn), false)
+    }
+    stopped = await endpoint.stop(owner, turn)
+    stateOnDisk = (await reopen()).status(owner, turn).state
+  } finally {
+    release.resolve()
+  }
+  const outcome = await result
+  assert.equal(accepted, 'accepted')
+  assert.equal(stopped, true)
+  assert.equal(stateOnDisk, 'cancelled')
+  assert.deepEqual(outcome, { state: 'cancelled' })
+  assert.equal(h.agents.get('session-1').sent.length, 0)
+  assert.equal(r.running, 0)
+})
+
+test('Stop after the runner settled does not cancel a completed run or its replacement', { timeout: 5000 }, async (t) => {
+  const h = fakeContext()
+  let begun = Promise.withResolvers()
+  const { r, off } = runner(h, { began: () => begun.resolve() })
+  t.after(off)
+  const { endpoint, reopen } = await endpointFixture(t)
+  const other = { ...owner, conversation: '33333333-3333-4333-8333-333333333333' }
+  const run = (identity) => {
+    const call = fakeCall('reused')
+    return endpoint.run(identity, turn, call, () => r.createTaskSession(call.from),
+      (session, event, beginDispatch) => r.task({ text: 'fixture' }, { ...call, event }, session, beginDispatch))
+  }
+  const first = run(owner)
+  await begun.promise
+  h.emit('session-1', 'assistant/message', { message: { content: [{ type: 'text', text: 'first answer' }] } })
+  h.emit('session-1', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
+  // The event handler settled the runner synchronously, but its journal write has not begun.
+  assert.equal(endpoint.status(owner, turn).state, 'accepted')
+  assert.equal(await endpoint.stop(owner, turn), false)
+  assert.deepEqual(await first, { state: 'completed', text: 'first answer' })
+  assert.equal(h.agents.get('session-1').cancelled.length, 0)
+
+  begun = Promise.withResolvers()
+  const next = run(other)
+  await begun.promise
+  assert.equal(await endpoint.stop(owner, turn), false)
+  assert.equal(h.agents.get('session-2').cancelled.length, 0)
+  assert.equal(await endpoint.stop(other, turn), true)
+  h.emit('session-2', 'turn/end', { turn: 1, reason: { kind: 'aborted', reason: { kind: 'user' } } })
+  assert.deepEqual(await next, { state: 'cancelled' })
+  assert.equal((await reopen()).status(owner, turn).text, 'first answer')
+})

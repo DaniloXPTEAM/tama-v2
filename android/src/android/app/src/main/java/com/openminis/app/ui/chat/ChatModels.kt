@@ -147,6 +147,9 @@ data class ChatMessage(
     // ChatMessage.sourceSortOrder, which serves the same UI↔raw mapping
     // role (AIChatViewModel.swift:3411, 3421).
     val sourceDbIds: List<String> = emptyList(),
+    val isLocalReferenceEdit: Boolean = false, // nanoMuse: not a retryable chat-model request.
+    val savedLocalImage: String? = null, // native receipt, not a URL nominated by chat text.
+    val persistedImageCount: Int = imageUris.size, // includes missing mediaRefs after reload.
 ) {
     /**
      * [T-bridge-message-ui-leak-android] True when this UI message is the
@@ -204,6 +207,7 @@ data class QueuedPrompt(
     val text: String,
     val attachments: List<InputAttachment> = emptyList(),
     val petGeneration: Long? = null, // nanoMuse: null for automated prompts; bind people to the Pet alive at enqueue.
+    val referenceEdit: ai.tama.router.Shortcut.ReferenceEdit? = null, // nanoMuse: retain the composer decision, not another draft’s state.
 )
 
 /**

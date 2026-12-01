@@ -22,7 +22,13 @@ The target saves the session binding and turn before executing and emits `event 
 
 After a disconnect, send `task.status {conversation, turn_id}` as a new Hub call. Its `state` is `accepted`, `completed`, `failed`, `cancelled`, `interrupted` or `unknown`. Completed results carry `text`; failures carry `error` and may carry `message`. An accepted result can include an `events` snapshot of recent progress and pending approvals with their remaining timeout. The initiator replaces its snapshot and reconciles the final answer by turn ID.
 
-A missing record means delivery is uncertain. An accepted turn without a terminal record after executor restart is interrupted and may already have had effects. Recovery never resends the turn. `stop {conversation, turn_id}` requests cancellation of the exact live turn. Its `stopped` field acknowledges the request, and the terminal state confirms the outcome. Once a stopped turn ends, it is retained as `cancelled`; late answer text cannot change it to `completed`. On Android, a persistent reply must follow the user message saved for that turn and precede the next user message. A busy or compacting session, a send that did not start, or an empty or errored result reports failure instead of reusing an older reply. Approval scopes follow the existing task rules. The relay forwards calls without storing the transcript or results.
+A missing record means delivery is uncertain. An accepted turn without a terminal record after executor restart is interrupted and may already have had effects. Recovery never resends the turn.
+
+`stop {conversation, turn_id}` selects the live turn for that account, caller and conversation. On Android Test and the DSH desktop plugin, Stop can win after the journal accepts a turn but before the prompt is sent. In that case the executor prevents the send and saves `cancelled` before replying `{stopped: true}`. If the write fails it reports an error and still prevents the send in that process. An unknown or terminal turn does not cancel anything. No pending Stop is kept for a turn that has never been accepted.
+
+After dispatch, `{stopped: true}` acknowledges a cancellation request to that invocation, not a finished cancellation or a reversal of its effects. Read `task.status` for the outcome. If the runner ends by cancellation, the journal retains `cancelled` and discards a late answer. Loss of the executor before the terminal write can still leave `interrupted`. This does not change the Normal Android package's dispatch behavior or the relay's separate `stop {call}` routing.
+
+On Android, a persistent reply must follow the user message saved for that turn and precede the next user message. A busy or compacting session, a send that did not start, or an empty or errored result reports failure instead of reusing an older reply. Approval scopes follow the existing task rules. The relay forwards calls without storing the transcript or results.
 
 Sign in to the same nanoMuse Cloud account on a phone, a computer and a browser,
 and they see each other. Each device runs its own Muse with its own hands (the
@@ -90,10 +96,11 @@ Two kinds of request travel over the hub:
   for a conversation that is already running one fails at once with `busy`
   (the runtime): the caller waits for the first to answer, or stops it, and
   asks again. A task that has not answered within the hub's limit fails with
-  `timeout`, one the target's Muse could not run with `failed`. A task that reached its
-  conversation but never started (the step was refused before the model was asked) fails
-  too, with `failed`, rather than answering with no words: the asking device shows that
-  sentence and not an empty result. On nanoMuse Desktop a chat of the conversation that
+  `timeout`. On the Python runtime, a turn that ends without a final reply returns
+  `no_answer`, not progress text or the answer from an earlier or later turn. A device
+  can also report `failed` if it could not run the task. The runtime and Desktop keep
+  progress and results on the socket that received the call; a reconnect does not
+  deliver those frames on the replacement socket. On nanoMuse Desktop a chat of the conversation that
   was archived since the last delivery is brought back when a task arrives, as opening the
   chat and typing in it does.
   `stream: true` says the caller draws each `text` in place of the text since the last `tool`;
@@ -280,6 +287,26 @@ the key in `hello` instead).
 ← sync     {what:"conversations", cursor, from}   another device pushed or deleted synced conversations; pull /v1/sync/changes
 ← working  {cid, from, device_name, working, at, state?, detail?}  another device started (true) or finished (false) a turn in that synced conversation; on a true, since relay 0.31, what it is doing (`state`: working | waiting; `detail`: the step, up to 160 characters)
 ```
+
+### Call correlation
+
+The caller supplies an ID of 1 to 128 characters. The relay preserves that ID in
+frames returned to the caller. A target receives a separate opaque ID for each
+dispatch and echoes it unchanged in progress and terminal frames. Routes are
+bound to the live connections on both sides. A replaced or disconnected socket
+cannot contribute frames to a later call, even with the same device identity.
+
+The relay translates `stop {call}` from the sending socket's original task ID
+to that dispatch's target ID. An unknown or ambiguous reference is answered
+with `{stopped: false}` and is not forwarded. Exact Stop never falls back to
+`conversation`. A timeout can retain the exact Stop route while both sockets
+remain live, without keeping the response route. A terminal reply received
+before the deadline closes both routes. Task IDs used on one socket cannot be reused there; the limit is 4,096,
+after which a new task requires reconnection. Reconnecting does not recover
+an exact Stop route or guarantee that work already started has ended.
+`task.status` and `stop {conversation, turn_id}` still use the existing durable
+turn contract, not these transport IDs.
+
 
 Close codes: `4000` hello expected (no hello within 15 s, or a frame that is
 not a hello first; a binary frame counts), `4001` bad key (reason `bad_key`

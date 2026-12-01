@@ -1,6 +1,57 @@
 # TAMA V2: andamento e evidências
 
-**Rodada atual:** o relato das correções do teste manual prevalece sobre a prioridade antiga
+**Prioridade atual: preparar todo o escopo do Planner antes de testes físicos.** O [portão pré-aparelho](TAMA_V2_MATRIZ_ANDROID_QA.md#portao-pre-aparelho)
+ainda não foi cumprido. O roteiro do POCO está suspenso, inclusive a coleta de diagnóstico. A decisão não
+muda os resultados históricos nem promove um aceite.
+
+**Última entrega local:** a [matriz host](TAMA_V2_ENTREGA_HOST.md) registra **2.212 PASS, 8 SKIP**
+na regressão Python, sem falhas, os recortes JVM e a origem do kit sem APK. O [Hub V2 em loopback](TAMA_V2_P13_CONTRATOS_HOST.md#hub-v2-loopback)
+passou em Chromium com o relay e o transporte real do plugin DSH em fixture. A recarga não
+reenviou o pedido; o runtime não devolveu texto de outro turno. Isso não promove C1, C2 ou W8.
+Gradle parou no download do wrapper (exit 1); o preflight Android rejeitou os insumos do host
+(exit 3). `clean35`, `focus35` e API 26 não rodaram. Não houve APK, chamada de provedor ou
+alteração no POCO.
+
+**Progresso no Planner:** o [recorte de motor e clientes](TAMA_V2_P13_CONTRATOS_HOST.md) separa
+REV7, W8 e V2. `serve`, `daemon` e `goals run` da V2 compartilham a trava de agenda e não repetem
+uma tentativa iniciada sem confirmação. A sonda matou o processo do worker depois de um efeito
+sintético e conferiu a reabertura. O consumidor Desktop V2 já passou via C2 contra a REV7 em
+rodada histórica, sem alterar W8. [Gemini Live](TAMA_WORLD_GEMINI_LIVE.md) está separado no chat
+Test, com 17 testes JVM, sem build/áudio Android ou acesso ao Google. `P29_SYNC_PASS=PENDING`,
+`WINDOWS_PASS=NOT_RUN`, `WEB_UI_RUNTIME_E2E=NOT_RUN` e `BROWSER_RUNTIME_AUTH=BLOCKED_CONTRACT`.
+
+**P17 no host e no Web embutido:** [corrigido o ciclo do MCP stdio](TAMA_V2_P13_CONTRATOS_HOST.md#p17-mcp-host),
+com remoção seletiva e sem reaproveitar aprovação pendente no sucessor. No [Streamable HTTP local](TAMA_V2_P13_CONTRATOS_HOST.md#p17-streamable-http-host),
+um GET recuperou a resposta cortada com cursor, sem outro POST. Sem cursor, o motor informou
+resultado desconhecido embora a fixture já tivesse registrado o efeito. No [console em Chromium](TAMA_V2_P13_CONTRATOS_HOST.md#p17-console-web-local),
+a reconexão passou a recuperar o cartão pendente. A aprovação antiga não acionou o servidor
+readicionado, e a recarga do chat preservou os resultados sem reenvio. Sem provedor real, Android
+ou promoção de C1/C2. A [leitura do Drive](TAMA_V2_P13_CONTRATOS_HOST.md#origem-runtime) não liberou
+importação do Java: revisão, atribuição e destino de C1/C2 ainda precisam de decisão.
+
+**Memória do motor Python:** [15 casos locais](TAMA_V2_P13_CONTRATOS_HOST.md#memoria-python-consistencia-local)
+confirmaram que uma organização não ressuscita a fonte esquecida nem sobrescreve uma edição
+concorrente. A recuperação volta a consultar o SQLite após embeddings. Prévia, histórico,
+reabertura e Undo explícito foram conferidos sem rede externa. Isso não comprova F-26/P22.
+
+**Stop de turno remoto:** Android Test e DSH agora podem gravar o cancelamento antes de enviar
+um prompt aceito. A prova JVM verificou o veto e o DSH sobreviveu à queda de um executor de fixture
+sem repetir o turno. O [foco Android `turn_id`](TAMA_V2_HANDOFF_ANDROID_QA.md#hub-turn-stop) foi
+preparado separadamente do Stop `call` de P21: o portão exige veto, isolamento e reabertura sem replay
+com o mesmo par selado. A execução Android continua `NOT_RUN`. Isso não fecha P20 no runtime Java
+nem P22 no SQLite Android. Veja a [separação das autoridades e testes](TAMA_V2_P13_CONTRATOS_HOST.md#p20-e-p22-autoridades-e-validacao).
+
+**Fechamento local anterior do Test:** o [reteste de host](TAMA_V2_FECHAMENTO_REVISAO_LOCAL.md#retomada-host)
+confirmou a fonte daquela rodada, com 2.121 testes Python sem `live` aprovados e zero falhas. Consulte o
+[relatório de revisão](TAMA_V2_FECHAMENTO_REVISAO_LOCAL.md) para as versões e o roteiro no POCO.
+Não houve novo APK, instalação ou promoção de `ANDROID_DEVICE_PASS`/`SECURITY_RELEASE`. O restante
+conserva o histórico.
+
+**25/11/2026: avaliação no POCO reprovada pelo proprietário.** Ver o [registro do chat, da
+Higiene e da rejeição visual do Habitat](TAMA_V2_POCO_INCIDENCIA_2026_11_25.md). O smoke da
+entrega privada não substitui o aceite no aparelho. A animação precisa ser refeita.
+
+**Revisão anterior:** o relato das correções do teste manual prevalece sobre a prioridade antiga
 registrada abaixo. Consulte `TAMA_V2_CORRECOES_TESTE_MANUAL.md` para o estado de cada item e
 para os limites das provas. O artefato paralelo antigo citado abaixo foi removido, mas a consulta
 atual de metadados encontrou outros artefatos antigos não expirados no GitHub, incluindo artefatos
@@ -9,13 +60,14 @@ baixados nem removidos nesta revisão. Não há autorização para publicar APK 
 privada precisa ser acordada. A revisão consolidada e o inventário desses artefatos estão em
 [TAMA_V2_RELATORIO_REVISAO_COMPLETA.md](TAMA_V2_RELATORIO_REVISAO_COMPLETA.md).
 
-Este registro acompanha o plano completo fornecido pelo dono. O trabalho está somente na branch
-`arena/4f0fb56f-tamaaiv2`; não houve merge nem sincronização integral com nanoMuse ou OpenMinis.
+O histórico abaixo acompanha o plano completo fornecido pelo dono e inclui a branch anterior
+`arena/4f0fb56f-tamaaiv2`. A entrega acima está em `arena/cfeb18b9-tama-v2`; não houve merge nem
+sincronização integral com nanoMuse ou OpenMinis.
 Duas famílias de correções Python do nanoMuse foram comparadas e adaptadas depois, como descrito em
 [TAMA_V2_COMPARACAO_NANOMUSE.md](TAMA_V2_COMPARACAO_NANOMUSE.md). Estados possíveis:
 **PENDENTE**, **EM ANDAMENTO**, **PARCIAL**, **BLOQUEADA** e **CONCLUÍDA COM PROVA**.
 
-## Rodada atual: ainda parcial
+## Rodada anterior: prova parcial
 
 Nesta revisão, a suíte Python com dependências de teste instaladas executou novamente
 `python -m pytest -q -m 'not live'`: **1.866 passaram, nove foram pulados, dois testes live foram

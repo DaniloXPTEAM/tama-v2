@@ -19,7 +19,7 @@ From the hub:
 
     {"type":"welcome","device_id","devices":[…],"server":{…}}
     {"type":"devices","devices":[…]}                      whenever a device comes or goes
-    {"type":"call","id","from":{id,name,kind},"action","args"}
+    {"type":"call","id","from":{id,name,kind},"action","args"}    id is relay-issued; the target echoes it
     {"type":"result", …}  {"type":"event", …}             forwarded to the caller
     {"type":"event","from","body"}                        a push from another device of the account (0.31)
     {"type":"error","code","message","id"?}               e.g. device_offline, not_controllable
@@ -57,6 +57,7 @@ log = logging.getLogger("nanomuse_cloud.hub")
 KINDS = ("phone", "computer", "web")
 HELLO_TIMEOUT_S = 15
 CALL_TTL_S = 15 * 60
+MAX_TASK_IDS_PER_CONNECTION = 4096
 _ID = re.compile(r"^[A-Za-z0-9._:-]{4,80}$")
 
 # What one socket may send: frames and bytes per second, sustained, with twice that as a
@@ -149,6 +150,10 @@ class Connection:
     bytes: Bucket = field(default_factory=lambda: Bucket(BYTES_PER_S, 2 * BYTES_PER_S))
     dropped: int = 0  # frames dropped in a row for flooding
     warned_at: float = 0.0
+    # Exact Stops can refer to a timed-out task, but must never resolve to a
+    # different task on this connection. Do not silently evict used IDs.
+    task_ids: set[str] = field(default_factory=set)
+    stop_routes: dict[str, Pending] = field(default_factory=dict)
 
     def over_rate(self, size: int) -> bool:
         """Whether this frame is one too many (or too big a stream) for the moment."""
@@ -223,10 +228,14 @@ class Connection:
 @dataclass
 class Pending:
     call_id: str
-    caller: str
-    target: str
-    account_id: str
+    wire_id: str
+    caller: Connection
+    target: Connection
     started: int = field(default_factory=now)
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return self.caller.account_id, self.call_id
 
 
 class Hub:
@@ -235,8 +244,10 @@ class Hub:
         self.db: Database = cloud.db
         self.frame_limit = frame_limit
         self.online: dict[str, dict[str, Connection]] = {}
-        # keyed (account, call id): ids are the callers' own and only unique within an account
+        # Preserve the caller's ID for compatibility. A separate relay-issued
+        # ID identifies the one dispatch, including after a raw ID is reused.
         self.pending: dict[tuple[str, str], Pending] = {}
+        self.replies: dict[str, Pending] = {}
         # for the operator's self-check: frames dropped and sockets closed for flooding, ever
         self.dropped_total = 0
         self.flood_closes = 0
@@ -540,9 +551,8 @@ class Hub:
     async def _attach(self, conn: Connection) -> None:
         account = self.online.setdefault(conn.account_id, {})
         old = account.get(conn.device_id)
-        if old is not None:
-            old.stop()
-            await self._close(old.ws, 4003, "replaced by a newer connection")
+        # Publish the new socket before awaiting the old socket's close. The
+        # old receive loop may detach or still deliver a buffered frame.
         account[conn.device_id] = conn
         conn.start()
         if conn.kind != "web":
@@ -560,6 +570,21 @@ class Hub:
         # the id and the account masked like every other line; the device's name is the
         # person's own words and stays out of the log
         log.info("hub: %s %s connected; account %s has %d online", conn.kind, conn.device_id[:12], conn.account_id[:8], len(account))
+        if old is not None:
+            old.stop()
+            await self._fail_pending_for(old)
+            await self._close(old.ws, 4003, "replaced by a newer connection")
+
+    def _current(self, conn: Connection) -> bool:
+        return not conn.closed and self.online.get(conn.account_id, {}).get(conn.device_id) is conn
+
+    def _retire(self, call: Pending, *, keep_stop: bool = False) -> None:
+        if self.pending.get(call.key) is call:
+            del self.pending[call.key]
+        if self.replies.get(call.wire_id) is call:
+            del self.replies[call.wire_id]
+        if not keep_stop and call.caller.stop_routes.get(call.call_id) is call:
+            del call.caller.stop_routes[call.call_id]
 
     async def _detach(self, conn: Connection) -> None:
         conn.stop()
@@ -577,15 +602,12 @@ class Hub:
             await self.broadcast_devices(conn.account_id)
 
     async def _fail_pending_for(self, gone: Connection) -> None:
-        """A device left: every call it was carrying out is answered `device_offline`; calls it made are dropped."""
-        for key, p in list(self.pending.items()):
-            if p.account_id != gone.account_id:
-                continue
-            if p.target == gone.device_id:
-                del self.pending[key]
-                caller = self.online.get(p.account_id, {}).get(p.caller)
-                if caller:
-                    await caller.send(
+        """Retire only this socket's calls, not those of its replacement."""
+        for p in list(self.pending.values()):
+            if p.target is gone:
+                self._retire(p)
+                if self._current(p.caller):
+                    await p.caller.send(
                         {
                             "type": "error",
                             "id": p.call_id,
@@ -593,8 +615,13 @@ class Hub:
                             "message": f"{gone.name} disconnected before answering",
                         }
                     )
-            elif p.caller == gone.device_id:
-                del self.pending[key]
+            elif p.caller is gone:
+                self._retire(p)
+        gone.stop_routes.clear()
+        for caller in self.online.get(gone.account_id, {}).values():
+            for call_id, call in list(caller.stop_routes.items()):
+                if call.target is gone:
+                    del caller.stop_routes[call_id]
 
     @staticmethod
     async def _close(ws: WebSocket, code: int, reason: str) -> None:
@@ -606,6 +633,8 @@ class Hub:
     # -- routing -----------------------------------------------------------------------
 
     async def route(self, conn: Connection, frame: dict) -> None:
+        if not self._current(conn):
+            return
         kind = frame.get("type")
         if kind == "ping":
             await conn.send({"type": "pong", "time": now()})
@@ -651,8 +680,11 @@ class Hub:
         call_id = str(frame.get("id") or "")
         to = str(frame.get("to") or "")
         action = str(frame.get("action") or "")
-        if not call_id or not to or not action:
-            await conn.send({"type": "error", "id": call_id, "code": "bad_frame", "message": "call needs id, to and action"})
+        if not call_id or len(call_id) > 128 or not to or not action:
+            error = {"type": "error", "code": "bad_frame", "message": "call needs an id (1 to 128 characters), to and action"}
+            if 0 < len(call_id) <= 128:
+                error["id"] = call_id
+            await conn.send(error)
             return
         target = self.online.get(conn.account_id, {}).get(to)
         if target is None or target.closed:
@@ -667,33 +699,56 @@ class Hub:
             await conn.send({"type": "error", "id": call_id, "code": "self_call", "message": "That is this device"})
             return
         await self._sweep()
-        if (conn.account_id, call_id) in self.pending:
-            # the id of a call still waiting: a second one would take its place and the first
-            # answer would land on the wrong call (or on none). Ids are the caller's to make
-            # unique; this one is refused and the first call goes on.
-            await conn.send({"type": "error", "id": call_id, "code": "duplicate_call", "message": "A call with that id is still waiting"})
+        if not self._current(conn) or not self._current(target):
+            if self._current(conn):
+                await conn.send({"type": "error", "id": call_id, "code": "device_offline", "message": "That device is not connected"})
             return
-        self.pending[(conn.account_id, call_id)] = Pending(call_id=call_id, caller=conn.device_id, target=to, account_id=conn.account_id)
+        if (conn.account_id, call_id) in self.pending or call_id in conn.task_ids:
+            # Keep the first pending call and do not bind an old exact Stop
+            # to a successor on the same connection.
+            await conn.send({"type": "error", "id": call_id, "code": "duplicate_call", "message": "That call id is already in use"})
+            return
         args = frame.get("args") if isinstance(frame.get("args"), dict) else {}
-        await target.send({"type": "call", "id": call_id, "from": conn.brief(), "action": action, "args": args})
+        if action == "stop" and "call" in args:
+            ref = args.get("call")
+            previous = conn.stop_routes.get(ref) if isinstance(ref, str) else None
+            if previous is None or previous.target is not target or "turn_id" in args:
+                # Never interpret a caller ID as a target ID or let a Stop fall
+                # through to a broader selector when its exact call is unknown.
+                await conn.send({"type": "result", "id": call_id, "ok": True, "body": {"stopped": False}})
+                return
+            # Some legacy targets fall back to conversation when the exact
+            # worker has already finished. Preserve exactness on the wire.
+            args = {k: v for k, v in args.items() if k != "conversation"}
+            args["call"] = previous.wire_id
+        if action == "task" and len(conn.task_ids) >= MAX_TASK_IDS_PER_CONNECTION:
+            await conn.send({"type": "error", "id": call_id, "code": "busy", "message": "Reconnect before starting another task"})
+            return
+        p = Pending(call_id=call_id, wire_id=f"relay-{uuid.uuid4().hex}", caller=conn, target=target)
+        self.pending[p.key] = p
+        self.replies[p.wire_id] = p
+        if action == "task":
+            conn.task_ids.add(call_id)
+            conn.stop_routes[call_id] = p
+        await target.send({"type": "call", "id": p.wire_id, "from": conn.brief(), "action": action, "args": args})
 
     async def _answer(self, conn: Connection, frame: dict) -> None:
         call_id = str(frame.get("id") or "")
-        p = self.pending.get((conn.account_id, call_id))
-        if p is None or p.target != conn.device_id:
-            # Unknown or not this device's call: nothing to deliver to. Tell the sender once.
-            await conn.send(
-                {"type": "error", "id": call_id, "code": "unknown_call", "message": "No call with that id is waiting on this device"}
-            )
+        p = self.replies.get(call_id)
+        if p is None or p.target is not conn:
+            # A target's reply ID is not an ID for one of its own outgoing
+            # calls. Do not make a rejection look like that call's terminal.
+            await conn.send({"type": "error", "code": "unknown_call", "message": "No call with that id is waiting on this device"})
             return
-        caller = self.online.get(p.account_id, {}).get(p.caller)
+        if not self._current(conn) or not self._current(p.caller):
+            self._retire(p)
+            return
         if frame.get("type") == "result":
-            del self.pending[(conn.account_id, call_id)]
-        if caller is None:
-            return
-        out = {k: v for k, v in frame.items() if k in ("type", "id", "ok", "body", "error", "message")}
+            self._retire(p)
+        out = {k: v for k, v in frame.items() if k in ("type", "ok", "body", "error", "message")}
+        out["id"] = p.call_id
         out["from"] = conn.brief()
-        await caller.send(out)
+        await p.caller.send(out)
 
     async def _push(self, conn: Connection, frame: dict) -> None:
         """An event with no call behind it, to one device or to every device of the account
@@ -730,12 +785,14 @@ class Hub:
     async def _sweep(self) -> None:
         """Calls nobody answered in time are dropped, and the caller hears so instead of waiting for its own clock."""
         cutoff = now() - CALL_TTL_S
-        for key, p in list(self.pending.items()):
+        for p in list(self.pending.values()):
             if p.started < cutoff:
-                del self.pending[key]
-                caller = self.online.get(p.account_id, {}).get(p.caller)
-                if caller:
-                    await caller.send({"type": "error", "id": p.call_id, "code": "timeout", "message": "the device did not answer in time"})
+                caller_live = self._current(p.caller)
+                self._retire(p, keep_stop=caller_live and self._current(p.target))
+                if caller_live:
+                    await p.caller.send(
+                        {"type": "error", "id": p.call_id, "code": "timeout", "message": "the device did not answer in time"}
+                    )
 
 
 _LLM_ID = re.compile(r"^[A-Za-z0-9._:/ -]{1,80}$")

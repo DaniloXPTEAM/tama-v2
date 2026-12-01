@@ -17,14 +17,19 @@ the form, the user signs in, the agent carries on with the page as the user left
 from __future__ import annotations
 
 import asyncio
+import os
+import re
+import tempfile
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
-from pydantic import PrivateAttr
+import httpx
+from pydantic import Field, PrivateAttr
 
 from nanomuse.agent.holds import HAND_OVER_TIMEOUT_S, took_over_note
 from nanomuse.logger import logger
@@ -33,12 +38,16 @@ from nanomuse.tools.base import BaseTool, CallAssessment
 from nanomuse.tools.browser_backends import (
     PROFILES,
     BrowserBackend,
+    BrowserDownloadError,
     BrowserProfile,
     DeviceBackend,
+    DocumentResponse,
     PlaywrightBackend,
     profile_named,
 )
+from nanomuse.tools.files import windows_rejects
 from nanomuse.tools.web import _is_private_host, host_of
+from nanomuse.workspace_files import WorkspaceFiles
 
 # the default (desktop) viewport; the frame the user sees is whatever the backend's profile is
 VIEWPORT = PROFILES["desktop"].viewport
@@ -46,6 +55,8 @@ VIEWPORT = PROFILES["desktop"].viewport
 # what a fetch hands back to the model at most
 FETCH_MAX_HOPS = 5
 FETCH_MAX_CHARS = 20_000
+CAPTURE_MAX_CHARS = 60_000
+DOWNLOAD_MAX_BYTES = 25 * 1024 * 1024
 
 
 def _redirect_target(result: dict[str, Any], base: str) -> str | None:
@@ -58,6 +69,14 @@ def _redirect_target(result: dict[str, Any], base: str) -> str | None:
     if not location:
         return None
     return urljoin(str(result.get("url") or base), location)
+
+
+def _download_name(suggested: str) -> str:
+    # The site suggests a label, not a directory or an output pathname.
+    leaf = suggested.replace("\\", "/").rsplit("/", 1)[-1]
+    cleaned = Path(re.sub(r"[^\w. ()-]+", "_", leaf).strip(" ._") or "download.bin")
+    name = (cleaned.stem[:44] + cleaned.suffix[:12]).rstrip(" .")
+    return f"download-{name}" if windows_rejects(name) else name
 
 
 @dataclass
@@ -97,6 +116,14 @@ _ANNOTATE_JS = """
 
 _TEXT_JS = "() => document.body ? document.body.innerText : ''"
 
+_CAPTURE_JS = """
+(limit) => ({
+    url: location.href,
+    status: performance.getEntriesByType('navigation')[0]?.responseStatus,
+    text: document.body?.getClientRects().length ? document.body.innerText.trim().slice(0, limit) : ''
+})
+"""
+
 _LABEL_JS = """
 (i) => {
   const e = document.querySelector('[data-om-idx="' + i + '"]');
@@ -116,7 +143,11 @@ class Browser(BaseTool):
         "Actions: `navigate` (url), `extract` (read current page + numbered interactive elements), "
         "`click` (index), `type` (index, text, submit=true to press Enter), `press` (key, e.g. 'Enter'), "
         "`scroll` (direction up|down), `back`, `wait` (seconds, for a page that is still drawing itself), "
-        "`screenshot`, `fetch` (url: GET a URL with the browser's "
+        "`screenshot`, `capture_text` (url: save the visible text of a page already opened by "
+        "navigate in this chat, using its exact final URL; host Playwright only), "
+        "`download` (url: save a file from a direct HTTP(S) download link; host Playwright only; "
+        "use this instead of navigate or click when asked to save a download), "
+        "`fetch` (url: GET a URL with the browser's "
         "cookies and return the raw body, a signed-in request without driving the page; method/body "
         "for POST), `profile` (profile: mobile|desktop, or user_agent/width/height: how the browser "
         "presents itself), `close`. After navigate/click/type the tool returns the new page state. "
@@ -137,6 +168,8 @@ class Browser(BaseTool):
                 "enum": [
                     "navigate",
                     "extract",
+                    "capture_text",
+                    "download",
                     "click",
                     "type",
                     "press",
@@ -176,6 +209,7 @@ class Browser(BaseTool):
     headless: bool = True
     timeout_ms: int = 30_000
     workspace: Path = Path("./workspace")
+    download_files: WorkspaceFiles | None = Field(default=None, exclude=True)
     # "auto" | "playwright" | "device"
     backend_mode: str = "auto"
     # the phone link, for the device backend; set by the app
@@ -200,6 +234,8 @@ class Browser(BaseTool):
     _user_actions: list[str] = PrivateAttr(default_factory=list)
     # the host of the page last summarised, for the Sentinel's view of the next action
     _last_host: str | None = PrivateAttr(default=None)
+    # The browser is shared across chats. Only the chat that confirmed this document may save it.
+    _capture_source: tuple[str, DocumentResponse] | None = PrivateAttr(default=None)
 
     # ------------------------------------------------------------------ lifecycle
     @property
@@ -324,6 +360,7 @@ class Browser(BaseTool):
     async def cleanup(self) -> None:
         backend = self._backend
         self._backend = None
+        self._capture_source = None
         if backend is not None:
             await backend.close()
 
@@ -332,7 +369,7 @@ class Browser(BaseTool):
         action = args.get("action", "")
         target = (
             host_of(str(args.get("url", "")))
-            if action in ("navigate", "fetch")
+            if action in ("navigate", "fetch", "download")
             else self._current_host()
         )
         detail = (
@@ -343,6 +380,28 @@ class Browser(BaseTool):
             or args.get("profile")
             or ""
         )
+        if action == "download":
+            return CallAssessment(
+                risk=RiskLevel.SENSITIVE,
+                egress=True,
+                egress_target=target,
+                target=f"download:{target or 'unknown'}",
+                summary=f"Download one file from {target or 'the browser'} to the workspace",
+                warnings=[
+                    "The browser may be signed in. The downloaded file will be visible in the workspace."
+                ],
+            )
+        if action == "capture_text":
+            host = host_of(str(args.get("url") or ""))
+            return CallAssessment(
+                risk=RiskLevel.SENSITIVE,
+                reads_private_data=True,
+                target=f"capture_text:{host or 'unknown'}",
+                summary=f"Save the open page from {host or 'the browser'} as text in the workspace",
+                warnings=[
+                    "The page may contain private text. Saving makes a copy in the workspace."
+                ],
+            )
         if action == "hand_over":
             return CallAssessment(
                 risk=RiskLevel.SAFE,
@@ -389,10 +448,14 @@ class Browser(BaseTool):
             self._user_actions.append("used the page themselves")
         async with self.lock:
             try:
-                backend = self._pick_backend()
-            except RuntimeError as exc:
-                return ToolResult.fail(str(exc))
-            try:
+                if action == "capture_text":
+                    return await self._capture_text(url)
+                try:
+                    backend = self._pick_backend()
+                except RuntimeError as exc:
+                    return ToolResult.fail(str(exc))
+                if action == "download":
+                    return await self._download(backend, url)
                 if action == "fetch":
                     return await self._fetch(backend, url, method, body)
                 if action == "profile":
@@ -420,6 +483,7 @@ class Browser(BaseTool):
         await backend.ensure()
         await backend.set_url_guard(self._url_allowed)
         if action == "navigate":
+            self._capture_source = None
             if not url:
                 return ToolResult.fail("`url` is required")
             if not url.lower().startswith(("http://", "https://")):
@@ -433,8 +497,26 @@ class Browser(BaseTool):
                     "refusing a navigation whose final URL is a private or local address: "
                     f"{final_url}"
                 )
-            await self._frame(backend, f"Opened {host_of(url) or url}")
-            return await self._state(backend, brief=True)
+            doc = backend.document_response if isinstance(backend, PlaywrightBackend) else None
+            self._last_host = host_of(final_url)
+            host = self._last_host or final_url
+            caption = (
+                f"HTTP {doc.status}: {host}" if doc and doc.status >= 400 else f"Opened {host}"
+            )
+            await self._frame(backend, caption)
+            if doc is not None and doc.status >= 400:
+                return ToolResult.fail(f"The browser received HTTP {doc.status} from {host}.")
+            state = await self._state(backend, brief=True)
+            if (
+                state.ok
+                and doc is not None
+                and 200 <= doc.status < 300
+                and isinstance(backend, PlaywrightBackend)
+                and doc is backend.document_response
+            ):
+                thread = self.holds.thread() if self.holds is not None else "main"
+                self._capture_source = (thread, doc)
+            return state
         # nanoMuse: a user takeover or an earlier action may have left a local page open.
         current_url = await backend.url()
         if not await self._url_allowed(current_url):
@@ -504,6 +586,115 @@ class Browser(BaseTool):
             await self._frame(backend, "Took a screenshot")
             return ToolResult(output=f"Screenshot saved to {path}", system=str(path))
         return ToolResult.fail(f"unknown action '{action}'")
+
+    async def _capture_text(self, url: str | None) -> ToolResult:
+        if not isinstance(url, str) or not url.lower().startswith(("http://", "https://")):
+            return ToolResult.fail("Use the exact HTTP(S) URL returned by a successful navigate.")
+        backend = self.backend
+        if not isinstance(backend, PlaywrightBackend):
+            return ToolResult.fail(
+                "Page text capture needs an open Playwright browser on the host."
+            )
+        thread = self.holds.thread() if self.holds is not None else "main"
+        doc = backend.document_response
+        source = self._capture_source
+        if doc is None or source is None or source[0] != thread or source[1] is not doc:
+            return ToolResult.fail(
+                "Navigate successfully to the document in this chat before saving it."
+            )
+        if doc.url != url or not await self._url_allowed(url):
+            return ToolResult.fail("The confirmed page does not match the requested URL.")
+        if self.holds is not None and any(h.tool == "browser" for h in self.holds.active()):
+            return ToolResult.fail("The user still has the browser. Save after they hand it back.")
+        # Read the URL, the document's own navigation timing and its rendered text together.
+        # Limit the transfer from Chromium in UTF-16, then count Unicode characters in Python.
+        snapshot = await backend.evaluate(_CAPTURE_JS, 2 * CAPTURE_MAX_CHARS + 1)
+        if (
+            self._capture_source is not source
+            or backend.document_response is not doc
+            or snapshot["url"] != doc.url
+            or snapshot.get("status") != doc.status
+            or (self.holds is not None and any(h.tool == "browser" for h in self.holds.active()))
+        ):
+            return ToolResult.fail(
+                "The browser page changed or is not confirmed. Nothing was saved."
+            )
+        text = snapshot["text"]
+        if not isinstance(text, str) or not text.strip():
+            return ToolResult.fail("The confirmed page has no visible text to save.")
+        truncated = len(text) > CAPTURE_MAX_CHARS
+        note = f"\n[Page text truncated at {CAPTURE_MAX_CHARS} characters.]" if truncated else ""
+        body = (text[:CAPTURE_MAX_CHARS] + "\n" + note).rstrip() + "\n"
+
+        # The destination is a new file directly under the configured workspace. Neither the
+        # page nor the model chooses its name, and exclusive creation never overwrites a file.
+        fd, path = tempfile.mkstemp(
+            prefix="web-capture-", suffix=".txt", dir=self.workspace.resolve()
+        )
+        try:
+            with os.fdopen(fd, "wb") as file:
+                file.write(body.encode("utf-8", errors="replace"))
+        except OSError:
+            Path(path).unlink(missing_ok=True)
+            raise
+        name = Path(path).name
+        return ToolResult(
+            output=f"Saved page text (HTTP {doc.status}) to {name}." + note,
+            artifact_paths=[name],
+        )
+
+    async def _download(self, backend: BrowserBackend, url: str | None) -> ToolResult:
+        if not isinstance(backend, PlaywrightBackend):
+            return ToolResult.fail("File download needs Playwright on the host.")
+        if not isinstance(url, str):
+            return ToolResult.fail("A direct HTTP(S) download URL is required.")
+        try:
+            address = httpx.URL(url.strip())
+            url = str(address.copy_with(raw_path=address.raw_path, fragment=None))
+        except (httpx.InvalidURL, ValueError):
+            return ToolResult.fail("A direct HTTP(S) download URL is required.")
+        if address.scheme not in ("http", "https") or not address.host or address.userinfo:
+            return ToolResult.fail("Use an HTTP(S) download URL without embedded credentials.")
+        if not await self._url_allowed(url):
+            return ToolResult.fail("The download address is not allowed.")
+        if self.holds is not None and any(h.tool == "browser" for h in self.holds.active()):
+            return ToolResult.fail("The user has the browser. Download after they hand it back.")
+
+        files = self.download_files or WorkspaceFiles(self.workspace)
+        try:
+            folder = files.upload_path("downloads/download.bin").parent
+            with tempfile.TemporaryDirectory(prefix=".browser-", dir=folder) as stage:
+                staged = Path(stage) / "body"
+                await backend.set_url_guard(self._url_allowed)
+                suggested = await backend.download_to(url, staged, DOWNLOAD_MAX_BYTES)
+                if (
+                    self.backend is not backend
+                    or not backend.open
+                    or (
+                        self.holds is not None
+                        and any(h.tool == "browser" for h in self.holds.active())
+                    )
+                ):
+                    return ToolResult.fail(
+                        "The browser changed or is under user control. Nothing was saved."
+                    )
+                # No await between publication and the result owned by this call. A fresh
+                # directory avoids collisions even when two sites suggest the same name.
+                folder = files.upload_path("downloads/download.bin").parent
+                dest = Path(tempfile.mkdtemp(prefix="browser-", dir=folder))
+                try:
+                    rel = (dest / _download_name(suggested)).relative_to(files.root).as_posix()
+                    target = files.upload_path(rel)
+                    staged.replace(target)
+                except BaseException:
+                    with suppress(OSError):
+                        dest.rmdir()
+                    raise
+        except BrowserDownloadError as exc:
+            return ToolResult.fail(str(exc))
+        except OSError:
+            return ToolResult.fail("The downloaded file could not be saved in this workspace.")
+        return ToolResult(output=f"Downloaded one file to {rel}.", artifact_paths=[rel])
 
     async def _url_allowed(self, url: str) -> bool:
         """Whether a URL is a public network request or an in-memory browser resource."""
@@ -688,6 +879,11 @@ class Browser(BaseTool):
         if not await self._url_allowed(url):
             return ToolResult.fail(
                 f"refusing a navigation whose final URL is a private or local address: {url}"
+            )
+        doc = backend.document_response if isinstance(backend, PlaywrightBackend) else None
+        if doc is not None and doc.status >= 400:
+            return ToolResult.fail(
+                f"The browser received HTTP {doc.status} from {host_of(url) or url}."
             )
         max_text = 3000 if brief else 9000
         max_elements = 60 if brief else 150

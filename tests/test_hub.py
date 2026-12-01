@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import functools
 import hashlib
 import json
@@ -25,7 +26,7 @@ from websockets.asyncio.server import ServerConnection, serve
 from nanomuse.cloud import CloudClient, hub_url, model_url
 from nanomuse.config import Settings
 from nanomuse.hub import actions
-from nanomuse.hub.client import HubClient, HubError
+from nanomuse.hub.client import HubClient, HubError, IncomingCall
 from nanomuse.llm import MockLLM
 from nanomuse.schema import Function, LLMResponse, ToolCall
 from nanomuse.server import create_app
@@ -447,6 +448,61 @@ def test_client_connects_calls_and_answers(relay: FakeRelay) -> None:
         assert exc.value.code == "unknown_action"
         await client.stop()
         assert client.state == "stopped"
+
+    asyncio.run(scenario())
+
+
+def test_incoming_cleanup_does_not_send_on_a_replacement_socket(relay: FakeRelay) -> None:
+    async def scenario() -> None:
+        started = asyncio.Event()
+        release = asyncio.Event()
+        finished = asyncio.Event()
+
+        async def on_call(call: IncomingCall) -> None:
+            if call.id == "previous":
+                started.set()
+                try:
+                    await asyncio.Future()
+                except asyncio.CancelledError:
+                    # An asynchronous handler can still finish cleanup after reconnection.
+                    await release.wait()
+                    try:
+                        with contextlib.suppress(HubError):
+                            await call.event({"stage": "cleanup"})
+                        with contextlib.suppress(HubError):
+                            await call.result({"text": "previous"})
+                    finally:
+                        finished.set()
+                return
+            await call.result({"text": "current"})
+
+        client = HubClient(
+            hub_url(relay.base_url), "test-key", "pc-1", "Desk", ["info"], on_call=on_call
+        )
+        client.start()
+        try:
+            async with asyncio.timeout(8):
+                await client.connected.wait()
+                await asyncio.to_thread(relay.call_runtime, "info", {}, "previous")
+                await started.wait()
+                socket = relay.ws
+                closed = asyncio.run_coroutine_threadsafe(socket.close(), relay.loop)
+                await asyncio.wrap_future(closed)
+                await asyncio.to_thread(wait_for, lambda: relay.connections == 2)
+                await client.connected.wait()
+                release.set()
+                await finished.wait()
+                await asyncio.to_thread(relay.call_runtime, "info", {}, "current")
+                frame = await asyncio.to_thread(relay.next_frame)
+                assert frame == {
+                    "type": "result",
+                    "id": "current",
+                    "ok": True,
+                    "body": {"text": "current"},
+                }
+        finally:
+            release.set()
+            await client.stop()
 
     asyncio.run(scenario())
 
@@ -915,11 +971,124 @@ def test_task_from_a_device_runs_in_a_visible_side_chat(hub_server) -> None:
     }
 
 
+@pytest.mark.parametrize("outcome", ["empty", "interim", "error"])
+def test_device_task_does_not_reuse_a_previous_or_interim_reply(hub_server, outcome: str) -> None:
+    client, _service, llm, relay = hub_server
+    sign_in(client)
+    wait_for(lambda: client.get("/api/hub").json()["state"] == "connected")
+    llm.script.append(LLMResponse(content="Earlier answer"))
+    relay.call_runtime("task", {"text": "first", "conversation": "same"}, "first")
+    assert relay.next_frame("result")["body"]["text"] == "Earlier answer"
+
+    def fail(_messages: Any) -> LLMResponse:
+        raise RuntimeError("fixture-only model detail")
+
+    if outcome == "interim":
+        llm.script.append(
+            LLMResponse(content="Progress only", tool_calls=[tc("not_a_fixture_tool")])
+        )
+    llm.script.extend([fail] if outcome == "error" else [LLMResponse(), LLMResponse()])
+    relay.call_runtime("task", {"text": "no answer", "conversation": "same"}, "second")
+    result = relay.next_frame("result")
+    assert (result["id"], result["ok"], result.get("error")) == ("second", False, "no_answer")
+    assert result["body"] == {} and "fixture-only model detail" not in result["message"]
+    side = next(t for t in client.get("/api/threads").json() if t.get("remote_from"))
+    events = client.get(f"/api/threads/{side['id']}/events").json()["events"]
+    assert [e["text"] for e in events if e["type"] == "assistant" and e.get("final")] == [
+        "Earlier answer"
+    ]
+
+    # A legitimate, byte-identical answer in a new turn is still a new final reply.
+    llm.script.append(LLMResponse(tool_calls=[tc("terminate", summary="Earlier answer")]))
+    relay.call_runtime("task", {"text": "repeat", "conversation": "same"}, "third")
+    assert relay.next_frame("result")["body"]["text"] == "Earlier answer"
+    events = client.get(f"/api/threads/{side['id']}/events").json()["events"]
+    assert [e["text"] for e in events if e["type"] == "assistant" and e.get("final")] == [
+        "Earlier answer",
+        "Earlier answer",
+    ]
+
+
+def test_device_task_ignores_feedback_on_a_previous_reply(
+    hub_server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _service, llm, relay = hub_server
+    sign_in(client)
+    wait_for(lambda: client.get("/api/hub").json()["state"] == "connected")
+    llm.script.append(LLMResponse(content="Earlier answer"))
+    relay.call_runtime("task", {"text": "first", "conversation": "same"}, "first")
+    assert relay.next_frame("result")["body"]["text"] == "Earlier answer"
+    side = next(t for t in client.get("/api/threads").json() if t.get("remote_from"))
+    url = f"/api/threads/{side['id']}"
+    prior = next(e for e in client.get(f"{url}/events").json()["events"] if e.get("final"))
+
+    started, release = threading.Event(), threading.Event()
+    ask = llm.ask
+
+    async def held_call(*args: Any, **kwargs: Any) -> LLMResponse:
+        started.set()
+        assert await asyncio.to_thread(release.wait, 5)
+        return await ask(*args, **kwargs)
+
+    monkeypatch.setattr(llm, "ask", held_call)
+    llm.script.extend([LLMResponse(), LLMResponse()])
+    relay.call_runtime("task", {"text": "no answer", "conversation": "same"}, "second")
+    try:
+        assert started.wait(5)
+        patched = client.post(f"{url}/feedback", json={"event": prior["id"], "vote": "up"})
+        assert patched.is_success and patched.json()["event"]["feedback"] == "up"
+    finally:
+        release.set()
+    result = relay.next_frame("result")
+    assert (result["id"], result["ok"], result.get("error")) == ("second", False, "no_answer")
+
+
+def test_device_task_does_not_return_a_queued_local_turn(
+    hub_server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, service, llm, relay = hub_server
+    sign_in(client)
+    wait_for(lambda: client.get("/api/hub").json()["state"] == "connected")
+    started, release = threading.Event(), threading.Event()
+    ask = llm.ask
+
+    async def held_first_call(*args: Any, **kwargs: Any) -> LLMResponse:
+        if not started.is_set():
+            started.set()
+            assert await asyncio.to_thread(release.wait, 5)
+        return await ask(*args, **kwargs)
+
+    monkeypatch.setattr(llm, "ask", held_first_call)
+    llm.script.extend([LLMResponse(), LLMResponse()])
+    # A queued one-turn model selection stays in the inbox instead of becoming
+    # a follow-up inside the running turn. Both models are scripted.
+    local_model = MockLLM([LLMResponse(content="Local answer")])
+    monkeypatch.setattr(service, "cloud_once", lambda: (local_model, "fixture-once"))
+    relay.call_runtime("task", {"text": "empty device turn", "conversation": "same"}, "remote")
+    try:
+        assert started.wait(5)
+        side = next(t for t in client.get("/api/threads").json() if t.get("remote_from"))
+        sent = client.post(
+            f"/api/threads/{side['id']}/send", json={"text": "local turn", "via": "cloud"}
+        )
+        assert sent.is_success
+    finally:
+        release.set()
+    result = relay.next_frame("result")
+    assert (result["id"], result["ok"], result.get("error")) == ("remote", False, "no_answer")
+    url = f"/api/threads/{side['id']}/events"
+    assert wait_for(
+        lambda: any(
+            e.get("final") and e.get("text") == "Local answer"
+            for e in client.get(url).json()["events"]
+        )
+    )
+
+
 @pytest.mark.parametrize("finish", ["stop", "timeout"])
 def test_old_task_forwarding_cannot_stop_a_successor(
     hub_server, monkeypatch: pytest.MonkeyPatch, finish: str
 ) -> None:
-    from nanomuse.hub.client import IncomingCall
     from nanomuse.hub.service import HubService
 
     client, service, llm, relay = hub_server

@@ -19,6 +19,8 @@ import re
 import sqlite3
 import uuid
 from array import array
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from dataclasses import replace as copy_item
 from datetime import UTC, datetime
@@ -186,18 +188,20 @@ class MemoryStore:
         content = content.strip()
         if not content:
             raise ValueError("memory content is empty")
-        item = self.get(memory_id)
-        if item is None:
-            return None
-        item.content = content
-        item.category = category or item.category
-        item.updated_at = _now()
-        self._conn.execute(
-            "UPDATE memories SET content = ?, category = ?, updated_at = ? WHERE id = ?",
-            (item.content, item.category, item.updated_at, item.id),
-        )
-        self._conn.commit()
-        return item
+        with self._write():
+            item = self.get(memory_id)
+            if item is None:
+                return None
+            if item.content != content:
+                self._conn.execute("DELETE FROM memory_vectors WHERE memory_id = ?", (item.id,))
+            item.content = content
+            item.category = category or item.category
+            item.updated_at = _now()
+            self._conn.execute(
+                "UPDATE memories SET content = ?, category = ?, updated_at = ? WHERE id = ?",
+                (item.content, item.category, item.updated_at, item.id),
+            )
+            return item
 
     def get(self, memory_id: str) -> MemoryItem | None:
         row = self._conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
@@ -224,13 +228,7 @@ class MemoryStore:
         The deletion goes into the same log the tidy-up writes, so what was
         forgotten shows in the memory changes and ``restore`` brings it back.
         """
-        item = self.get(memory_id)
-        if item is None:
-            return False
-        self._conn.execute("DELETE FROM memories WHERE id = ?", (item.id,))
-        self._log("forget", [item], None, "")
-        self._conn.commit()
-        return True
+        return self._remove(memory_id, "forget") is not None
 
     def matching(self, query: str) -> list[MemoryItem]:
         """Memories whose text contains ``query`` (literally, case-insensitive).
@@ -253,18 +251,19 @@ class MemoryStore:
         An empty query forgets nothing: ``clear`` is the explicit way to drop everything.
         The deletion is logged as one change, so ``restore`` brings the memories back.
         """
-        items = self.matching(query)
-        if not items:
-            return 0
-        self._conn.executemany("DELETE FROM memories WHERE id = ?", [(m.id,) for m in items])
-        self._log("forget", items, None, f"matched {query!r}")
-        self._conn.commit()
-        return len(items)
+        with self._write():
+            items = self.matching(query)
+            if not items:
+                return 0
+            self._delete([m.id for m in items])
+            self._log("forget", items, None, f"matched {query!r}")
+            return len(items)
 
     def clear(self) -> int:
-        cur = self._conn.execute("DELETE FROM memories")
-        self._conn.commit()
-        return cur.rowcount
+        with self._write():
+            cur = self._conn.execute("DELETE FROM memories")
+            self._conn.execute("DELETE FROM memory_vectors")
+            return cur.rowcount
 
     def count(self) -> int:
         return int(self._conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0])
@@ -354,9 +353,12 @@ class MemoryStore:
         items = self._recent(limit + 1)
         if len(items) <= limit:
             return items
-        if self.index is not None:
-            return self._fill(await self.index.search(context, limit=limit), items, limit)
-        return self._fill(self.search(context, limit=limit), items, limit)
+        if self.index is None:
+            return self._fill(self.search(context, limit=limit), items, limit)
+        matched = await self.index.search(context, limit=limit)
+        # The fallback also has to reflect changes made during embedding calls.
+        items = self._recent(limit + 1)
+        return items if len(items) <= limit else self._fill(matched, items, limit)
 
     def similar(
         self, content: str, threshold: float = 0.5, limit: int = 3
@@ -391,39 +393,54 @@ class MemoryStore:
         category: str = "",
         action: str = "merge",
         reason: str = "",
+        *,
+        expected: list[MemoryItem] | None = None,
     ) -> MemoryChange | None:
-        """Put one memory in the place of ``ids`` and log the change.
+        """Put one memory in the place of all ``ids`` and log the change.
 
+        If any source is missing or differs from its ``expected`` snapshot, do nothing.
         The new memory is added by the user if any of the old ones was; its age is the
         oldest of them, so a merged fact does not look freshly learned.
         """
-        before = [m for m in (self.get(i) for i in ids) if m is not None]
-        if not before or not content.strip():
+        content = content.strip()
+        if not ids or not content:
             return None
-        after = MemoryItem(
-            id="m_" + uuid.uuid4().hex[:8],
-            content=content.strip(),
-            category=category or before[0].category,
-            created_at=min(m.created_at for m in before),
-            source="user" if any(m.source == "user" for m in before) else "agent",
-            updated_at=_now(),
-        )
-        for m in before:
-            self._conn.execute("DELETE FROM memories WHERE id = ?", (m.id,))
-        self._insert(after)
-        change = self._log(action, before, after, reason)
-        self._conn.commit()
-        return change
+        with self._write():
+            before: list[MemoryItem] = []
+            for mid in dict.fromkeys(ids):
+                item = self.get(mid)
+                if item is None:
+                    return None
+                before.append(item)
+            if expected is not None and before != expected:
+                return None
+            after = MemoryItem(
+                id="m_" + uuid.uuid4().hex[:8],
+                content=content,
+                category=category or before[0].category,
+                created_at=min(m.created_at for m in before),
+                source="user" if any(m.source == "user" for m in before) else "agent",
+                updated_at=_now(),
+            )
+            self._delete([m.id for m in before])
+            self._insert(after)
+            return self._log(action, before, after, reason)
 
-    def drop(self, memory_id: str, reason: str = "") -> MemoryChange | None:
-        """Forget one memory in a way that can be undone."""
-        item = self.get(memory_id)
-        if item is None:
-            return None
-        self._conn.execute("DELETE FROM memories WHERE id = ?", (item.id,))
-        change = self._log("drop", [item], None, reason)
-        self._conn.commit()
-        return change
+    def drop(
+        self, memory_id: str, reason: str = "", *, expected: MemoryItem | None = None
+    ) -> MemoryChange | None:
+        """Forget one memory in a way that can be undone, if it still matches ``expected``."""
+        return self._remove(memory_id, "drop", reason, expected)
+
+    def _remove(
+        self, memory_id: str, action: str, reason: str = "", expected: MemoryItem | None = None
+    ) -> MemoryChange | None:
+        with self._write():
+            item = self.get(memory_id)
+            if item is None or (expected is not None and item != expected):
+                return None
+            self._delete([item.id])
+            return self._log(action, [item], None, reason)
 
     def history(self, limit: int = 50) -> list[MemoryChange]:
         rows = self._conn.execute(
@@ -433,24 +450,26 @@ class MemoryStore:
 
     def restore(self, change_id: str) -> MemoryChange | None:
         """Undo one logged change: the old memories come back, the new one goes."""
-        row = self._conn.execute("SELECT * FROM memory_log WHERE id = ?", (change_id,)).fetchone()
-        if row is None:
-            return None
-        change = self._change(row)
-        if change.restored:
-            return change
-        if change.after is not None:
-            self._conn.execute("DELETE FROM memories WHERE id = ?", (change.after.id,))
-        for m in change.before:
-            exists = self._conn.execute(
-                "SELECT 1 FROM memories WHERE id = ? OR content = ?", (m.id, m.content)
+        with self._write():
+            row = self._conn.execute(
+                "SELECT * FROM memory_log WHERE id = ?", (change_id,)
             ).fetchone()
-            if exists is None:
-                self._insert(m)
-        self._conn.execute("UPDATE memory_log SET restored = 1 WHERE id = ?", (change.id,))
-        self._conn.commit()
-        change.restored = True
-        return change
+            if row is None:
+                return None
+            change = self._change(row)
+            if change.restored:
+                return change
+            if change.after is not None:
+                self._delete([change.after.id])
+            for m in change.before:
+                exists = self._conn.execute(
+                    "SELECT 1 FROM memories WHERE id = ? OR content = ?", (m.id, m.content)
+                ).fetchone()
+                if exists is None:
+                    self._insert(m)
+            self._conn.execute("UPDATE memory_log SET restored = 1 WHERE id = ?", (change.id,))
+            change.restored = True
+            return change
 
     # ------------------------------------------------------------------ meta
     def get_meta(self, key: str, default: str = "") -> str:
@@ -476,29 +495,64 @@ class MemoryStore:
             out[row["memory_id"]] = (row["hash"], vec.tolist())
         return out
 
-    def put_vectors(self, model: str, entries: dict[str, tuple[str, list[float]]]) -> None:
-        self._conn.executemany(
-            "INSERT INTO memory_vectors (memory_id, model, hash, vector) VALUES (?,?,?,?) "
-            "ON CONFLICT(memory_id, model) DO UPDATE SET hash = excluded.hash, vector = excluded.vector",
-            [(mid, model, h, array("f", vec).tobytes()) for mid, (h, vec) in entries.items()],
-        )
-        self._conn.commit()
+    def put_vectors(
+        self, model: str, entries: dict[str, tuple[str, list[float]]]
+    ) -> dict[str, tuple[str, list[float]]]:
+        """Keep only vectors whose text still matches the store after the embedding call."""
+        saved: dict[str, tuple[str, list[float]]] = {}
+        if not entries:
+            return saved
+        with self._write():
+            for mid, entry in entries.items():
+                item = self.get(mid)
+                if item is not None and entry[0] == content_hash(item.content):
+                    saved[mid] = entry
+            self._conn.executemany(
+                "INSERT INTO memory_vectors (memory_id, model, hash, vector) VALUES (?,?,?,?) "
+                "ON CONFLICT(memory_id, model) DO UPDATE SET hash = excluded.hash, vector = excluded.vector",
+                [(mid, model, h, array("f", vec).tobytes()) for mid, (h, vec) in saved.items()],
+            )
+        return saved
 
     def drop_vectors(self, ids: list[str], model: str | None = None) -> None:
         if not ids:
             return
-        if model is None:
-            self._conn.executemany(
-                "DELETE FROM memory_vectors WHERE memory_id = ?", [(i,) for i in ids]
+        with self._conn:
+            if model is None:
+                self._conn.executemany(
+                    "DELETE FROM memory_vectors WHERE memory_id = ?", [(i,) for i in ids]
+                )
+            else:
+                self._conn.executemany(
+                    "DELETE FROM memory_vectors WHERE memory_id = ? AND model = ?",
+                    [(i, model) for i in ids],
+                )
+
+    def prune_orphan_vectors(self, model: str) -> None:
+        # Older stores can still contain vectors for deleted IDs. Never prune a live
+        # vector based only on an in-process cache or a partial listing of memories.
+        with self._conn:
+            self._conn.execute(
+                "DELETE FROM memory_vectors WHERE model = ? AND NOT EXISTS "
+                "(SELECT 1 FROM memories WHERE id = memory_vectors.memory_id)",
+                (model,),
             )
-        else:
-            self._conn.executemany(
-                "DELETE FROM memory_vectors WHERE memory_id = ? AND model = ?",
-                [(i, model) for i in ids],
-            )
-        self._conn.commit()
 
     # ------------------------------------------------------------------ helpers
+    @contextmanager
+    def _write(self) -> Iterator[None]:
+        # Read the sources after taking SQLite's writer lock, across connections.
+        # No model call or other await belongs inside this transaction.
+        self._conn.execute("BEGIN IMMEDIATE")
+        with self._conn:
+            yield
+
+    def _delete(self, ids: list[str]) -> None:
+        """Remove active rows and their derived vectors in the caller's transaction."""
+        keys = [(mid,) for mid in ids]
+        self._conn.executemany("DELETE FROM memories WHERE id = ?", keys)
+        self._conn.executemany("DELETE FROM memory_vectors WHERE memory_id = ?", keys)
+
     def _insert(self, item: MemoryItem) -> None:
         self._conn.execute(
             "INSERT INTO memories (id, content, category, created_at, source, updated_at) VALUES (?,?,?,?,?,?)",

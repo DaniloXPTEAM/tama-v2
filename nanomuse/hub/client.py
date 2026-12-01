@@ -19,7 +19,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from websockets.asyncio.client import connect
+from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus, InvalidURI
 
 from nanomuse import __version__
@@ -49,6 +49,7 @@ class IncomingCall:
     action: str
     args: dict[str, Any]
     _client: HubClient
+    _socket: ClientConnection
     answered: bool = False
 
     @property
@@ -61,12 +62,16 @@ class IncomingCall:
 
     async def event(self, body: dict[str, Any]) -> None:
         if not self.answered:
-            await self._client._send({"type": "event", "id": self.id, "body": body})
+            await self._client._send(
+                {"type": "event", "id": self.id, "body": body}, socket=self._socket
+            )
 
     async def result(self, body: dict[str, Any]) -> None:
         if not self.answered:
             self.answered = True
-            await self._client._send({"type": "result", "id": self.id, "ok": True, "body": body})
+            await self._client._send(
+                {"type": "result", "id": self.id, "ok": True, "body": body}, socket=self._socket
+            )
 
     async def fail(self, code: str, message: str, **extra: Any) -> None:
         if not self.answered:
@@ -79,7 +84,8 @@ class IncomingCall:
                     "error": code,
                     "message": message,
                     "body": extra or {},
-                }
+                },
+                socket=self._socket,
             )
 
 
@@ -135,7 +141,7 @@ class HubClient:
         self.state = "stopped"
         self.state_detail = ""
         self.last_error = ""
-        self._ws: Any = None
+        self._ws: ClientConnection | None = None
         self._pending: dict[str, _Pending] = {}
         self._task: asyncio.Task[None] | None = None
         self._calls: set[asyncio.Task[None]] = set()
@@ -307,7 +313,7 @@ class HubClient:
                     except ValueError:
                         continue
                     if isinstance(frame, dict):
-                        self._on_frame(frame)
+                        self._on_frame(frame, ws)
             finally:
                 pinger.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -323,7 +329,7 @@ class HubClient:
                 return
 
     # ------------------------------------------------------------------ frames
-    def _on_frame(self, frame: dict[str, Any]) -> None:
+    def _on_frame(self, frame: dict[str, Any], ws: ClientConnection) -> None:
         kind = frame.get("type")
         if kind == "welcome":
             self.devices = list(frame.get("devices") or [])
@@ -354,6 +360,7 @@ class HubClient:
                 action=str(frame.get("action") or ""),
                 args=_dict(frame.get("args")),
                 _client=self,
+                _socket=ws,
             )
             task = asyncio.create_task(self._handle(call), name=f"hub-call-{call.action}")
             self._calls.add(task)
@@ -406,9 +413,11 @@ class HubClient:
             with contextlib.suppress(Exception):
                 await call.fail("failed", "the handler did not answer")
 
-    async def _send(self, frame: dict[str, Any]) -> None:
+    async def _send(self, frame: dict[str, Any], *, socket: ClientConnection | None = None) -> None:
         ws = self._ws
-        if ws is None:
+        # A handler can still be unwinding after the relay assigned a new socket.
+        # Its reply is meaningful only on the connection that received the call.
+        if ws is None or (socket is not None and ws is not socket):
             raise HubError("disconnected", "not connected to the hub")
         try:
             await ws.send(json.dumps(frame, ensure_ascii=False, separators=(",", ":")))

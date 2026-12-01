@@ -51,6 +51,8 @@ sequenceDiagram
 | 终端 | `nanomuse/console.py`、`nanomuse/cli.py` | 使用 Rich 构建控制台界面并在其中处理审批；使用 Typer 提供命令 |
 | 配置与数据结构 | `nanomuse/config.py`、`nanomuse/schema.py` | Pydantic 设置，以及消息和工具调用的数据模型 |
 
+整理记忆时，模型调用在 SQLite 写事务之外进行。只有提案涉及的每条记忆都与模型看到的原文及属性一致，才会应用。检查、修改和撤销日志在同一写事务中完成。按含义召回在向量接口返回后读取当前记忆，只使用文本哈希仍匹配的向量。遗忘会移除当前记忆及缓存的向量，但不会删除撤销记录、旧聊天或备份中的副本。
+
 发送 Responses API 请求前，Python 运行时的 `openai_responses`、`codex.py` 中的 Codex Responses 转换，以及 Android、iOS 的序列化器，都会保证本次请求中的 `function_call.call_id` 唯一，并对配对的 `function_call_output` 使用相同的新 ID。序列化器负责把程序对象转换为请求数据。这种改写只作用于本次请求，推理条目的 ID 保持不变。
 
 ## `UI` 协议 {#the-ui-protocol}

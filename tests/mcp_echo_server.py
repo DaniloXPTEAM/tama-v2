@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import sys
+from pathlib import Path
+
 try:  # mcp >= 2
     from mcp.server.mcpserver import MCPServer as _Server
 except ImportError:  # mcp 1.x
@@ -10,9 +14,17 @@ except ImportError:  # mcp 1.x
 server = _Server("echo")
 
 
+def journal(line: str) -> None:
+    """An opt-in fixture records receipt independently of the client and approval UI."""
+    if path := os.environ.get("TAMA_TEST_MCP_JOURNAL"):
+        with Path(path).open("a", encoding="utf-8") as stream:
+            stream.write(line + "\n")
+
+
 @server.tool()
 def echo(text: str) -> str:
     """Echo the text back."""
+    journal("echo")
     return f"echo: {text}"
 
 
@@ -29,4 +41,8 @@ def today() -> str:
 
 
 if __name__ == "__main__":
-    server.run(transport="stdio")
+    journal(f"pid={os.getpid()}")
+    if "--wait-for-eof" in sys.argv[1:]:
+        sys.stdin.buffer.read()  # a live child that does not answer the handshake
+    else:
+        server.run(transport="stdio")

@@ -12,6 +12,24 @@ import androidx.compose.foundation.lazy.LazyListState
 import com.openminis.app.agent.Level
 import com.openminis.app.agent.ToolLoopDetector
 import com.openminis.app.browser.BrowserActionInput
+import ai.tama.chat.AttachmentVision // nanoMuse
+import ai.tama.diagnostics.DiagnosticReport
+import ai.tama.diagnostics.LocalEligibility // nanoMuse: local model aliases for the selection witness.
+import ai.tama.pricing.DocumentedFreeChat
+import ai.tama.media.ImageShortcutRunner
+import ai.tama.media.ChatImagePost // nanoMuse
+import ai.tama.media.ImageUploadApproval // nanoMuse
+import ai.tama.media.ReferenceImageEditor
+import ai.tama.media.ReferenceEditAttachment
+import ai.tama.media.ConversationImages
+import ai.tama.router.ReferenceEditIntent
+import ai.tama.router.ImageConversationQuestion
+import ai.tama.router.Shortcut
+import ai.tama.scheduled.TestRoutinePrompt // nanoMuse: scope a fresh alarm prompt to its own setup and stream.
+import ai.tama.scheduled.TestRoutineRetry // nanoMuse: anchor unattended replay to an existing row.
+import ai.tama.tools.BrowserFollowThrough
+import ai.tama.tools.BrowserArtifactStore // nanoMuse
+import com.openminis.app.tools.VisionGroupResolver
 import com.openminis.app.browser.BrowserTabPool
 import io.github.nanomuse.browser.nmBrowserHandOver // nanoMuse
 import io.github.nanomuse.chat.ContextMaintenance // nanoMuse
@@ -97,7 +115,9 @@ import com.openminis.app.tools.ToolExecutionResult
 import com.openminis.app.offload.OffloadPermissionManager
 import com.openminis.app.service.SessionActivityTracker
 import com.openminis.app.service.SessionConcurrencyManager
+import kotlin.coroutines.EmptyCoroutineContext // nanoMuse: scoped provider dispatch guards
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -113,6 +133,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -1190,15 +1211,32 @@ class ChatViewModel(
 
     // nanoMuse: publish the child before starting it and keep it under the setup job.
     private fun nmLaunchStream(
-        scope: kotlinx.coroutines.CoroutineScope,
-        block: suspend kotlinx.coroutines.CoroutineScope.() -> Unit,
+        scope: CoroutineScope,
+        routine: TestRoutinePrompt? = null, // nanoMuse: owned provenance without a shared session pin.
+        block: suspend CoroutineScope.() -> Unit,
     ): Job = ai.tama.chat.ChatSetupLaunch.launchStream(
-        scope = scope,
+        scope = if (routine == null) scope else CoroutineScope(scope.coroutineContext + routine.provenance(context, scope.coroutineContext)),
         enabled = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test",
-        onOwner = { streamJob = it },
-        onFinished = ::nmIdleWhenOwnerEnds,
+        onOwner = { streamJob = it; routine?.ownStream(it) },
+        onFinished = ::nmFinishChatStream,
         block = block,
     )
+
+    // nanoMuse: in Test, retire the old stream and hand an edit the slot on Main.
+    // Publishing idle on IO first would let a new composer send overtake the queue.
+    private fun nmFinishChatStream(owner: Job) {
+        viewModelScope.launch {
+            if (streamJob !== owner) return@launch
+            val handOff = _isStreaming.value && !owner.isCancelled && _promptQueue.value.firstOrNull()?.referenceEdit != null
+            _isStreaming.value = false
+            if (handOff) nmContinueShortcutQueue()
+        }
+    }
+
+    private fun nmFinishNormalStream(owner: Job?) {
+        if (com.openminis.app.BuildConfig.APPLICATION_ID != "ai.tama.assistant.tamav2test" && streamJob === owner)
+            _isStreaming.value = false
+    }
 
     // Identifies the direct-image lifecycle for Stop/queue handling; it never owns another turn.
     @Volatile
@@ -1216,10 +1254,47 @@ class ChatViewModel(
     private val nmProviderRoutes = java.util.Collections.synchronizedMap(
         java.util.WeakHashMap<LLMProvider, String>(),
     )
+    // nanoMuse: keep Test attribution with the client even if Settings changes the selected model.
+    private val nmProviderAttribution = java.util.Collections.synchronizedMap(
+        java.util.WeakHashMap<LLMProvider, com.openminis.app.data.model.ModelAttributionSnapshot>(),
+    )
+    private class NmOwnClient(val providerId: String, val accountVersion: Long?)
+    private val nmOwnClients = java.util.Collections.synchronizedMap(
+        java.util.WeakHashMap<LLMProvider, NmOwnClient>(),
+    )
     private fun nmCreateProvider(instance: ProviderInstance, key: String, model: LLMModel): LLMProvider {
         val snapshot = instance.copy()
+        val own = if (providerRepository.tamaOwnKeyMaterial(snapshot, key)) {
+            val saved = providerRepository.nmOAuthKeySnapshot(snapshot.id)
+            NmOwnClient(snapshot.id, saved.version.takeIf { saved.key == key })
+        } else null
         val fingerprint = AutoModelStore.historyFingerprint(context, snapshot)
-        return ProviderFactory.create(snapshot, key, model, context).also { nmProviderRoutes[it] = fingerprint }
+        return ProviderFactory.create(snapshot, key, model, context).also {
+            nmProviderRoutes[it] = fingerprint
+            if (own != null) nmOwnClients[it] = own
+            if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") {
+                nmProviderAttribution[it] = com.openminis.app.data.model.ModelAttributionSnapshot(
+                    model.id, model.displayName, snapshot.providerType.name, snapshot.id,
+                )
+            }
+        }
+    }
+
+    private suspend fun nmEnsureFreeChatEvidence(client: LLMProvider) {
+        val own = nmOwnClients[client] ?: return
+        val live = providerRepository.instance(own.providerId) ?: return
+        if (!ai.tama.pricing.ModelCostGuard.permits() || !ai.tama.router.AutomaticCostGuard.permits(context) ||
+            providerRepository.tamaFreeChatOnly(live)) {
+            providerRepository.tamaEnsureFreeChatEvidence(own.providerId, client.model.id,
+                own.accountVersion, nmRouteFingerprint(client))
+        }
+    }
+
+    private fun nmOwnClientCurrent(client: LLMProvider): Boolean {
+        val own = nmOwnClients[client] ?: return true
+        val instance = providerRepository.instance(own.providerId) ?: return false
+        return instance.isEnabled && own.accountVersion == AutoModelRuntime.accountVersion(own.providerId) &&
+            nmRouteFingerprint(client) == AutoModelStore.historyFingerprint(context, instance)
     }
 
     // nanoMuse: keep a refresh result private and bind it to the captured account/key.
@@ -1304,6 +1379,16 @@ class ChatViewModel(
     val nmDiagnosticOpen: StateFlow<Boolean> = _nmDiagnosticOpen.asStateFlow()
     private val _nmDiagnosticFailure = MutableStateFlow<ai.tama.diagnostics.DiagnosticReport.Failure?>(null)
     internal val nmDiagnosticFailure = _nmDiagnosticFailure.asStateFlow()
+    private val _nmImageDiagnostic = MutableStateFlow<DiagnosticReport.ImageAttempt?>(null)
+    internal val nmImageDiagnostic = _nmImageDiagnostic.asStateFlow()
+    // nanoMuse: labels are visible only on-device. The clipboard schema has just aliases.
+    private val _nmImageEligibility = MutableStateFlow<LocalEligibility?>(null)
+    internal val nmImageEligibility = _nmImageEligibility.asStateFlow()
+
+    private fun nmClearImageDiagnostic() {
+        _nmImageDiagnostic.value = null
+        _nmImageEligibility.value = null
+    }
     fun nmDismissDiagnostic() { _nmDiagnosticOpen.value = false }
     @Volatile private var nmPreviousRoute = SessionState()
     // The person's preferred entry survives a temporary automatic switch in this session.
@@ -1313,30 +1398,45 @@ class ChatViewModel(
         _nmProfileOverride.value = profile
     }
 
-    // nanoMuse: recognize the common PT-BR "faz uma imagem" form only in the parallel app.
+    // nanoMuse: a failed standalone image can offer one short-lived, session-bound retry.
+    private val nmImageRetryOffer = ai.tama.router.ImageRetryOffer()
+
+    // nanoMuse: keep colloquial Portuguese and the observed typo local to the Test app.
     private fun nmExplicitImageRequest(text: String): Boolean = ai.tama.router.ImageRequestIntent.explicit(
-        text, portugueseMake = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test",
+        text, parallelTest = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test",
     )
 
+    // nanoMuse: a Stop can interrupt auxiliary I/O before the tool result is saved.
+    private val nmAttachmentReads = AttachmentVision.RequestReads()
+
+    // nanoMuse: an internal tool-result row is not a new user request.
+    private fun nmLatestUserRequest(): LLMMessage? = agentHistory.lastOrNull { message ->
+        message.role == LLMMessage.Role.USER &&
+            !message.content.trimStart().startsWith("<system-reminder>") &&
+            (message.content.isNotBlank() || message.imageParts.isNotEmpty() ||
+                message.contentParts.any { it is AgentContentPart.ImageData ||
+                    (it is AgentContentPart.Text && it.text.contains("<user-attached-files>")) })
+    }
+
     /** Reclassify a new user turn, including queued messages and attachments. */
-    private fun nmRouteLatest(): Route.Chat {
-        val user = agentHistory.lastOrNull { message ->
-            message.role == LLMMessage.Role.USER &&
-                !message.content.trimStart().startsWith("<system-reminder>") &&
-                (message.content.isNotBlank() || message.imageParts.isNotEmpty() ||
-                    message.contentParts.any { it is AgentContentPart.ImageData ||
-                        (it is AgentContentPart.Text && it.text.contains("<user-attached-files>")) })
+    private fun nmRouteLatest(preferTextCode: Boolean, configuredProfile: Profile?): Route.Chat {
+        val user = nmLatestUserRequest()
+        val text = user?.content.orEmpty()
+        val hasImage = user?.let { AttachmentVision.paths(it).isNotEmpty() } == true
+        val parallel = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test"
+        if (parallel && AutoModelStore.enabled(context)) {
+            AttachmentVision.automaticDescription(text, hasImage, configuredProfile)?.let { return it }
         }
         return TurnRouter.route(
-            text = user?.content.orEmpty(),
+            text = text,
             session = nmPreviousRoute,
-            override = _nmProfileOverride.value,
-            hasImageAttachment = user?.let { message ->
-                message.imageParts.isNotEmpty() || message.contentParts.any { it is AgentContentPart.ImageData }
-            } == true,
+            override = configuredProfile,
+            hasImageAttachment = hasImage,
             hasFileAttachment = user?.contentParts?.any {
                 it is AgentContentPart.Text && it.text.contains("<user-attached-files>")
             } == true,
+            preferTextCode = preferTextCode, // nanoMuse: no tool schema for explicit text-only code requests.
+            parallelTest = parallel,
         )
     }
 
@@ -1372,6 +1472,8 @@ class ChatViewModel(
         if (groupId != null) return resolveProviderFromGroup(groupId, preferredId)
         val config = providerRepository.config.value
         val entry = config.modelEntries.find { it.id == preferredId } ?: return false
+        // nanoMuse: an old preference must not restore the image entry as a chat client.
+        if (ai.tama.media.AgnesImages.imageOnlyInTest(entry.model.id)) return true
         val instance = config.instances.find { it.id == entry.providerInstanceId } ?: return false
         if (entry.isHidden || !instance.isEnabled || !instance.providerType.isUsable ||
             !providerRepository.hasAnyCredential(instance)) return false
@@ -1450,6 +1552,13 @@ class ChatViewModel(
         )
     }
 
+    // nanoMuse: no guessed instance for one-off clients that have no configured route.
+    private fun nmSentModelSnapshot(client: LLMProvider): com.openminis.app.data.model.ModelAttributionSnapshot {
+        val model = client.model
+        return nmProviderAttribution[client]?.copy(modelId = model.id, displayName = model.displayName)
+            ?: com.openminis.app.data.model.ModelAttributionSnapshot(model.id, model.displayName, "", null)
+    }
+
     /** Structured agent history for the agent loop (contentParts-based). */
     private val agentHistory = mutableListOf<LLMMessage>()
 
@@ -1461,7 +1570,10 @@ class ChatViewModel(
      * fixed list of definition objects, no I/O.
      */
     // nanoMuse: keep the original definitions available for count-only before/after diagnostics.
-    private fun originalAgentTools(model: LLMModel? = currentModel): List<AgentToolDefinition> = AgentTools.makeAgentTools(
+    private fun originalAgentTools(
+        model: LLMModel? = currentModel,
+        visionFreeOnly: Boolean = nmFreeImageOnly(), // nanoMuse
+    ): List<AgentToolDefinition> = AgentTools.makeAgentTools(
             // [T-android-vision-group / GH#182] The main model's own vision
             // capability. When false but a Vision Group is configured, read_image
             // is still exposed and routes through the group (see
@@ -1471,9 +1583,11 @@ class ChatViewModel(
             // Group correctly LOSE the tool (iOS parity), while a configured
             // Vision Group keeps it.
             supportsImageInput = model?.hasImageInput == true,
-            visionGroupConfigured = com.openminis.app.tools.VisionGroupResolver.isConfigured(
-                providerRepository, context,
-            ),
+            // nanoMuse: in Test, don't advertise a vision path that cannot accept the attachment.
+            visionGroupConfigured = if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test")
+                model?.hasImageInput != true && VisionGroupResolver.attachmentAccess(providerRepository, context,
+                    freeOnly = visionFreeOnly) == VisionGroupResolver.Access.READY
+            else VisionGroupResolver.isConfigured(providerRepository, context),
             memoryEnabled = _memoryEnabled.value,
         )
 
@@ -1966,6 +2080,9 @@ class ChatViewModel(
         val cacheWrite: Long,
         val context: Int,
         val loopCount: Int,
+        // nanoMuse: zero is not evidence of reported usage when no usable row exists.
+        val hasReportedUsage: Boolean = false,
+        val confirmedReplySteps: Int? = null,
     )
 
     data class ThinkingInfo(
@@ -1992,16 +2109,27 @@ class ChatViewModel(
      */
     suspend fun loadSessionTokenStats(): SessionTokenStats {
         val sid = realSessionId.ifEmpty { sessionId }
-        if (sid.isEmpty()) return SessionTokenStats(0, 0, 0, 0, 0, 0)
-        val usages = chatRepository.sessionTokenUsages(sid)
+        val ownKey = currentProvider?.let(::nmOwnKeyFallbackTurn) == true
+        if (sid.isEmpty()) return SessionTokenStats(0, 0, 0, 0, 0, 0,
+            confirmedReplySteps = if (ownKey) 0 else null)
+        // nanoMuse: context is the last reported positive value in chat order;
+        // preserve the upstream query in the normal application.
+        val usages = if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test")
+            chatRepository.sessionTokenUsagesInChatOrder(sid) else chatRepository.sessionTokenUsages(sid)
         var input = 0L
         var output = 0L
         var cacheRead = 0L
         var cacheWrite = 0L
         var context = 0
+        var hasReportedUsage = false
         for (json in usages) {
             try {
                 val obj = org.json.JSONObject(json)
+                // nanoMuse: malformed or absent counts must not be presented as measured zero.
+                val reportedInput = obj.opt("inputTokens") as? Number
+                val reportedOutput = obj.opt("outputTokens") as? Number
+                if (reportedInput != null && reportedOutput != null &&
+                    reportedInput.toLong() >= 0 && reportedOutput.toLong() >= 0) hasReportedUsage = true
                 input += obj.optLong("inputTokens", 0L)
                 output += obj.optLong("outputTokens", 0L)
                 cacheRead += obj.optLong("cacheReadTokens", 0L)
@@ -2015,7 +2143,9 @@ class ChatViewModel(
         val toolCalls = snapshot.filter { it.role == "assistant" }
             .sumOf { msg -> msg.toolBlocks.count { it.kind != "text" && it.kind != "info" } }
         val loops = maxOf(toolCalls, assistantCount)
-        return SessionTokenStats(input, output, cacheRead, cacheWrite, context, loops)
+        // nanoMuse: do not count placeholders, tool blocks or attempts that never saved a complete response.
+        return SessionTokenStats(input, output, cacheRead, cacheWrite, context, loops, hasReportedUsage,
+            confirmedReplySteps = if (ownKey) chatRepository.confirmedReplySteps(sid) else null)
     }
 
     // [T-android-split-chat] toggleMemorySheet / dismissMemorySheet moved to ChatViewModelUiStateExt.kt.
@@ -3642,9 +3772,11 @@ class ChatViewModel(
             // on offer. Keep the existing advisory-and-proceed behaviour rather
             // than blocking the user out of their own chat.
             ContextPolicy.CheckResult.EXHAUSTED -> {
+                val tamaV2Test = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test"
                 appendSystemInfo(
-                    text = "Context is near the model's limit ($tokens / $window tokens). Start a new chat or /compact to continue reliably.",
-                    iconKind = "compact",
+                    text = if (tamaV2Test) context.getString(R.string.nm_context_near_limit, tokens, window)
+                        else "Context is near the model's limit ($tokens / $window tokens). Start a new chat or /compact to continue reliably.",
+                    iconKind = if (tamaV2Test) "tama_context_notice" else "compact",
                 )
                 PreSendContextAction.PROCEED
             }
@@ -3729,7 +3861,8 @@ class ChatViewModel(
             AppLogger.info(TAG, "[AutoCompact] attempt=$attempt estimated=$tokens " +
                 "window=${budget.window} hardLimit=${budget.hardLimit}")
             appendSystemInfo(
-                context.getString(R.string.nm_context_compacting, tokens, budget.window), "compact",
+                context.getString(R.string.nm_context_compacting, tokens, budget.window),
+                if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") "tama_context_notice" else "compact",
             )
             val installed = awaitCompaction()
             prepareAfterSummary()
@@ -3867,7 +4000,19 @@ class ChatViewModel(
                 if (!streaming) io.github.nanomuse.sync.ConversationSync.turnEnded(realSessionId.ifEmpty { sessionId })
                 // …and the record hears how it ended, when it ended short (TurnFeedback: a Stop was told at the Stop);
                 // only a turn that ran here counts, not the flag's first value when the chat opens
-                if (!streaming && nmWasStreaming) io.github.nanomuse.ui.feedback.TurnFeedback.turnEnded(realSessionId.ifEmpty { sessionId }, errored = _messages.value.lastOrNull { !it.id.startsWith("nm_auto_image_") }?.let { it.role == "assistant" && !it.error.isNullOrBlank() } == true)
+                if (!streaming && nmWasStreaming) {
+                    val routine = nmRoutinePrompt?.takeIf { it.owns(streamJob) }
+                    if (routine != null) nmRoutinePrompt = null // nanoMuse: do not classify subsequent idle transitions as this run.
+                    // nanoMuse: if a local batch was saved, report its end, not the alarm's.
+                    val alarmOnly = routine != null && routine.queuedTurn == null
+                    val reportFeedback = routine == null || routine.canReportQueuedFeedback()
+                    val tail = if (routine == null) _messages.value else nmRoutineReplyRows(routine)
+                    io.github.nanomuse.ui.feedback.TurnFeedback.turnEnded(
+                        realSessionId.ifEmpty { sessionId },
+                        errored = reportFeedback && tail.lastOrNull { !it.id.startsWith("nm_auto_image_") }?.let { it.role == "assistant" && !it.error.isNullOrBlank() } == true,
+                        preserveArmedRun = alarmOnly, // nanoMuse: this alarm never armed the session.
+                    )
+                }
                 nmWasStreaming = streaming
                 if (!streaming && nmPulledWhileStreaming) {
                     // a breath after the end: the turn's last rows are still being written
@@ -4686,10 +4831,9 @@ class ChatViewModel(
                         // because persistAssistantTurn() drops any row with no
                         // parts (~9112, the guard that stops us POSTing a
                         // content-less assistant message back to the API).
-                        // An in-app first-turn network failure lands here too:
-                        // setInlineError() attaches the error to the last
-                        // ASSISTANT row and is a no-op when none exists (~5789),
-                        // so that tail is equally reply-less and equally stuck.
+                        // A network failure in Test before this turn saved an
+                        // assistant row lands here too: setInlineError() did not
+                        // persist an empty assistant or mark an older reply. // nanoMuse
                         //
                         // Before this case, such a tail reported canResume=false
                         // — no PAUSED badge, no Resume banner, and retryLast()
@@ -4722,7 +4866,7 @@ class ChatViewModel(
                     }
                     else -> false
                 }
-                if (isInterrupted) {
+                if (isInterrupted && !nmLastUserReferenceEdit()) {
                     // [T-android-group-pause-badge-restamp] This is a
                     // RE-DETECTION of an interruption that already happened
                     // (possibly days ago) — the persisted tail still looks
@@ -5026,12 +5170,18 @@ class ChatViewModel(
     /** Restore a previously successful automatic route without losing the preferred group. */
     private fun restoreAutomaticOutsideGroup(groupId: String, entryId: String): Boolean {
         if (com.openminis.app.BuildConfig.APPLICATION_ID != "ai.tama.assistant.tamav2test" ||
-            !AutoModelStore.enabled(context) || !ai.tama.router.AutomaticCostGuard.permits(context)) return false
+            !AutoModelStore.enabled(context)) return false
         val config = providerRepository.config.value
         val group = config.modelGroups.find { it.id == groupId } ?: return false
         if (entryId in group.memberEntryIds) return false
         val entry = config.modelEntries.find { it.id == entryId } ?: return false
+        // nanoMuse: an old automatic chat binding cannot restore an image generator.
+        if (ai.tama.media.AgnesImages.imageOnlyInTest(entry.model.id)) return false
         val instance = config.instances.find { it.id == entry.providerInstanceId } ?: return false
+        // nanoMuse: the main chat dispatch can re-use an already proven exact text route
+        // without the blanket cost opt-in. If proof expired, leave it to the turn router.
+        if (!ai.tama.router.AutomaticCostGuard.permits(context) &&
+            !providerRepository.tamaDocumentedChatAllowed(instance, entry.model.id)) return false
         if (!ai.tama.router.GroupFallback.eligible(entry.isHidden, instance.isEnabled,
                 instance.providerType.isUsable, providerRepository.hasAnyCredential(instance),
                 AutoModelStore.approved(context, AutoModelStore.identity(entry, instance)))) return false
@@ -5064,10 +5214,13 @@ class ChatViewModel(
                         _selectedGroupId.value = groupId
                         if (parallel) {
                             val group = providerRepository.group(groupId)
-                            nmPreferredAutoEntryId = obj.optString("preferredEntryId").takeIf {
-                                it.isNotBlank() && it in group?.memberEntryIds.orEmpty()
-                            } ?: _activeEntryId.value?.takeIf { it in group?.memberEntryIds.orEmpty() }
-                                ?: group?.memberEntryIds?.firstOrNull()
+                            val chatMembers = group?.memberEntryIds.orEmpty().filter { id ->
+                                providerRepository.config.value.modelEntries.any {
+                                    it.id == id && !ai.tama.media.AgnesImages.imageOnlyInTest(it.model.id)
+                                }
+                            }
+                            nmPreferredAutoEntryId = obj.optString("preferredEntryId").takeIf { it in chatMembers }
+                                ?: _activeEntryId.value?.takeIf { it in chatMembers } ?: chatMembers.firstOrNull()
                         }
                     }
                     resolved
@@ -5075,6 +5228,8 @@ class ChatViewModel(
                 "entry" -> {
                     val entryId = obj.optString("entryId").takeIf { it.isNotEmpty() } ?: return false
                     val entry = providerRepository.config.value.modelEntries.find { it.id == entryId } ?: return false
+                    // nanoMuse: fall through to the normal chat defaults without rewriting the saved pin.
+                    if (ai.tama.media.AgnesImages.imageOnlyInTest(entry.model.id)) return false
                     val instance = providerRepository.instance(entry.providerInstanceId) ?: return false
                     // [T-android-group-resolve-skip-uncredentialed] An explicit
                     // entry pin on an OAuth provider must restore too.
@@ -5126,7 +5281,9 @@ class ChatViewModel(
         // enabledMemberEntries (still used by the settings UI) deliberately
         // does not — "switched on" is the right question there, "usable right
         // now" is the right question here.
+        // nanoMuse: older mixed groups can keep their settings, but chat only uses chat entries.
         val available = providerRepository.availableMemberEntries(group)
+            .filterNot { ai.tama.media.AgnesImages.imageOnlyInTest(it.model.id) }
         if (available.isEmpty()) return false
 
         // preferredEntryId comes from a prior session binding ("user picked
@@ -5179,6 +5336,8 @@ class ChatViewModel(
 
     /** Select a specific entry within a group (keeps group selected). */
     fun selectGroupEntry(groupId: String, entryId: String) {
+        // nanoMuse: do not swap a tap on an old image entry for a different chat route.
+        if (nmBlockAgnesImageAsChat(providerRepository.config.value.modelEntries.find { it.id == entryId }?.model)) return
         _selectedGroupId.value = groupId
         _selectedGroupName.value = providerRepository.group(groupId)?.name ?: ""
         val resolved = resolveProviderFromGroup(groupId, entryId)
@@ -5235,7 +5394,7 @@ class ChatViewModel(
      * which ignored both last-used and add-order — replaced by this chain.
      */
     private fun applyNewChatDefaultModel(): Boolean {
-        val entry = providerRepository.lastUsedVisibleEntry()
+        val entry = providerRepository.lastUsedVisibleEntry()?.takeUnless { ai.tama.media.AgnesImages.imageOnlyInTest(it.model.id) }
             ?: providerRepository.newestProviderNewestTextEntry()
             ?: return false
         val instance = providerRepository.instance(entry.providerInstanceId) ?: return false
@@ -5253,10 +5412,17 @@ class ChatViewModel(
         return true
     }
 
+    private fun nmBlockAgnesImageAsChat(model: LLMModel?): Boolean {
+        if (!ai.tama.media.AgnesImages.imageOnlyInTest(model?.id)) return false
+        _error.value = context.getString(R.string.nm_agnes_image_not_chat)
+        return true
+    }
+
     /** Select a specific model entry (bypasses group selection). */
     fun selectEntry(entryId: String) {
         val config = providerRepository.config.value
         val entry = config.modelEntries.find { it.id == entryId } ?: return
+        if (nmBlockAgnesImageAsChat(entry.model)) return
         val instance = providerRepository.instance(entry.providerInstanceId) ?: return
         // [T-android-group-resolve-skip-uncredentialed] The user explicitly
         // tapped this model; refusing it because the API-key slot is empty
@@ -5294,7 +5460,8 @@ class ChatViewModel(
     }
 
     private fun findModelEntry(modelId: String) =
-        providerRepository.allVisibleEntries().find { it.model.id == modelId }
+        // nanoMuse: the legacy model_id column can still refer to a generator.
+        providerRepository.allVisibleEntries().find { it.model.id == modelId && !ai.tama.media.AgnesImages.imageOnlyInTest(modelId) }
 
     /**
      * Build the ordered list of fallback providers for the current group,
@@ -5320,6 +5487,7 @@ class ChatViewModel(
         // nanoMuse: these snapshots are populated only for the parallel build.
         val groupId: String? = null,
         val accountVersion: Long? = null,
+        val ownKeyFallback: Boolean = false,
     )
 
     private fun buildFallbackProviders(primaryProvider: LLMProvider): List<FallbackCandidate> {
@@ -5338,6 +5506,7 @@ class ChatViewModel(
             }
         val result = mutableListOf<FallbackCandidate>()
         val parallelTest = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test"
+        val ownKeyFallback = parallelTest && nmOwnKeyFallbackTurn(primaryProvider)
         val legacyOrder = (1 until members.size).map { offset ->
             val idx = if (currentIdx >= 0) (currentIdx + offset) % members.size else offset
             members[idx]
@@ -5349,6 +5518,7 @@ class ChatViewModel(
         } else legacyOrder
         for (entryId in orderedIds) {
             val entry = config.modelEntries.find { it.id == entryId } ?: continue
+            if (ai.tama.media.AgnesImages.imageOnlyInTest(entry.model.id)) continue
             val instance = config.instances.find { it.id == entry.providerInstanceId } ?: continue
             // Credential test via hasAnyCredential also preserves OAuth members.
             val credentialed = providerRepository.hasAnyCredential(instance)
@@ -5360,19 +5530,47 @@ class ChatViewModel(
                         instance.providerType.isUsable, credentialed, approved) ||
                     !ai.tama.router.AutomaticCostGuard.permits(context)) continue
             } else if (!instance.isEnabled || !credentialed) continue
+            if (ownKeyFallback && !nmOwnKeyRecipientAllowed(instance)) continue
             val accountVersion = if (parallelTest) AutoModelRuntime.accountVersion(instance.id) else null
             val apiKey = providerRepository.usableApiKey(instance) ?: ""
             val p = try {
                 nmCreateProvider(instance, apiKey, entry.model)
             } catch (_: Exception) { continue }
             result.add(FallbackCandidate(provider = p, entryId = entry.id,
-                groupId = if (parallelTest) groupId else null, accountVersion = accountVersion))
+                groupId = if (parallelTest) groupId else null, accountVersion = accountVersion, ownKeyFallback = ownKeyFallback))
         }
         return result
     }
 
+    // nanoMuse: skip an unconfirmed recipient rather than retrying the same key elsewhere.
+    private fun nmOwnKeyRecipientAllowed(instance: ProviderInstance): Boolean {
+        val key = providerRepository.tamaOwnApiKey(instance) ?: return true
+        val base = if (instance.azureMode) instance.customBaseURL else ai.tama.providers.ProviderEndpoints.factoryBase(
+            instance.providerType, instance.customBaseURL, instance.appendV1Suffix,
+        )
+        return ai.tama.providers.KeyDestinationGuard.permits(key, base)
+    }
+
+    private fun nmOwnKeyFallbackTurn(client: LLMProvider): Boolean =
+        this.currentProvider === client && nmOwnClients[client] != null // no one-shot or Cloud retry
+
+    /** Learn only from a response bound to the same saved account and recipient. */
+    private suspend fun nmLearnZeroSpendLimit(
+        client: LLMProvider, accountVersion: Long?, reach: io.github.nanomuse.net.ProviderReach.Reach?,
+    ): Boolean {
+        if (accountVersion == null || !ai.tama.net.OpenRouterSpendLimit.keyLimitIsZero(reach) ||
+            currentProvider !== client) return false
+        val entry = providerRepository.config.value.modelEntries.find { it.id == _activeEntryId.value } ?: return false
+        val instance = providerRepository.instance(entry.providerInstanceId) ?: return false
+        if (nmRouteFingerprint(client) != AutoModelStore.historyFingerprint(context, instance) ||
+            !providerRepository.tamaRecordZeroSpendLimit(instance.id, accountVersion)) return false
+        // Metadata only. Try already approved free routes after getting the right list.
+        if (providerRepository.tamaEligibleFreeModelIds(instance.id) == null) providerRepository.refreshModels(instance)
+        return true
+    }
+
     /** A group can be edited while a failed request is waiting to retry. */
-    private fun nmFallbackStillEligible(candidate: FallbackCandidate): Boolean {
+    private fun nmFallbackStillEligible(candidate: FallbackCandidate, requireFree: Boolean = false): Boolean {
         // nanoMuse: a previously approved group member is not price evidence;
         // the person may also have restored the automatic-cost guard meanwhile.
         if (!ai.tama.router.AutomaticCostGuard.permits(context)) return false
@@ -5382,6 +5580,8 @@ class ChatViewModel(
         val group = config.modelGroups.find { it.id == groupId } ?: return false
         val entry = config.modelEntries.find { it.id == candidate.entryId } ?: return false
         val instance = config.instances.find { it.id == entry.providerInstanceId } ?: return false
+        if (!providerRepository.tamaAllowsChatModel(instance, entry.model.id, requireFree) ||
+            (candidate.ownKeyFallback && !nmOwnKeyRecipientAllowed(instance))) return false
         return ai.tama.router.GroupFallback.eligible(
             hidden = entry.isHidden,
             enabled = instance.isEnabled,
@@ -5499,6 +5699,7 @@ class ChatViewModel(
         nmPreviousRoute = SessionState() // nanoMuse: a cleared chat has no prior tool turn
         _nmActiveProfile.value = null
         _nmDiagnosticFailure.value = null // nanoMuse: forget the classified failure with the chat.
+        nmClearImageDiagnostic()
         _nmDiagnosticOpen.value = false
         _error.value = null
         _cachedLatestMarker = null
@@ -5844,55 +6045,78 @@ class ChatViewModel(
      * (including the assistant response), rebuild agent history, and resend.
      * Mirrors iOS's edit/retry behavior — no duplicate user messages.
      */
-    fun retryFromMessage(messageId: String) {
+    fun retryFromMessage(messageId: String) = nmRetryFromMessage(messageId) // nanoMuse: manual retry keeps its path.
+
+    // nanoMuse: a Test alarm must not take over an active turn or a local draft.
+    internal fun nmRetryRoutine(retry: TestRoutineRetry) {
+        if (!ai.tama.scheduled.TestRoutineWrites.enabled || nmHeadlessReceipt?.pending == true ||
+            !nmRoutineRetryCanTakeChat()) return
+        nmRetryFromMessage(retry.anchor.id, retry)
+    }
+
+    // nanoMuse: a timeout may only stop this replay's setup or its own stream child.
+    internal fun nmCancelRoutineRetry(retry: TestRoutineRetry) {
+        if (retry.owns(streamJob)) nmCancelHeadless(retry.receipt)
+    }
+
+    private fun nmRoutineRetryCanTakeChat(): Boolean = !_isCompacting.value &&
+        pendingSendText == null && _promptQueue.value.isEmpty() && !nmHeadlessHasLocalComposerState()
+
+    private fun nmRetryFromMessage(messageId: String, routine: TestRoutineRetry? = null) {
         if (_isStreaming.value) return
-        _canResume.value = false
-        _nmContinueAsk.value = null // nanoMuse
+        if (_messages.value.any { it.id == messageId && it.isLocalReferenceEdit }) return // nanoMuse
+        if (routine == null) {
+            _canResume.value = false
+            _nmContinueAsk.value = null // nanoMuse
+        }
         val messages = _messages.value
         val index = messages.indexOfFirst { it.id == messageId }
         if (index < 0) return
         val message = messages[index]
         // [T-android-tool-autoscroll] Start-of-turn snap — see resume().
-        _forceScrollToBottom.tryEmit(Unit)
+        if (routine == null) _forceScrollToBottom.tryEmit(Unit)
         if (message.role != "user" || message.content.isBlank()) return
 
         val initialProvider = currentProvider
         if (initialProvider == null) {
-            _error.value = context.getString(R.string.nm_chat_no_model) // nanoMuse: where to fix it, in the person's language
+            if (routine == null) _error.value = context.getString(R.string.nm_chat_no_model) // nanoMuse
             return
         }
         val provider: LLMProvider = initialProvider
-        _error.value = null
 
-        // T149: snapshot messages about to be truncated so we can revoke any
-        // memory_write tool blocks they contain. Without this, a retry leaves
-        // the on-disk daily log with entries the user has just rewound past.
-        val deletedMessages = messages.subList(index + 1, messages.size).toList()
+        fun rewindUi() {
+            _error.value = null
+            // T149: snapshot messages about to be truncated so we can revoke any
+            // memory_write tool blocks they contain. Without this, a retry leaves
+            // the on-disk daily log with entries the user has just rewound past.
+            val deletedMessages = messages.subList(index + 1, messages.size).toList()
 
-        // Truncate UI messages: keep up to and including this user message.
-        // T189: if the retried bubble was still in the queued state (manual
-        // retry of a queued message before resumeQueueAfterCancel's grace
-        // window — or fallback when auto-resume is disabled), flip it out of
-        // queued visuals and drop its queue entry so the upcoming send
-        // doesn't double up against a later auto-drain.
-        val retainedHead = messages.subList(0, index + 1).map { m ->
-            if (m.id == messageId && m.isQueued) {
-                m.queuedPromptId?.let { pid ->
-                    _promptQueue.value = _promptQueue.value.filterNot { it.id == pid }
-                }
-                m.copy(isQueued = false, queuedPromptId = null)
-            } else m
+            // Truncate UI messages: keep up to and including this user message.
+            // T189: if the retried bubble was still in the queued state (manual
+            // retry of a queued message before resumeQueueAfterCancel's grace
+            // window — or fallback when auto-resume is disabled), flip it out of
+            // queued visuals and drop its queue entry so the upcoming send
+            // doesn't double up against a later auto-drain.
+            val retainedHead = messages.subList(0, index + 1).map { m ->
+                if (m.id == messageId && m.isQueued) {
+                    m.queuedPromptId?.let { pid ->
+                        _promptQueue.value = _promptQueue.value.filterNot { it.id == pid }
+                    }
+                    m.copy(isQueued = false, queuedPromptId = null)
+                } else m
+            }
+            _messages.value = retainedHead
+            // T-streaming-side-channel: scrub stream deltas pointing at
+            // messages we just truncated so they can't resurface later.
+            val keptIds = retainedHead.mapTo(mutableSetOf()) { it.id }
+            retainStreamFlushStates(keptIds)
+            if (_streamingById.value.isNotEmpty()) {
+                _streamingById.value = _streamingById.value.filterKeys { it in keptIds }
+            }
+
+            revokeMemoryWritesInDeletedMessages(deletedMessages)
         }
-        _messages.value = retainedHead
-        // T-streaming-side-channel: scrub stream deltas pointing at
-        // messages we just truncated so they can't resurface later.
-        val keptIds = retainedHead.mapTo(mutableSetOf()) { it.id }
-        retainStreamFlushStates(keptIds)
-        if (_streamingById.value.isNotEmpty()) {
-            _streamingById.value = _streamingById.value.filterKeys { it in keptIds }
-        }
-
-        revokeMemoryWritesInDeletedMessages(deletedMessages)
+        if (routine == null) rewindUi()
 
         // T145: claim the streaming flag SYNCHRONOUSLY so a rapid second tap
         // (or any concurrent send/retry attempt) is rejected by the entry
@@ -5903,75 +6127,106 @@ class ChatViewModel(
         // then flip the UI to "stopped" while the second job was still running.
         AppLogger.info(TAG_STREAM, "retry _isStreaming=true (sync, sid=$activeSessionId)")
         _isStreaming.value = true
+        val receipt = routine?.receipt
+        if (receipt != null) {
+            nmHeadlessReceipt = receipt // nanoMuse: Stop follows this accepted replay, not the session's last answer.
+            receipt.start()
+        }
 
         // nanoMuse: deletion and Stop own the retry setup, not only its later stream.
-        ai.tama.chat.ChatSetupLaunch.launch(
+        val retryJob = ai.tama.chat.ChatSetupLaunch.launch(
             viewModelScope, activeSessionId,
             enabled = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test",
-            onOwner = { streamJob = it }, onNeverStarted = ::nmIdleWhenOwnerEnds,
+            onOwner = { owner ->
+                routine?.ownSetup(owner)
+                streamJob = owner
+            }, onNeverStarted = ::nmIdleWhenOwnerEnds,
         ) {
-            // If setup throws before the inner streamJob is launched, the
-            // streaming flag would be stuck true forever. Reset on the
-            // unhappy paths; happy path resets in the streamJob's tail.
+            // Only an aborted setup still owns retirement here. A launched child
+            // retires its own stream flag when it finishes.
             var streamLaunched = false
             try {
-            if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") coroutineContext.ensureActive()
-            val sid = realSessionId.takeIf { it.isNotEmpty() } ?: sessionId
-
-            // Find the DB sort_order cutoff for this user message.
-            // UI visible user messages are the N-th user msg with actual text content.
-            // Count which visible user message this is (0-based).
-            val visibleUserIndex = messages.subList(0, index + 1).count { it.role == "user" } - 1
-            val dbMessages = chatRepository.loadMessages(sid)
-            // Walk DB rows, counting visible user messages (those with non-toolResult text)
-            var visibleUserCount = 0
-            var cutoffSortOrder = -1
-            for (entity in dbMessages) {
-                if (entity.role == "user") {
-                    // Check if this user message has visible text (not toolResult-only).
-                    // [T-ios-retry-anchor-synthetic-user] Synthetic user rows the
-                    // agent loop persists WITHOUT a UI bubble — resume()'s
-                    // stop-continue "<system-reminder>" message — must not count,
-                    // or the cutoff anchors one user message too early and the
-                    // retried bubble (plus the whole last turn) is silently
-                    // dropped from the rebuilt history (mirrors the iOS fix).
-                    val hasText = try {
-                        val arr = org.json.JSONArray(entity.partsJson)
-                        (0 until arr.length()).any { i ->
-                            val o = arr.getJSONObject(i)
-                            val v = o.optString("value", "")
-                            o.optString("type") == "text" && v.isNotBlank() &&
-                                !v.trimStart().startsWith("<system-reminder>")
+                if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") coroutineContext.ensureActive()
+                val sid = realSessionId.takeIf { it.isNotEmpty() } ?: sessionId
+                val dbMessages = chatRepository.loadMessages(sid)
+                val cutoffSortOrder = if (routine != null) {
+                    val cutoff = routine.rewindCutoff(sid, dbMessages) ?: return@launch
+                    coroutineContext.ensureActive()
+                    // nanoMuse: don't cut a newer snapshot or a draft added while loading the anchor.
+                    if (_messages.value !== messages || !nmRoutineRetryCanTakeChat() || !nmMayFinishSetup(coroutineContext[Job])) return@launch
+                    _canResume.value = false
+                    _nmContinueAsk.value = null
+                    _forceScrollToBottom.tryEmit(Unit)
+                    rewindUi()
+                    cutoff
+                } else {
+                    // Find the DB sort_order cutoff for this user message.
+                    // UI visible user messages are the N-th user msg with actual text content.
+                    // Count which visible user message this is (0-based).
+                    val visibleUserIndex = messages.subList(0, index + 1).count { it.role == "user" } - 1
+                    // Walk DB rows, counting visible user messages (those with non-toolResult text)
+                    var visibleUserCount = 0
+                    var cutoffSortOrder = -1
+                    for (entity in dbMessages) {
+                        if (entity.role == "user") {
+                            // Check if this user message has visible text (not toolResult-only).
+                            // [T-ios-retry-anchor-synthetic-user] Synthetic user rows the
+                            // agent loop persists WITHOUT a UI bubble — resume()'s
+                            // stop-continue "<system-reminder>" message — must not count,
+                            // or the cutoff anchors one user message too early and the
+                            // retried bubble (plus the whole last turn) is silently
+                            // dropped from the rebuilt history (mirrors the iOS fix).
+                            val hasText = try {
+                                val arr = org.json.JSONArray(entity.partsJson)
+                                (0 until arr.length()).any { i ->
+                                    val o = arr.getJSONObject(i)
+                                    val v = o.optString("value", "")
+                                    o.optString("type") == "text" && v.isNotBlank() &&
+                                        !v.trimStart().startsWith("<system-reminder>")
+                                }
+                            } catch (_: Exception) { true }
+                            if (hasText) {
+                                if (visibleUserCount == visibleUserIndex) {
+                                    cutoffSortOrder = entity.sortOrder + 1
+                                    break
+                                }
+                                visibleUserCount++
+                            }
                         }
-                    } catch (_: Exception) { true }
-                    if (hasText) {
-                        if (visibleUserCount == visibleUserIndex) {
-                            cutoffSortOrder = entity.sortOrder + 1
-                            break
-                        }
-                        visibleUserCount++
                     }
+                    cutoffSortOrder
                 }
-            }
-            if (cutoffSortOrder >= 0) {
-                chatRepository.deleteMessagesAfter(sid, cutoffSortOrder)
-            }
+                if (cutoffSortOrder >= 0) {
+                    chatRepository.deleteMessagesAfter(sid, cutoffSortOrder)
+                }
 
-            // Rebuild agentHistory from remaining DB messages
-            agentHistory.clear()
-            toolLoopDetector.reset()
-            val remaining = chatRepository.loadMessages(sid)
-            for (entity in remaining) {
-                agentHistory.add(entity.toLLMMessage())
-            }
+                // Rebuild agentHistory from remaining DB messages.
+                if (routine == null) {
+                    agentHistory.clear()
+                    toolLoopDetector.reset()
+                }
+                val remaining = chatRepository.loadMessages(sid)
+                if (routine != null) {
+                    coroutineContext.ensureActive()
+                    if (!routine.bindAfterRewind(remaining)) return@launch
+                    agentHistory.clear()
+                    toolLoopDetector.reset()
+                }
+                for (entity in remaining) {
+                    agentHistory.add(entity.toLLMMessage())
+                }
 
-            streamLaunched = runRerunStreamTail(provider, "retryFromMessage")
+                streamLaunched = runRerunStreamTail(provider, "retryFromMessage", receipt)
             } finally {
                 if (!streamLaunched && nmMayFinishSetup(coroutineContext[Job])) { // nanoMuse
                     AppLogger.info(TAG_STREAM, "retry _isStreaming=false (setup aborted)")
                     _isStreaming.value = false
                 }
             }
+        }
+        receipt?.let { owner ->
+            // nanoMuse: an aborted setup or a stopped child cannot certify success.
+            retryJob.invokeOnCompletion { cause -> owner.jobEnded(cause is CancellationException) }
         }
     }
 
@@ -6130,6 +6385,7 @@ class ChatViewModel(
     private suspend fun runRerunStreamTail(
         initialProvider: LLMProvider,
         label: String,
+        headlessRetry: io.github.nanomuse.hub.HeadlessTurn.Receipt? = null, // nanoMuse: only a Test alarm waits for a verified replay.
     ): Boolean {
         var provider = initialProvider
         // Refresh OAuth token if needed
@@ -6186,25 +6442,41 @@ class ChatViewModel(
                             ?: com.openminis.app.data.model.FallbackStrategy.default
                     }
                     val fallbackProviders = buildFallbackProviders(launchedProvider)
+                    // nanoMuse: capture the replay loop's own terminal write before any queue drain.
+                    var retryFailed = false
+                    var retryTerminal: io.github.nanomuse.hub.HeadlessTurn.TerminalAssistant? = null
                     AppLogger.info(TAG_STREAM, "$label runAgentLoop CALL")
-                    val completedImageShortcut = runAgentLoop(
+                    val handledLocally = runAgentLoop(
                         provider = launchedProvider,
                         promptInput = nmPromptInput,
                         fallbackProviders = fallbackProviders,
                         fallbackStrategy = activeFallbackStrategy,
-                        onTerminalFailure = { SessionActivityTracker.markStreamError(trackedSessionId, trackedTurnId) },
+                        allowQueuedInterruption = headlessRetry == null,
+                        onTerminalFailure = {
+                            retryFailed = true
+                            SessionActivityTracker.markStreamError(trackedSessionId, trackedTurnId)
+                        },
+                        onTerminalAssistantSaved = { id, reason ->
+                            if (headlessRetry != null) retryTerminal = io.github.nanomuse.hub.HeadlessTurn.TerminalAssistant(id, reason)
+                        },
                     )
-                    // A prompt may have arrived while the queued shortcut waited
-                    // for approval. Do not leave it stranded after a rerun.
-                    if (completedImageShortcut) drainQueuedPrompts(launchedProvider, activeFallbackStrategy) {
+                    if (headlessRetry != null) {
+                        coroutineContext.ensureActive()
+                        if (retryFailed || handledLocally || _canResume.value) headlessRetry.fail()
+                        else headlessRetry.complete(chatRepository.loadMessages(trackedSessionId), retryTerminal)
+                    }
+                    // Do not strand prompts queued while a local terminal result was pending.
+                    if (headlessRetry != null || handledLocally || _promptQueue.value.any { it.referenceEdit != null }) drainQueuedPrompts(launchedProvider, activeFallbackStrategy) {
                         SessionActivityTracker.markStreamError(trackedSessionId, trackedTurnId)
                     }
                     AppLogger.info(TAG_STREAM, "$label runAgentLoop RETURN normal")
                 } catch (e: CancellationException) {
+                    headlessRetry?.requestStop() // nanoMuse: the owning job will settle cancellation.
                     SessionActivityTracker.markReplyIncomplete(trackedSessionId, trackedTurnId) // nanoMuse
                     AppLogger.info(TAG_STREAM, "$label runAgentLoop CANCELLED")
                     Log.d(TAG, "Agent loop cancelled")
                 } catch (e: Exception) {
+                    headlessRetry?.fail() // nanoMuse: an exception cannot turn a partial replay into success.
                     logTurnFailure("$label runAgentLoop EXCEPTION ${e.javaClass.simpleName}: ${e.message}",
                         "Agent loop error ($label)", e)
                     setInlineError(e) // nanoMuse: preserve the failing call's diagnostic
@@ -6230,6 +6502,7 @@ class ChatViewModel(
                     AppLogger.info(TAG_STREAM, "$label streamJob FINALLY exit")
                 }
             } catch (e: CancellationException) {
+                headlessRetry?.requestStop() // nanoMuse: a cancelled slot wait did not run the replay.
                 AppLogger.info(TAG_STREAM, "$label streamJob CANCELLED waiting for slot")
                 Log.d(TAG, "Cancelled while waiting for concurrency slot")
             }
@@ -6240,12 +6513,7 @@ class ChatViewModel(
             // already taken over would otherwise hide the Stop button while
             // the new turn is still streaming. See `var streamJob` KDoc and
             // XIN 2026-06-12 log (20:22:26 / 20:23:25).
-            if (streamJob === coroutineContext[Job]) {
-                AppLogger.info(TAG_STREAM, "$label _isStreaming=false (about to set)")
-                _isStreaming.value = false
-            } else {
-                AppLogger.info(TAG_STREAM, "$label _isStreaming SKIPPED (stale job; current=${streamJob?.hashCode()} this=${coroutineContext[Job]?.hashCode()})")
-            }
+            nmFinishNormalStream(coroutineContext[Job]) // nanoMuse: Test retires on Main after the slot is released.
             AppLogger.info(TAG_STREAM, "$label streamJob EXIT")
         }
         return true
@@ -6264,7 +6532,8 @@ class ChatViewModel(
     fun editMessage(messageId: String): String? {
         if (_isStreaming.value) return null
         val msg = _messages.value.firstOrNull { it.id == messageId } ?: return null
-        if (msg.role != "user") return null
+        // nanoMuse: editing the stored caption via chat would reattach the private original to inference.
+        if (msg.role != "user" || msg.isLocalReferenceEdit) return null
         var text = msg.content
         val startIdx = text.indexOf("<user-attached-files>")
         if (startIdx >= 0) {
@@ -6479,14 +6748,28 @@ class ChatViewModel(
 
     private fun nmEnqueuePrompt(text: String, petGeneration: Long?) {
         val trimmed = text.trim()
-        val pendingAttachments = _attachments.value
-        if ((trimmed.isBlank() && pendingAttachments.isEmpty()) || !_isStreaming.value) return
+        val draft = _attachments.value
+        if ((trimmed.isBlank() && draft.isEmpty()) || !_isStreaming.value) return
+        if (nmImageQuestion(text, draft, petGeneration)) return
+        // nanoMuse: the explicit local command must not become part of a queued chat batch.
+        if (nmLocalImageCommand(trimmed, petGeneration)) {
+            nmShowImageCommandHint(text)
+            return
+        }
 
+        // nanoMuse: same decision as a direct send, before chat trim or batching.
+        val referenceEdit = nmReferenceEdit(text, draft, petGeneration)
+        val pendingAttachments = if (referenceEdit == null) {
+            if (nmRejectUnsentReference(text, draft)) return
+            draft
+        } else nmReferenceDraftAttachments(text, draft, referenceEdit)
+        if (referenceEdit != null && !nmReferenceEditReady(text, pendingAttachments, referenceEdit, queued = true)) return
         val prompt = QueuedPrompt(
             id = "queued_${System.currentTimeMillis()}_${(Math.random() * 1_000_000).toInt()}",
             text = trimmed,
             attachments = pendingAttachments,
             petGeneration = petGeneration, // nanoMuse: null means this is an automated prompt.
+            referenceEdit = referenceEdit,
         )
         _promptQueue.value = _promptQueue.value + prompt
 
@@ -6502,9 +6785,11 @@ class ChatViewModel(
             attachmentUris = attachmentUris,
             isQueued = true,
             queuedPromptId = prompt.id,
+            isLocalReferenceEdit = referenceEdit != null, // nanoMuse: no retry through chat before handoff.
         )
         _messages.value = _messages.value + chatMsg
         clearAttachments()
+        if (referenceEdit != null) clearShareInjectedFlag()
         Log.i(TAG, "Enqueued prompt (${trimmed.length}ch, ${pendingAttachments.size} attachments), queue=${_promptQueue.value.size}")
     }
 
@@ -6548,8 +6833,16 @@ class ChatViewModel(
     private data class InjectedTurn(
         val newAssistantId: String,
         val explicitImageRequest: Boolean,
-        val imageShortcut: ai.tama.router.Shortcut.Image?,
+        val imageShortcut: Shortcut.Image?,
     )
+
+    // nanoMuse: one image edit owns one person's saved row, never a merged batch.
+    private fun nmTakeQueuedBatch(): List<QueuedPrompt> {
+        val all = _promptQueue.value
+        val chatBatch = all.takeWhile { it.referenceEdit == null }
+        _promptQueue.value = all.drop(chatBatch.size)
+        return chatBatch
+    }
 
     private suspend fun injectQueuedPromptsAsNewTurn(
         finishedAssistantId: String,
@@ -6557,8 +6850,8 @@ class ChatViewModel(
         finishedAllToolBlocks: List<AssistantBlock>,
     ): InjectedTurn? {
         if (_promptQueue.value.isEmpty()) return null
-        val queued = _promptQueue.value
-        _promptQueue.value = emptyList()
+        val queued = nmTakeQueuedBatch() // nanoMuse: don't mix an edit's reference with another request.
+        if (queued.isEmpty()) return null
 
         // [T-android-queued-message-duplicated-on-inject] REMOVE the queued
         // placeholder bubbles (the ones enqueuePrompt added with
@@ -6589,7 +6882,8 @@ class ChatViewModel(
             }
         }
         prepared.imageParts.forEachIndexed { idx, part ->
-            val path = prepared.imageUploadPaths.getOrNull(idx)
+            val path = if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test")
+                    part.linuxPath else prepared.imageUploadPaths.getOrNull(idx) // nanoMuse: retain this image's own path.
             if (path != null) combinedParts.add(AgentContentPart.Text("[attached image: $path]"))
             combinedParts.add(AgentContentPart.ImageData(part.data, part.mimeType, linuxPath = path, noVisionPlaceholder = visionPlaceholderFor(path)))
         }
@@ -6730,7 +7024,7 @@ class ChatViewModel(
                     person = it.petGeneration != null, batchSize = queued.size,
                     hasAttachments = it.attachments.isNotEmpty(), hasPastedContent = queuedPaste != null,
                     editing = _editingMessageId.value != null, sharedContent = _hasInjectedShareContent.value,
-                    portugueseMake = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test",
+                    parallelTest = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test",
                 ),
             )
         }
@@ -6745,11 +7039,12 @@ class ChatViewModel(
     private suspend fun drainQueuedPrompts(
         provider: LLMProvider,
         fallbackStrategy: com.openminis.app.data.model.FallbackStrategy,
+        routinePrompt: TestRoutinePrompt? = null, // nanoMuse: local batches following a verified alarm.
         onTerminalFailure: () -> Unit,
     ) {
         while (_promptQueue.value.isNotEmpty()) {
-            val queued = _promptQueue.value
-            _promptQueue.value = emptyList()
+            val queued = nmTakeQueuedBatch() // nanoMuse: preserve standalone reference-edit boundaries.
+            if (queued.isEmpty()) return // nanoMuse: nmFinishChatStream takes the edit after releasing the slot.
             Log.i(TAG, "📨[DRAIN] Draining ${queued.size} queued prompt(s): " +
                 queued.joinToString(", ") { "${it.id}=${it.text.length}ch" })
 
@@ -6784,7 +7079,8 @@ class ChatViewModel(
                 }
             }
             prepared.imageParts.forEachIndexed { idx, part ->
-                val path = prepared.imageUploadPaths.getOrNull(idx)
+                val path = if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test")
+                    part.linuxPath else prepared.imageUploadPaths.getOrNull(idx) // nanoMuse: retain this image's own path.
                 if (path != null) combinedParts.add(AgentContentPart.Text("[attached image: $path]"))
                 combinedParts.add(AgentContentPart.ImageData(part.data, part.mimeType, linuxPath = path, noVisionPlaceholder = visionPlaceholderFor(path)))
             }
@@ -6806,6 +7102,10 @@ class ChatViewModel(
                 bodyPartsJson = drainPaste?.partsJson,
             )
             val queuedRow = chatRepository.appendMessage(sid, "user", userPartsJson) // nanoMuse: identify the saved batch.
+            if (routinePrompt != null) { // nanoMuse: no handoff for an unpersisted batch or a queued reference edit.
+                kotlin.coroutines.coroutineContext.ensureActive()
+                routinePrompt.queuedTurnSaved(_messages.value.lastOrNull { it.role == "assistant" }?.id)
+            }
             // nanoMuse: count only queued person messages, after persistence, without their text.
             io.github.nanomuse.pet.PetEvents.queuedChats(context, queuedRow.id, queued.map {
                 io.github.nanomuse.pet.PetQueuedOrigin(it.id, it.petGeneration)
@@ -6833,7 +7133,7 @@ class ChatViewModel(
                             person = it.petGeneration != null, batchSize = queued.size,
                             hasAttachments = it.attachments.isNotEmpty(), hasPastedContent = drainPaste != null,
                             editing = _editingMessageId.value != null, sharedContent = _hasInjectedShareContent.value,
-                            portugueseMake = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test",
+                            parallelTest = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test",
                         ),
                     )
                 }
@@ -6851,7 +7151,7 @@ class ChatViewModel(
                     }
                 } else {
                     val imageRequested = personWithoutMedia && nmExplicitImageRequest(person!!.text)
-                    val completedImageShortcut = runAgentLoop(
+                    val handledLocally = runAgentLoop(
                         provider = this@ChatViewModel.currentProvider ?: provider,
                         promptInput = nmCapturePromptInput(),
                         fallbackProviders = buildFallbackProviders(this@ChatViewModel.currentProvider ?: provider),
@@ -6859,7 +7159,7 @@ class ChatViewModel(
                         explicitImageRequest = imageRequested,
                         onTerminalFailure = onTerminalFailure,
                     )
-                    if (!completedImageShortcut) nmAfterTurn() // model turns only
+                    if (!handledLocally) nmAfterTurn() // model turns only
                 }
             } catch (e: CancellationException) {
                 Log.d(TAG, "Agent loop (queued-drain) cancelled")
@@ -6896,6 +7196,7 @@ class ChatViewModel(
 
     // nanoMuse: cancellation targets the receipt belonging to the current stream.
     private var nmHeadlessReceipt: io.github.nanomuse.hub.HeadlessTurn.Receipt? = null
+    private var nmRoutinePrompt: TestRoutinePrompt? = null // nanoMuse: timeout/Stop also require the alarm's job.
 
     // nanoMuse: a remote prompt must not consume a person's unsent media, paste or edit.
     private fun nmHeadlessHasLocalComposerState(): Boolean =
@@ -6903,14 +7204,34 @@ class ChatViewModel(
             (_attachments.value.isNotEmpty() || _pastedTexts.value.isNotEmpty() ||
                 _editingMessageId.value != null || _hasInjectedShareContent.value)
 
+    private fun nmHeadlessCanTakeChat(text: String): Boolean =
+        !_isStreaming.value && !_isCompacting.value && nmHeadlessReceipt?.pending != true &&
+            text.isNotBlank() && !nmHeadlessHasLocalComposerState()
+
     // nanoMuse: persistent remote turns must start now and own their saved user row.
     internal fun nmSendHeadless(text: String, receipt: io.github.nanomuse.hub.HeadlessTurn.Receipt) {
-        if (_isStreaming.value || _isCompacting.value || nmHeadlessReceipt?.pending == true ||
-            text.isBlank() || nmHeadlessHasLocalComposerState()) return
-        if (checkContextBeforeSend() == PreSendContextAction.ASK_USER) return
+        if (!nmHeadlessCanTakeChat(text) || checkContextBeforeSend() == PreSendContextAction.ASK_USER) return
         // Auto-compaction still runs in the normal outgoing-request guard. Do not
         // enqueue or leave a prompt for a later dialog after reporting refusal.
         sendMessage(text, skipContextCheck = true, headless = receipt)
+    }
+
+    // nanoMuse: a new Test alarm has no right to a local draft, parked send or queued edit.
+    internal suspend fun nmAwaitRoutineSessionLoaded() { sessionLoaded.first { it } }
+
+    private fun nmRoutinePromptCanTakeChat(routine: TestRoutinePrompt): Boolean =
+        ai.tama.scheduled.TestRoutineWrites.enabled && sessionLoaded.value && activeSessionId == routine.sessionId &&
+            _inputText.value.isEmpty() && pendingSendText == null && _promptQueue.value.isEmpty()
+
+    internal fun nmSendRoutinePrompt(text: String, routine: TestRoutinePrompt) {
+        if (!nmRoutinePromptCanTakeChat(routine) || !nmHeadlessCanTakeChat(text) ||
+            checkContextBeforeSend() == PreSendContextAction.ASK_USER) return
+        sendMessage(text, skipContextCheck = true, headless = routine.receipt, routinePrompt = routine)
+    }
+
+    internal fun nmCancelRoutinePrompt(routine: TestRoutinePrompt) {
+        val owner = streamJob
+        if (owner?.isActive == true && routine.owns(owner)) nmCancelHeadless(routine.receipt)
     }
 
     // nanoMuse: an expired wait cannot cancel a later local or remote turn.
@@ -6926,14 +7247,52 @@ class ChatViewModel(
 
     internal fun nmSendAutomatedMessage(text: String) = nmSendMessage(text, null) // nanoMuse: routines and RPCs are not typed on this phone.
 
-    private fun nmSendMessage(text: String, petGeneration: Long?) { // nanoMuse: null is an automated prompt.
+    private fun nmLocalImageCommand(text: String, petGeneration: Long?): Boolean =
+        petGeneration != null && com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test" &&
+            ai.tama.router.ShortcutParser.isImageCommand(text)
+
+    private fun nmShowImageCommandHint(text: String) {
+        appendSystemInfo(context.getString(R.string.nm_image_command_hint), "info")
+        if (_inputText.value.isEmpty()) _inputText.value = text
+    }
+
+    private fun nmSendMessage(text: String, petGeneration: Long?, fromQueue: Boolean = false) { // nanoMuse: null is an automated prompt.
+        if (nmImageQuestion(text, _attachments.value, petGeneration)) return
         // nanoMuse: explicit device work is routed before any local model or avatar action.
         if (nmRemoteBridge.send(text, io.github.nanomuse.hub.Hub.others(context),
                 _attachments.value.isNotEmpty() || _pastedTexts.value.isNotEmpty(), _isCompacting.value,
-                onUserSaved = { id -> petGeneration?.let { io.github.nanomuse.pet.PetEvents.chat(context, id, it) } })) return
+                onUserSaved = { id -> petGeneration?.let { io.github.nanomuse.pet.PetEvents.chat(context, id, it) } })) {
+            nmImageRetryOffer.clear()
+            return
+        }
         if (_isStreaming.value) { nmEnqueuePrompt(text, petGeneration); return }
+        // nanoMuse: only an explicit answer to our own latest retry question can
+        // start a fresh image attempt. Existing cost and permission checks still apply.
+        if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") {
+            val retry = nmImageRetryOffer.consume(
+                activeSessionId, _messages.value.lastOrNull { it.queuedPromptId == null }?.id, text,
+                eligible = petGeneration != null && !_isCompacting.value && _attachments.value.isEmpty() &&
+                    _pastedTexts.value.isEmpty() && _editingMessageId.value == null && !_hasInjectedShareContent.value,
+                nowMillis = android.os.SystemClock.elapsedRealtime(),
+            )
+            if (retry != null && petGeneration != null) { nmStartImageShortcut(text, petGeneration, retry); return }
+        }
         // nanoMuse: an automated prompt must not trigger a paid avatar request on its own.
-        if (petGeneration != null && nmInterceptAvatar(text, petGeneration)) { nmCountableTurn = false; return }
+        val imageCommand = nmLocalImageCommand(text, petGeneration)
+        // nanoMuse: a standalone edit has no chat, OAuth refresh or vision preflight.
+        // A queued item already made this decision against its own draft at submission.
+        if (!fromQueue) {
+            val pendingAttachments = _attachments.value
+            nmReferenceEdit(text, pendingAttachments, petGeneration)?.let { edit ->
+                val proposed = nmReferenceDraftAttachments(text, pendingAttachments, edit)
+                if (nmReferenceEditReady(text, proposed, edit)) {
+                    nmStartImageShortcut(text, requireNotNull(petGeneration), edit, proposed)
+                }
+                return
+            }
+        }
+        if (nmRejectUnsentReference(text, _attachments.value)) return
+        if (!imageCommand && petGeneration != null && nmInterceptAvatar(text, petGeneration)) { nmCountableTurn = false; return }
         // Both branches are explicit so the same decision can be tested with a
         // fake chat client; automated, busy or media-bearing turns fall through.
         ai.tama.router.ImageShortcutEligibility.dispatch(
@@ -6941,12 +7300,189 @@ class ChatViewModel(
                 person = petGeneration != null, hasAttachments = _attachments.value.isNotEmpty(),
                 hasPastedContent = _pastedTexts.value.isNotEmpty(), editing = _editingMessageId.value != null,
                 sharedContent = _hasInjectedShareContent.value, busy = _isStreaming.value || _isCompacting.value,
-                portugueseMake = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test",
+                parallelTest = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test",
             ),
             image = { image -> nmStartImageShortcut(text, requireNotNull(petGeneration), image) },
-            chat = { sendMessage(text, skipContextCheck = false, petGeneration = petGeneration) },
+            chat = {
+                if (imageCommand) nmShowImageCommandHint(text)
+                else sendMessage(text, skipContextCheck = false, petGeneration = petGeneration)
+            },
         )
     }
+
+    // nanoMuse: classify the person's submitted caption, not how the photo reached the composer.
+    private fun nmReferenceEdit(text: String, attachments: List<InputAttachment>, person: Long?): Shortcut.ReferenceEdit? =
+        ReferenceEditIntent.select(text, attachments.any { it.isImage }, person != null,
+            com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test",
+            afterLocalEdit = nmLastUserReferenceEdit())
+
+    // A question does not enter either the editor or the inference queue, even while busy.
+    private fun nmImageQuestion(text: String, draft: List<InputAttachment>, person: Long?): Boolean {
+        if (com.openminis.app.BuildConfig.APPLICATION_ID != "ai.tama.assistant.tamav2test" || person == null) return false
+        val topic = ImageConversationQuestion.select(text, draft.any { it.isImage && it.referenceFrom == null }) ?: return false
+        if (!_isStreaming.value) {
+            nmClearImageDiagnostic()
+            _nmDiagnosticFailure.value = null
+        }
+        appendSystemInfo(context.getString(when (topic) {
+            ImageConversationQuestion.EDIT_CAPABILITY -> R.string.nm_reference_edit_how
+            ImageConversationQuestion.CONFIRM_PRICE -> R.string.nm_image_price_explanation
+            ImageConversationQuestion.READ_PREVIOUS -> R.string.nm_image_read_previous
+        }), "info")
+        return true
+    }
+
+    private fun nmRejectUnsentReference(text: String, draft: List<InputAttachment>): Boolean {
+        if (draft.none { it.referenceFrom != null }) return false
+        // Do not turn a proposed edit photo into a vision or remote chat attachment.
+        nmReferenceEditDraftNotice(R.string.nm_reference_edit_describe_change)
+        if (_inputText.value.isEmpty()) _inputText.value = text
+        return true
+    }
+
+    private fun nmReferenceDraftAttachments(text: String, draft: List<InputAttachment>, edit: Shortcut.ReferenceEdit): List<InputAttachment> {
+        if (edit.minimumReferences > 1 || draft.isNotEmpty() || _editingMessageId.value != null || _pastedTexts.value.isNotEmpty() ||
+            _hasInjectedShareContent.value || realSessionId.isEmpty() || !ReferenceEditIntent.canReuseLatest(text, nmLastUserReferenceEdit())) return draft
+        val sid = activeSessionId
+        val rows = _messages.value.asReversed().asSequence().filter { !it.isQueued && !it.isStreaming }.map { row ->
+            ConversationImages.Row(
+                row.id, row.persistedImageCount.takeIf { row.role == "user" } ?: 0,
+                row.imageUris.singleOrNull()?.let(::nmLocalImageFile),
+                row.content.takeIf { row.role == "assistant" }, row.savedLocalImage,
+                row.toolBlocks.any { it.imageFilePath != null },
+            )
+        }
+        return listOfNotNull(ConversationImages.latest(context.filesDir, sid, rows)?.let { nmChatReference(sid, it) })
+    }
+
+    private fun nmLocalImageFile(uri: Uri): java.io.File? = uri.path?.takeIf { uri.scheme == "file" && uri.authority.isNullOrEmpty() }
+        ?.let { java.io.File(it) }
+
+    private fun nmChatReference(sid: String, source: ConversationImages.Source) = InputAttachment(
+        fileName = context.getString(R.string.nm_reference_edit_chat_photo), uri = Uri.fromFile(source.file),
+        mimeType = "image/*", kind = InputAttachment.Kind.IMAGE,
+        referenceFrom = InputAttachment.ChatImageSource(sid, source.messageId),
+    )
+
+    /** The gallery's explicit choice can name a legacy local image without trusting its Markdown. */
+    internal fun nmChooseChatReference(session: String, messageId: String, model: Any): Boolean {
+        val draft = _attachments.value
+        if (com.openminis.app.BuildConfig.APPLICATION_ID != "ai.tama.assistant.tamav2test" || session != activeSessionId ||
+            draft.size >= ReferenceEditAttachment.MAX_COUNT || draft.any { !it.isImage } || _editingMessageId.value != null || _pastedTexts.value.isNotEmpty() ||
+            _hasInjectedShareContent.value || _isCompacting.value) return false
+        val row = _messages.value.lastOrNull { it.id == messageId && !it.isQueued && !it.isStreaming } ?: return false
+        val candidate = when (model) {
+            is java.io.File -> model
+            is Uri -> nmLocalImageFile(model)
+            else -> null
+        } ?: return false
+        val belongsToRow = when (row.role) {
+            "user" -> row.imageUris.any { nmLocalImageFile(it) == candidate }
+            "assistant" -> ConversationImages.displaysOutput(row.content, candidate.name)
+            else -> false
+        }
+        if (!belongsToRow) return false
+        val file = ConversationImages.ownedFile(context.filesDir, session, candidate) ?: return false
+        val proposed = nmChatReference(session, ConversationImages.Source(messageId, file))
+        if (draft.any { it.uri == proposed.uri }) return false
+        _attachments.value = draft + proposed
+        return true
+    }
+
+    // nanoMuse: once recognized as an edit, an invalid draft must not fall through to chat.
+    private fun nmReferenceEditReady(
+        text: String, attachments: List<InputAttachment>, edit: Shortcut.ReferenceEdit, queued: Boolean = false,
+    ): Boolean {
+        val problem = when {
+            queued && _editingMessageId.value != null -> R.string.nm_prompt_size_busy
+            _isCompacting.value -> R.string.nm_reference_edit_compacting
+            edit.minimumReferences > attachments.size && edit.minimumReferences > 1 -> R.string.nm_reference_edit_needs_two
+            attachments.isEmpty() && _editingMessageId.value == null -> R.string.nm_reference_edit_choose_chat_photo
+            attachments.size !in edit.minimumReferences..ReferenceEditAttachment.MAX_COUNT || attachments.any { !it.isImage } ->
+                R.string.nm_reference_edit_attachment
+            else -> return true
+        }
+        nmReferenceEditDraftNotice(problem)
+        if (_inputText.value.isEmpty()) _inputText.value = text
+        return false
+    }
+
+    private fun nmReferenceEditDraftNotice(problem: Int) {
+        nmClearImageDiagnostic()
+        _nmDiagnosticFailure.value = null
+        appendSystemInfo(context.getString(R.string.nm_reference_edit_title) + " · " +
+            context.getString(R.string.nm_image_route_line, context.getString(R.string.nm_image_no_route)) +
+            " " + context.getString(problem), "info")
+    }
+
+    // nanoMuse: an orphaned local edit must not reload as a paused agent request.
+    private fun nmLastUserReferenceEdit(): Boolean {
+        return _messages.value.lastOrNull { it.role == "user" && !it.isQueued }?.isLocalReferenceEdit == true
+    }
+
+    // nanoMuse: isolated instrumentation can replace the editor's I/O, per VM only.
+    internal var nmReferenceEditorFixture: ReferenceImageEditor? = null
+        set(value) {
+            check(com.openminis.app.BuildConfig.DEBUG)
+            field = value
+        }
+
+    private suspend fun nmRunReferenceEdit(
+        sid: String, image: Shortcut.ReferenceEdit, references: List<ReferenceEditAttachment.Saved>,
+        commit: suspend (ImageShortcutRunner.Reply) -> Unit,
+    ) {
+        val owner = kotlin.coroutines.coroutineContext[Job]
+        nmActiveImageShortcutCall = owner
+        _canResume.value = false
+        val profile = DiagnosticReport.selectedProfile(_nmProfileOverride.value?.name)
+        var evidence: DiagnosticReport.ImageAttempt? = null
+        var eligibility: LocalEligibility? = null
+        nmClearImageDiagnostic() // nanoMuse: never report the previous decision as this edit.
+        try {
+            val editor = (if (com.openminis.app.BuildConfig.DEBUG) nmReferenceEditorFixture else null) ?: ReferenceImageEditor(context)
+            val result = editor.run(sid, image, references, nmFreeImageOnly(), profile,
+                showReferencePreview = true, onSelection = { eligibility = it }) { evidence = it }
+            kotlin.coroutines.coroutineContext.ensureActive()
+            withContext(Dispatchers.Main) {
+                if (activeSessionId != sid) throw CancellationException("Chat changed before reference edit reply")
+                _nmDiagnosticFailure.value = null
+                _nmImageEligibility.value = eligibility
+                _nmImageDiagnostic.value = evidence
+                val reply = when (result) {
+                    is ReferenceImageEditor.Result.Saved -> ImageShortcutRunner.Reply(result.markdown, true, result.imageName)
+                    is ReferenceImageEditor.Result.Blocked -> {
+                        val route = context.getString(R.string.nm_image_route_line, result.route ?: context.getString(R.string.nm_image_no_route))
+                        val failure = ai.tama.media.CustomImageRoute.withRetryHint(context, context.getString(result.message), result.retryAfterSeconds)
+                        val message = context.getString(R.string.nm_reference_edit_title) + " · $route " + failure
+                        val link = result.settings?.let { "\n\n[${context.getString(R.string.nm_drawer_settings)}]($it)" }.orEmpty()
+                        ImageShortcutRunner.Reply(message + link, false)
+                    }
+                }
+                commit(reply)
+            }
+        } catch (e: CancellationException) {
+            if (activeSessionId == sid && streamJob === owner) {
+                _nmImageEligibility.value = eligibility
+                _nmImageDiagnostic.value = evidence?.copy(outcome = DiagnosticReport.ImageOutcome.STOPPED)
+            }
+            throw e
+        } finally {
+            if (nmActiveImageShortcutCall === owner) nmActiveImageShortcutCall = null
+        }
+    }
+
+    // nanoMuse: no change for stock Cloud, keyless gateways or the normal app.
+    private fun nmOwnKeyImageRequest(): Boolean {
+        if (com.openminis.app.BuildConfig.APPLICATION_ID != "ai.tama.assistant.tamav2test") return false
+        currentProvider?.let { return nmOwnKeyFallbackTurn(it) }
+        if (providerRepository.config.value.instances.none { providerRepository.tamaOwnApiKey(it) != null }) return false
+        val ownImageProvider = io.github.nanomuse.avatar.ImageGen.endpoint(context)?.instance ?: return false
+        return providerRepository.tamaOwnApiKey(ownImageProvider) != null
+    }
+
+    private fun nmFreeImageOnly(): Boolean = currentProvider?.let { nmOwnClients[it] }?.let { own ->
+        providerRepository.instance(own.providerId)?.let(providerRepository::tamaFreeChatOnly)
+    } == true
 
     /** Runs the native tool and retains Stop ownership until its reply is saved. */
     private suspend fun nmRunImageShortcut(
@@ -6957,15 +7493,21 @@ class ChatViewModel(
         val owner = kotlin.coroutines.coroutineContext[Job]
         nmActiveImageShortcutCall = owner
         try {
+            val ownKeyChat = nmOwnKeyImageRequest()
             val reply = ai.tama.media.ImageShortcutRunner.run(
                 prompt = image.prompt,
-                failureMessage = context.getString(R.string.nm_image_request_failed),
+                failureMessage = context.getString(
+                    if (ownKeyChat) R.string.nm_image_detail_failed else R.string.nm_image_request_failed,
+                ),
                 settingsLabel = context.getString(R.string.nm_drawer_settings),
                 safeFailureMessages = if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test")
                     ai.tama.tools.ImageGenerationTool.failureMessages(context) else null,
+                aspectLabel = { ratio -> context.getString(R.string.nm_image_actual_aspect, ratio) },
+                retryHint = { message, seconds -> ai.tama.media.CustomImageRoute.withRetryHint(context, message, seconds) },
             ) { prompt ->
                 ai.tama.tools.ImageGenerationTool.execute(
-                    JSONObject().put("prompt", prompt).toString(), sid, context,
+                    JSONObject().put("prompt", prompt).toString(), sid, context, ownKeyChat = ownKeyChat,
+                    chatFreeOnly = nmFreeImageOnly(), personShortcut = true, // nanoMuse: classified human shortcut only.
                 )
             }
             kotlin.coroutines.coroutineContext.ensureActive()
@@ -6976,7 +7518,36 @@ class ChatViewModel(
     }
 
     /** Starts a classified standalone person request without a chat-model call. */
-    private fun nmStartImageShortcut(text: String, petGeneration: Long, image: ai.tama.router.Shortcut.Image) {
+    private fun nmStartImageShortcut(
+        text: String, petGeneration: Long, image: Shortcut, attachments: List<InputAttachment> = emptyList(),
+        fromQueue: Boolean = false,
+    ) {
+        val ownReferenceDraft = !fromQueue && image is Shortcut.ReferenceEdit
+        val restoreShareFlag = ownReferenceDraft && _hasInjectedShareContent.value
+        val editingId = _editingMessageId.value.takeIf { ownReferenceDraft }
+        val originalDraft = _attachments.value.takeIf { ownReferenceDraft }.orEmpty()
+        // nanoMuse: restore an unsent edit as a pair, never mix the old photo and a new draft.
+        fun restoreUnsentDraft() {
+            if (fromQueue || _inputText.value.isNotEmpty()) return
+            if (image is Shortcut.ReferenceEdit) {
+                if (_attachments.value.isNotEmpty() || _editingMessageId.value != null) return
+                _attachments.value = originalDraft
+                if (restoreShareFlag) markShareInjected()
+                _editingMessageId.value = editingId?.takeIf { id -> _messages.value.any { it.id == id } }
+            }
+            _inputText.value = text
+        }
+        // nanoMuse: reuse image Stop/tracker/serialization, without changing generation.
+        if (image is Shortcut.ReferenceEdit) {
+            nmClearImageDiagnostic()
+            if (!fromQueue) {
+                // nanoMuse: Send while editing a caption appends a separate photo edit.
+                // Keep existing rows intact and copy only these visible attachments.
+                _editingMessageId.value = null
+                clearAttachments()
+                clearShareInjectedFlag()
+            }
+        }
         _error.value = null
         _canResume.value = false
         _nmContinueAsk.value = null
@@ -6998,7 +7569,7 @@ class ChatViewModel(
                     nmImageShortcutPlaceholderId = null
                 }
                 if (streamJob === owner) {
-                    if (_inputText.value.isEmpty()) _inputText.value = text
+                    restoreUnsentDraft()
                     _isStreaming.value = false
                 }
             } },
@@ -7008,6 +7579,8 @@ class ChatViewModel(
             val ownJob = requireNotNull(coroutineContext[Job])
             var userRowSaved = false
             var finished = false
+            val references = mutableListOf<ReferenceEditAttachment.Saved>()
+            var retainingOriginals = false
             try {
                 if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") coroutineContext.ensureActive()
                 // Do not race a pending reload or draft promotion.
@@ -7016,7 +7589,67 @@ class ChatViewModel(
                 val promotionOwner = ownJob.takeIf { com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test" }
                 val sid = ensureSession(promotionOwner)
                 if (promotionOwner != null) coroutineContext.ensureActive()
-                val rowId = nmAppendUserLine(sid, text.trim(), petGeneration)
+                if (image is Shortcut.ReferenceEdit) {
+                    if (attachments.size !in image.minimumReferences..ReferenceEditAttachment.MAX_COUNT || attachments.any { !it.isImage }) {
+                        nmReferenceEditDraftNotice(R.string.nm_reference_edit_attachment)
+                        return@launch
+                    }
+                    for (attachment in attachments) {
+                        val source = attachment.referenceFrom ?: continue
+                        if (sid != source.sessionId || sid != activeSessionId || _messages.value.none {
+                                !it.isQueued && !it.isStreaming && (it.id == source.messageId || source.messageId in it.sourceDbIds)
+                            }) {
+                            nmReferenceEditDraftNotice(R.string.nm_reference_edit_choose_chat_photo)
+                            return@launch
+                        }
+                    }
+                    // Stage all originals in composer order. Never persist or send a
+                    // subset when a URI expired, a previous photo vanished, or Stop fired.
+                    withContext(Dispatchers.IO) {
+                        for (attachment in attachments) {
+                            coroutineContext.ensureActive()
+                            val saved = try {
+                                if (attachment.referenceFrom != null) nmLocalImageFile(attachment.uri)?.let {
+                                    ReferenceEditAttachment.storeFromConversation(mediaStore, context.filesDir, sid, it)
+                                } else context.contentResolver.openInputStream(attachment.uri)?.use {
+                                    ReferenceEditAttachment.store(mediaStore, sid, attachment.fileName, attachment.mimeType, it)
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null
+                            }
+                            if (saved == null) break
+                            references += saved
+                        }
+                    }
+                    if (references.size != attachments.size) {
+                        nmReferenceEditDraftNotice(R.string.nm_reference_edit_attachment)
+                        return@launch
+                    }
+                }
+                val rowId = if (image !is Shortcut.ReferenceEdit) nmAppendUserLine(sid, text.trim(), petGeneration) else {
+                    coroutineContext.ensureActive()
+                    val part = JSONObject().put("type", "text").put("value", text.trim())
+                        .put(ReferenceEditAttachment.LOCAL_EDIT_FIELD, true)
+                    val mediaParts = references.joinToString("") { "," + buildMediaRefPartJson(it.ref) }
+                    // The DAO may commit before cancellation is observed. Do not
+                    // remove originals once a row could refer to them.
+                    retainingOriginals = true
+                    val row = chatRepository.appendMessage(sid, "user", "[$part$mediaParts]")
+                    userRowSaved = true // the row may already exist if Stop races the DAO return.
+                    coroutineContext.ensureActive()
+                    io.github.nanomuse.pet.PetEvents.chat(context, row.id, petGeneration)
+                    // nanoMuse: no inference pixels on this local turn, in memory or on reload.
+                    agentHistory.add(LLMMessage(LLMMessage.Role.USER, text.trim(),
+                        contentParts = listOf(AgentContentPart.Text(text.trim())), dbMessageId = row.id))
+                    _messages.value = _messages.value + ChatMessage(
+                        id = row.id, role = "user", content = text.trim(),
+                        imageUris = references.map { Uri.fromFile(it.original) },
+                        attachmentNames = references.mapNotNull { it.ref.originalFileName }, isLocalReferenceEdit = true,
+                    )
+                    row.id
+                }
                 userRowSaved = true
                 io.github.nanomuse.sync.ConversationSync.sent(sid)
                 io.github.nanomuse.chat.RoutineWakes.claim(sid, rowId)
@@ -7032,11 +7665,28 @@ class ChatViewModel(
                     throw e
                 }
                 try {
-                    nmRunImageShortcut(sid, image) { reply ->
+                    val commit: suspend (ImageShortcutRunner.Reply) -> Unit = { reply ->
                         if (!reply.success) SessionActivityTracker.markStreamError(sid, turnId)
                         _messages.value = _messages.value.filterNot { it.id == placeholderId }
-                        nmAppendAssistantLine(sid, reply.text)
+                        // nanoMuse: only offer a retry when this local question is
+                        // the next unanswered turn; never replay in the background.
+                        val retry = (image as? Shortcut.Image)?.takeIf {
+                            com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test" &&
+                                !reply.success && _promptQueue.value.isEmpty() && activeSessionId == sid
+                        }
+                        val shown = if (retry != null) reply.text + "\n\n" + context.getString(R.string.nm_image_retry_question) else reply.text
+                        nmAppendAssistantLine(sid, shown, reply.savedImage)
+                        val last = _messages.value.lastOrNull()
+                        if (retry != null && _promptQueue.value.isEmpty() && activeSessionId == sid &&
+                            last?.role == "assistant" && last.content == shown) {
+                            nmImageRetryOffer.offer(sid, last.id, retry.prompt, android.os.SystemClock.elapsedRealtime())
+                        }
                         finished = true
+                    }
+                    when (image) {
+                        is Shortcut.ReferenceEdit -> nmRunReferenceEdit(sid, image, references, commit)
+                        is Shortcut.Image -> nmRunImageShortcut(sid, image, commit)
+                        else -> error("Not a local image request")
                     }
                 } catch (e: CancellationException) {
                     SessionActivityTracker.markReplyIncomplete(sid, turnId)
@@ -7048,15 +7698,17 @@ class ChatViewModel(
                     try { finishTrackedReply(sid, turnId) } finally { SessionConcurrencyManager.releaseSlot(slot) }
                 }
             } catch (e: CancellationException) {
-                if (!userRowSaved && nmMayFinishSetup(ownJob) && _inputText.value.isEmpty()) _inputText.value = text // nanoMuse: never overwrite a newer setup.
                 throw e
             } catch (e: Exception) {
                 // No provider detail or image prompt is written to the log.
                 AppLogger.warning(TAG, "Image shortcut failed before it could be completed")
-                if (!userRowSaved && nmMayFinishSetup(ownJob) && _inputText.value.isEmpty()) _inputText.value = text // nanoMuse
                 if (streamJob === ownJob) _error.value = context.getString(R.string.nm_image_request_failed)
             } finally {
+                if (!retainingOriginals && references.isNotEmpty()) withContext(NonCancellable + Dispatchers.IO) {
+                    references.forEach { runCatching { it.original.delete() } }
+                }
                 if (!finished) _messages.value = _messages.value.filterNot { it.id == placeholderId }
+                if (!userRowSaved && nmMayFinishSetup(ownJob)) restoreUnsentDraft()
                 if (nmImageShortcutJob === ownJob) {
                     nmImageShortcutJob = null
                     nmImageShortcutPlaceholderId = null
@@ -7080,10 +7732,17 @@ class ChatViewModel(
                 person = next.petGeneration != null, hasAttachments = next.attachments.isNotEmpty(),
                 hasPastedContent = _pastedTexts.value.isNotEmpty(), editing = _editingMessageId.value != null,
                 sharedContent = _hasInjectedShareContent.value,
-                portugueseMake = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test",
+                parallelTest = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test",
             ),
         ) != null
-        if (localImage || currentProvider != null || AutoModelStore.enabled(context)) nmSendNextQueued()
+        // nanoMuse: a queued answer to our own retry question also works without a chat model.
+        val retryImage = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test" &&
+            nmImageRetryOffer.matches(activeSessionId, _messages.value.lastOrNull { it.queuedPromptId == null }?.id,
+                next.text, eligible = next.petGeneration != null && next.attachments.isEmpty() &&
+                    _pastedTexts.value.isEmpty() && _editingMessageId.value == null && !_hasInjectedShareContent.value,
+                nowMillis = android.os.SystemClock.elapsedRealtime())
+        if (localImage || retryImage || next.referenceEdit != null ||
+            currentProvider != null || AutoModelStore.enabled(context)) nmSendNextQueued()
         else _error.value = context.getString(R.string.nm_chat_no_model)
     }
 
@@ -7145,10 +7804,15 @@ class ChatViewModel(
         val next = _promptQueue.value.first()
         _promptQueue.value = _promptQueue.value.drop(1)
         _messages.value = _messages.value.filterNot { it.queuedPromptId == next.id }
+        next.referenceEdit?.let { edit -> // nanoMuse: queued edit never consumes the new composer draft.
+            nmStartImageShortcut(next.text, requireNotNull(next.petGeneration), edit, next.attachments, fromQueue = true)
+            return
+        }
         val draft = _inputText.value
         val draftAttachments = _attachments.value
         _attachments.value = next.attachments
-        nmSendMessage(next.text, next.petGeneration) // nanoMuse: retain queued person/routine identity and generation.
+        // nanoMuse: retain the queued submission's identity and reference-edit decision.
+        nmSendMessage(next.text, next.petGeneration, fromQueue = true)
         if (_inputText.value.isEmpty() || _inputText.value == draft) {
             _inputText.value = draft
             _attachments.value = draftAttachments
@@ -7475,9 +8139,13 @@ class ChatViewModel(
         return entity.id
     }
 
-    private suspend fun nmAppendAssistantLine(sid: String, text: String) {
+    private suspend fun nmAppendAssistantLine(sid: String, text: String, savedImage: String? = null) {
         val parts = listOf<AgentContentPart>(AgentContentPart.Text(text))
-        val entity = chatRepository.appendMessage(sid, "assistant", buildAssistantPartsJson(parts))
+        val partsJson = buildAssistantPartsJson(parts)
+        val withReceipt = if (savedImage == null) partsJson else org.json.JSONArray(partsJson).apply {
+            getJSONObject(0).put(ConversationImages.SAVED_OUTPUT_FIELD, savedImage)
+        }.toString()
+        val entity = chatRepository.appendMessage(sid, "assistant", withReceipt)
         agentHistory.add(LLMMessage(role = LLMMessage.Role.ASSISTANT, content = text, contentParts = parts, dbMessageId = entity.id))
         // The transcript now ends on a reply, so a stale "interrupted" banner no longer applies.
         _canResume.value = false
@@ -7486,6 +8154,7 @@ class ChatViewModel(
             role = "assistant",
             content = text,
             toolBlocks = listOf(AssistantBlock(id = "${entity.id}_text", kind = "text", content = text)),
+            savedLocalImage = savedImage,
         )
     }
     // ───────────────────────────────────────────────────────────────────────
@@ -7536,22 +8205,25 @@ class ChatViewModel(
     }
 
     // nanoMuse: the result's goal event belongs to this exact tracker job, not a replacement.
-    private suspend fun nmAfterTurn() {
+    private suspend fun nmAfterTurn(routinePrompt: TestRoutinePrompt? = null, verifiedReply: String? = null) {
         val petGeneration = nmPetGenerationForJob(kotlin.coroutines.coroutineContext[Job])
-        val sid = realSessionId.ifEmpty { sessionId }
+        val sid = routinePrompt?.sessionId ?: realSessionId.ifEmpty { sessionId }
         // Goal blocks in the reply just finished, and the turn budget of any
         // prompt addendum, are settled first — they apply to every session.
-        io.github.nanomuse.chat.SessionAddenda.onTurnFinished(sid)
+        io.github.nanomuse.chat.SessionAddenda.onTurnFinished(
+            sid, exceptTag = if (routinePrompt != null) io.github.nanomuse.chat.RoutineWakes.ADDENDUM_TAG else null,
+        )
         nmAllowanceHeadsUp()
         // Only the reply this turn produced: a turn that failed before its own assistant
         // message existed leaves the previous reply as the last one, with the error pinned on
         // it, and a feed run that read that reply wrote yesterday's posts again under today's
         // date (#637). The reply counts when it follows the turn's user message and carries
         // no error.
-        val reply = nmReplyOfThisTurn()
+        val reply = if (routinePrompt == null) nmReplyOfThisTurn() else verifiedReply
         reply?.let { text ->
             io.github.nanomuse.goals.GoalFlow.afterTurn(context, sid, text, petGeneration) // nanoMuse: bind the completed goal to this run.
-            io.github.nanomuse.feed.FeedFlow.afterTurn(context, sid, text)
+            // nanoMuse: the verified alarm worker uses the same terminal text for its own Feed notice.
+            if (routinePrompt == null) io.github.nanomuse.feed.FeedFlow.afterTurn(context, sid, text)
         }
         val fc = nmFirstConversation
         if (!fc.isBoundTo(sid)) return
@@ -7592,6 +8264,7 @@ class ChatViewModel(
         skipContextCheck: Boolean,
         headless: io.github.nanomuse.hub.HeadlessTurn.Receipt? = null,
         petGeneration: Long? = null, // nanoMuse: null means an automated prompt, not a person.
+        routinePrompt: TestRoutinePrompt? = null, // nanoMuse: no session-wide wake for this send.
     ) {
         // [T-android-paste-mediaref] `[Pasted#N]` markers are NOT expanded here
         // any more.
@@ -7623,6 +8296,7 @@ class ChatViewModel(
         // A composer change since the first headless check must not be consumed
         // or used as an edit by this remote turn.
         if (parallelHeadless && nmHeadlessHasLocalComposerState()) return
+        if (routinePrompt != null && !nmRoutinePromptCanTakeChat(routinePrompt)) return // nanoMuse
         // T180: allow attachments-only sends (no caption). Mirrors iOS, where
         // an empty text + non-empty attachments still produces a valid user
         // message. Without this an image-only "look at this" send dropped.
@@ -7636,6 +8310,12 @@ class ChatViewModel(
         }
         if (!AutoModelStore.enabled(context) && !nmRestorePreferredForManualSend()) {
             _error.value = context.getString(R.string.nm_chat_no_model)
+            return
+        }
+        // nanoMuse: the local image shortcut already ran its own lane. A legacy chat pin
+        // to a dedicated generator cannot go to chat/completions or a paid fallback.
+        if (nmBlockAgnesImageAsChat(currentProvider?.model ?: currentModel)) {
+            if (petGeneration != null && _inputText.value.isEmpty()) _inputText.value = text
             return
         }
         // Context pressure check. Unlike before, needsCompact now HOLDS the
@@ -7683,8 +8363,8 @@ class ChatViewModel(
             val config = providerRepository.config.value
             config.modelEntries.firstNotNullOfOrNull { entry ->
                 val instance = config.instances.find { it.id == entry.providerInstanceId } ?: return@firstNotNullOfOrNull null
-                if (entry.isHidden || !instance.isEnabled || !instance.providerType.isUsable ||
-                    !providerRepository.hasAnyCredential(instance) ||
+                if (entry.isHidden || ai.tama.media.AgnesImages.imageOnlyInTest(entry.model.id) ||
+                    !instance.isEnabled || !instance.providerType.isUsable || !providerRepository.hasAnyCredential(instance) ||
                     !AutoModelStore.approved(context, AutoModelStore.identity(entry, instance))) return@firstNotNullOfOrNull null
                 runCatching {
                     nmCreateProvider(instance, providerRepository.usableApiKey(instance).orEmpty(), entry.model).also { client ->
@@ -7698,7 +8378,13 @@ class ChatViewModel(
             }
         } else null
         if (initialProvider == null) {
-            _error.value = context.getString(if (AutoModelStore.enabled(context)) R.string.nm_auto_none else R.string.nm_chat_no_model)
+            val automatic = AutoModelStore.enabled(context)
+            _error.value = context.getString(when {
+                automatic && com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test" &&
+                    providerRepository.config.value.instances.any { providerRepository.tamaOwnApiKey(it) != null } -> R.string.nm_auto_no_routes
+                automatic -> R.string.nm_auto_none
+                else -> R.string.nm_chat_no_model
+            })
             return
         }
         var provider: LLMProvider = initialProvider
@@ -7715,6 +8401,7 @@ class ChatViewModel(
         AppLogger.info(TAG_STREAM, "send _isStreaming=true (sync, sid=$activeSessionId)")
         _isStreaming.value = true
         nmHeadlessReceipt = headless // nanoMuse: a local turn replaces the previous receipt.
+        nmRoutinePrompt = routinePrompt
         headless?.start() // nanoMuse: record acceptance before asynchronous setup can finish.
 
         // [T-android-thinking-indicator-linger] Invariant sweep: a fresh send
@@ -7746,7 +8433,7 @@ class ChatViewModel(
         val headlessJob = ai.tama.chat.ChatSetupLaunch.launch(
             viewModelScope, activeSessionId,
             enabled = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test",
-            onOwner = { streamJob = it },
+            onOwner = { streamJob = it; routinePrompt?.ownSetup(it) },
             onNeverStarted = { owner -> viewModelScope.launch {
                 if (streamJob === owner) {
                     if (headless == null && _inputText.value.isEmpty()) _inputText.value = text // nanoMuse: a remote prompt is not the person's draft.
@@ -7767,6 +8454,7 @@ class ChatViewModel(
                 requireNotNull(coroutineContext[Job]) else null
             val activeSessionId = ensureSession(promotionOwner)
             if (promotionOwner != null) coroutineContext.ensureActive()
+            if (routinePrompt != null && routinePrompt.sessionId != activeSessionId) return@launch // nanoMuse
 
             // nanoMuse: refuse a stale manual OAuth client before truncating an edit,
             // consuming attachments or writing the person's message. Automatic mode
@@ -7820,7 +8508,9 @@ class ChatViewModel(
             }
             headless?.saved(persistedUser.id) // nanoMuse: publish identity only after persistence.
             io.github.nanomuse.sync.ConversationSync.sent(activeSessionId) // nanoMuse: the person's line reaches the other devices at send (C8), then "working" (C9)
-            io.github.nanomuse.chat.RoutineWakes.claim(activeSessionId, persistedUser.id) // nanoMuse: a routine's prompt is marked as such on its row
+            // nanoMuse: bind the verified wake to this row before capturing the system prompt.
+            val routineFraming = routinePrompt?.markSaved(context, persistedUser)
+            if (routinePrompt == null) io.github.nanomuse.chat.RoutineWakes.claim(activeSessionId, persistedUser.id)
             // nanoMuse: only a person's saved line counts, not a scheduled or headless prompt.
             petChatGeneration?.let { generation ->
                 io.github.nanomuse.pet.PetEvents.chat(context, persistedUser.id, generation)
@@ -7873,7 +8563,8 @@ class ChatViewModel(
             val userContentParts = mutableListOf<AgentContentPart>()
             if (modelBody.isNotEmpty()) userContentParts.add(AgentContentPart.Text(modelBody))
             imageParts.forEachIndexed { idx, part ->
-                val path = prepared.imageUploadPaths.getOrNull(idx)
+                val path = if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test")
+                    part.linuxPath else prepared.imageUploadPaths.getOrNull(idx) // nanoMuse: retain this image's own path.
                 if (path != null) userContentParts.add(AgentContentPart.Text("[attached image: $path]"))
                 userContentParts.add(AgentContentPart.ImageData(part.data, part.mimeType, linuxPath = path, noVisionPlaceholder = visionPlaceholderFor(path)))
             }
@@ -7916,11 +8607,11 @@ class ChatViewModel(
 
             // nanoMuse: capture the session once; prefix and profile follow the actual provider.
             // nanoMuse: rebuild the provider-specific prefix for each actual request.
-            val nmPromptInput = nmCapturePromptInput()
+            val nmPromptInput = nmCapturePromptInput(routineFraming)
 
             // Start agent loop with fallback. _isStreaming was set synchronously at top.
             if (promotionOwner != null) coroutineContext.ensureActive()
-            nmLaunchStream(this) { // nanoMuse: retain the setup as the child's parent.
+            nmLaunchStream(this, routinePrompt) { // nanoMuse: retain the setup as the child's parent.
                 AppLogger.info(TAG_STREAM, "send streamJob ENTER sid=$activeSessionId")
                 try {
                     // [T-STALL-DIAG] Snapshot BEFORE the (possibly blocking)
@@ -7957,7 +8648,7 @@ class ChatViewModel(
                         var headlessTerminal: io.github.nanomuse.hub.HeadlessTurn.TerminalAssistant? = null // nanoMuse: witness the actual terminal write.
 
                         AppLogger.info(TAG_STREAM, "send runAgentLoop CALL")
-                        val completedImageShortcut = runAgentLoop(
+                        val handledLocally = runAgentLoop(
                             provider = provider,
                             promptInput = nmPromptInput,
                             fallbackProviders = fallbackProviders,
@@ -7979,16 +8670,27 @@ class ChatViewModel(
                         )
                         AppLogger.info(TAG_STREAM, "send runAgentLoop RETURN normal")
                         // nanoMuse: settle this turn before draining unrelated queued prompts.
-                        if (headless != null) {
+                        if (routinePrompt != null) {
+                            coroutineContext.ensureActive()
+                            val terminalText = if (headlessLoopFailed || handledLocally) {
+                                routinePrompt.receipt.fail()
+                                null
+                            } else {
+                                val savedRows = chatRepository.dao.loadMessages(activeSessionId)
+                                coroutineContext.ensureActive()
+                                routinePrompt.finish(savedRows, headlessTerminal)
+                            }
+                            nmAfterTurn(routinePrompt, terminalText) // nanoMuse: never parse partial or unrelated UI text.
+                        } else if (headless != null) {
                             val strictFailure = headlessLoopFailed &&
                                 com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test"
                             if (strictFailure || _canResume.value || !_messages.value.lastOrNull { it.role == "assistant" }?.error.isNullOrBlank()) headless.fail()
                             else headless.complete(chatRepository.dao.loadMessages(activeSessionId), headlessTerminal) // nanoMuse: strict receipts require this witness.
                         }
-                        if (!completedImageShortcut) nmAfterTurn() // model-specific completion hooks
+                        if (routinePrompt == null && !handledLocally) nmAfterTurn() // model-specific completion hooks
                         // Drain any prompts the user queued while this loop was running.
                         // Skipped on cancel: cancelled job won't reach here.
-                        drainQueuedPrompts(provider, activeFallbackStrategy) {
+                        drainQueuedPrompts(provider, activeFallbackStrategy, routinePrompt = routinePrompt) { // nanoMuse: the saved batch owns its own UI outcome.
                             SessionActivityTracker.markStreamError(trackedSessionId, trackedTurnId)
                         }
                         AppLogger.info(TAG_STREAM, "send drainQueuedPrompts RETURN")
@@ -8015,7 +8717,7 @@ class ChatViewModel(
                         // the stream has already flushed its last delta.
 
                         try {
-                            finishTrackedReply(trackedSessionId, trackedTurnId)
+                            finishTrackedReply(trackedSessionId, trackedTurnId, routine = routinePrompt) // nanoMuse: only the current turn's visible text.
                         } finally {
                             SessionConcurrencyManager.releaseSlot(trackedSlot)
                         }
@@ -8028,12 +8730,7 @@ class ChatViewModel(
                 }
                 // [T-android-stale-streamjob-clears-isstreaming] guard — see
                 // `var streamJob` KDoc; identical pattern as runRerunStreamTail.
-                if (streamJob === coroutineContext[Job]) {
-                    AppLogger.info(TAG_STREAM, "send _isStreaming=false (about to set)")
-                    _isStreaming.value = false
-                } else {
-                    AppLogger.info(TAG_STREAM, "send _isStreaming SKIPPED (stale job)")
-                }
+                nmFinishNormalStream(coroutineContext[Job]) // nanoMuse: Test retires on Main after the slot is released.
                 AppLogger.info(TAG_STREAM, "send streamJob EXIT")
             }
             streamLaunched = true // nanoMuse: a launch failure still resets this setup.
@@ -8065,8 +8762,19 @@ class ChatViewModel(
         }
     }
 
+    private class LocalAutoNoCandidate(val explanation: String) : Exception(explanation)
+    // nanoMuse: a local vision refusal has no provider error body or HTTP code.
+    private class LocalAttachmentVision(
+        val explanation: String,
+        val evidence: DiagnosticReport.ImageAttempt,
+        val eligibility: LocalEligibility? = null,
+    ) : Exception(explanation) {
+        val costBlocked = evidence.outcome in setOf(DiagnosticReport.ImageOutcome.MODEL_COST_BLOCKED,
+            DiagnosticReport.ImageOutcome.AUTOMATIC_COST_BLOCKED, DiagnosticReport.ImageOutcome.FREE_ONLY_BLOCKED)
+    }
+
     // nanoMuse: carry the diagnostic on the exception, including through wrapped Flow errors.
-    private fun setInlineError(error: Throwable) {
+    private suspend fun setInlineError(error: Throwable) {
         val actual = unwrapFlowException(error)
         val llmError = actual as? LLMError
         val parallel = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test"
@@ -8078,32 +8786,68 @@ class ChatViewModel(
         val none = context.getString(R.string.nm_auto_none)
         val unconfirmed = context.getString(R.string.nm_stream_unconfirmed)
         val disabled = context.getString(R.string.nm_auto_disabled_during_turn)
+        if (parallel && ai.tama.net.OpenRouterSpendLimit.keyLimitIsZero(llmError?.nmProviderReach)) {
+            setInlineError(context.getString(R.string.nm_reach_key_zero_body))
+            return
+        }
         val localMessage = if (!parallel || llmError?.nmProviderReach != null || llmError?.nmRelayError != null) {
             actual.message ?: "Unknown error"
         } else when {
+            actual is ai.tama.providers.KeyDestinationGuard.Blocked -> context.getString(R.string.nm_key_destination_blocked)
             actual is ai.tama.pricing.ModelCostGuard.Blocked -> context.getString(R.string.nm_model_cost_blocked)
+            actual is ai.tama.pricing.FreeModelList.Blocked -> context.getString(ai.tama.pricing.freeStatusAction(actual.status))
+            actual is LocalAutoNoCandidate -> actual.explanation
             detail == unconfirmed -> unconfirmed
             detail == disabled -> disabled
+            detail == context.getString(R.string.nm_own_context_limit) -> detail
             detail == none || detail?.startsWith("$none\n") == true -> none
             else -> context.getString(R.string.nm_error_private_generic)
         }
-        setInlineError(localMessage, llmError?.nmProviderReach, llmError?.nmRelayError)
+        // nanoMuse: identify the actual local guard, without guessing from the localized message.
+        val localKind = if (!parallel) null else when (actual) {
+            is ai.tama.pricing.ModelCostGuard.Blocked -> ai.tama.diagnostics.DiagnosticReport.FailureKind.MODEL_COST_UNVERIFIED
+            is ai.tama.pricing.FreeModelList.Blocked -> ai.tama.diagnostics.DiagnosticReport.FailureKind.FREE_CHAT_NOT_ALLOWED
+            else -> null
+        }
+        setInlineError(localMessage, llmError?.nmProviderReach, llmError?.nmRelayError, localKind)
     }
 
-    /** Set error inline on the last assistant message (iOS: message.error).
+    // nanoMuse: a queued draft is not a new turn, but a submitted user message is.
+    private fun nmErrorAssistantIndex(messages: List<ChatMessage>): Int {
+        val assistant = messages.indexOfLast { it.role == "assistant" }
+        if (com.openminis.app.BuildConfig.APPLICATION_ID != "ai.tama.assistant.tamav2test") return assistant
+        val user = messages.indexOfLast { it.role == "user" && !it.isQueued }
+        return if (assistant > user) assistant else -1
+    }
+
+    // nanoMuse: Stop during setup has no active reply to commit. A resumed
+    // turn can still have an older, already sealed bubble after its user row.
+    private fun nmCanCleanStoppedAssistant(messages: List<ChatMessage>, index: Int): Boolean {
+        if (index < 0) return false
+        if (com.openminis.app.BuildConfig.APPLICATION_ID != "ai.tama.assistant.tamav2test") return true
+        return index == nmErrorAssistantIndex(messages) && messages[index].isStreaming
+    }
+
+    /** Set error inline on the current turn (iOS: message.error).
      *
      *  Also clears [ChatMessage.isAwaitingModelResponse] — without this, an
      *  exception thrown after a tool turn (which sets isAwaitingModelResponse=
      *  true at runAgentLoop ~4015) leaves the "nanoMuse is thinking" indicator
      *  on screen even though streaming is over. The flag is per-message and
      *  is not implicitly cleared by isStreaming=false. */
-    private fun setInlineError( // nanoMuse: diagnostics belong to this error
+    private suspend fun setInlineError( // nanoMuse: diagnostics belong to this error
         errorText: String,
         reach: io.github.nanomuse.net.ProviderReach.Reach? = null,
         relayError: io.github.nanomuse.cloud.AllowanceSignal.HttpError? = null,
+        localKind: ai.tama.diagnostics.DiagnosticReport.FailureKind? = null,
     ) {
+        // nanoMuse: a stopped stream must not stamp an error after another turn starts.
+        if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") {
+            kotlin.coroutines.coroutineContext.ensureActive()
+        }
         // nanoMuse: retain only the error enum and bounded HTTP number, never its text or route.
-        _nmDiagnosticFailure.value = ai.tama.diagnostics.DiagnosticCapture.failure(reach?.kind, reach?.httpStatus)
+        _nmDiagnosticFailure.value = if (localKind != null) ai.tama.diagnostics.DiagnosticReport.Failure(localKind, null)
+            else ai.tama.diagnostics.DiagnosticCapture.failure(reach?.kind, reach?.httpStatus)
         // [T-error-persist-android] Never let an empty/blank error string reach
         // the banner. The UI gate is `message.error?.let { … }` — a non-null ""
         // would render an EMPTY error banner, and (now that errors persist) it
@@ -8122,7 +8866,7 @@ class ChatViewModel(
         // snap back to a pre-stream prefix when the error banner appears).
         flushAllStreamingDeltas()
         val msgs = _messages.value.toMutableList()
-        val lastAssistantIdx = msgs.indexOfLast { it.role == "assistant" }
+        val lastAssistantIdx = nmErrorAssistantIndex(msgs) // nanoMuse
         if (lastAssistantIdx >= 0) {
             val msg = msgs[lastAssistantIdx]
             msgs[lastAssistantIdx] = msg.copy(
@@ -8131,24 +8875,35 @@ class ChatViewModel(
                 isAwaitingModelResponse = false,
             )
             _messages.value = msgs
-            // [T-error-persist-android] Persist the terminal error onto the
-            // session's last assistant DB row so the inline error + Retry button
-            // survive a session reload. This is a targeted UPDATE (not a fresh
-            // insert): the in-memory bubble id differs from the persisted row id,
-            // so we address the row by "last assistant" — matching the load-side
-            // merge that keeps the last assistant row's identity. No-op when the
-            // failing turn never persisted a row (first-turn failure).
+            // nanoMuse: capture the row this bubble actually wrote, before dispatching
+            // the update. A failure before the first saved assistant row must not
+            // tag the previous reply or a newer turn that wins the database race.
             val sid = realSessionId.ifEmpty { sessionId }
+            val rowId = msg.sourceDbIds.lastOrNull()
             if (sid.isNotEmpty()) {
-                viewModelScope.launch(Dispatchers.IO) {
-                    try { chatRepository.updateLastAssistantError(sid, safeError) }
-                    catch (e: Exception) { Log.w(TAG, "persist error_info failed: ${e.message}") }
+                if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") {
+                    // Complete the targeted write before publishing idle; Retry clears the same row.
+                    if (rowId != null) withContext(Dispatchers.IO) { nmPersistAssistantError(sid, rowId, safeError) }
+                } else {
+                    viewModelScope.launch(Dispatchers.IO) { nmPersistAssistantError(sid, rowId, safeError) }
                 }
             }
         } else {
-            // No assistant message yet — fall back to top-level error
+            // Fall back to a top-level error if this turn has no assistant bubble.
             _error.value = safeError
         }
+    }
+
+    // nanoMuse: a turn without a saved row keeps its error in the UI only.
+    private suspend fun nmPersistAssistantError(sid: String, rowId: String?, error: String) {
+        try {
+            if (com.openminis.app.BuildConfig.APPLICATION_ID != "ai.tama.assistant.tamav2test") {
+                chatRepository.updateLastAssistantError(sid, error)
+            } else if (rowId != null) {
+                chatRepository.updateAssistantErrorInfo(sid, rowId, error)
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { nmLogPrivateFailure("persist error_info failed", e) }
     }
 
     /**
@@ -8166,47 +8921,49 @@ class ChatViewModel(
     }
 
     /** Clear any inline error on the last assistant message (used after successful retry). */
-    private fun clearInlineError() {
+    private suspend fun clearInlineError() {
         val msgs = _messages.value.toMutableList()
-        val lastAssistantIdx = msgs.indexOfLast { it.role == "assistant" }
+        val lastAssistantIdx = nmErrorAssistantIndex(msgs) // nanoMuse
         if (lastAssistantIdx < 0) return
         val msg = msgs[lastAssistantIdx]
         if (msg.error == null) return
         msgs[lastAssistantIdx] = msg.copy(error = null)
         _messages.value = msgs
-        // [T-error-persist-android] Clear the persisted sticker too, so a
-        // recovered turn doesn't resurrect the error banner on the next reload.
-        // Clear by the message's source DB rows when known (the in-memory bubble
-        // maps to one or more persisted rows via sourceDbIds); fall back to the
-        // last-assistant-row update otherwise.
         val sid = realSessionId.ifEmpty { sessionId }
         if (sid.isNotEmpty()) {
-            val dbIds = msg.sourceDbIds
-            viewModelScope.launch(Dispatchers.IO) {
-                try {
-                    if (dbIds.isNotEmpty()) {
-                        dbIds.forEach { chatRepository.updateMessageErrorInfo(it, null) }
-                    } else {
-                        chatRepository.updateLastAssistantError(sid, null)
-                    }
-                } catch (e: Exception) { Log.w(TAG, "clear error_info failed: ${e.message}") }
+            val rows = msg.sourceDbIds
+            if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") {
+                // nanoMuse: only this bubble's persisted rows can hold its error.
+                if (rows.isNotEmpty()) withContext(Dispatchers.IO) { nmClearPersistedLastAssistantError(sid, rows) }
+            } else {
+                viewModelScope.launch(Dispatchers.IO) {
+                    nmClearPersistedLastAssistantError(sid, rows.takeIf { it.isNotEmpty() })
+                }
             }
         }
     }
 
     /**
-     * [T-error-persist-android] Clear the persisted error sticker on the last
-     * assistant row from resume / retry, which do not go through [clearInlineError].
-     * This prevents an old banner from reappearing after a successful turn.
-     * The normal path is fire-and-forget; the parallel setup owns its write. // nanoMuse
+     * [T-error-persist-android] Clear terminal errors before Retry/Resume.
+     * nanoMuse: Test supplies the selected bubble's exact row ids, even if
+     * empty. Only the legacy path can address the last assistant by session.
      */
-    // nanoMuse: the parallel setup can own this write instead of launching it independently.
-    private suspend fun nmClearPersistedLastAssistantError(sid: String) {
+    private suspend fun nmClearPersistedLastAssistantError(sid: String, rowIds: List<String>? = null) {
         if (sid.isEmpty()) return
         kotlin.coroutines.coroutineContext.ensureActive() // nanoMuse: a completed suspend call is not a cancellation barrier.
-        try { chatRepository.updateLastAssistantError(sid, null) }
-        catch (e: CancellationException) { throw e }
-        catch (e: Exception) { Log.w(TAG, "clear error_info (persisted) failed: ${e.message}") }
+        try {
+            if (rowIds == null) {
+                if (com.openminis.app.BuildConfig.APPLICATION_ID != "ai.tama.assistant.tamav2test") {
+                    chatRepository.updateLastAssistantError(sid, null)
+                }
+            } else for (id in rowIds) {
+                kotlin.coroutines.coroutineContext.ensureActive()
+                if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") {
+                    chatRepository.updateAssistantErrorInfo(sid, id, null)
+                } else chatRepository.updateMessageErrorInfo(id, null)
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { nmLogPrivateFailure("clear error_info (persisted) failed", e) }
     }
 
     private fun clearPersistedLastAssistantError() {
@@ -8249,12 +9006,13 @@ class ChatViewModel(
 
     fun retryLast() {
         if (_isStreaming.value) return
+        if (nmLastUserReferenceEdit()) { nmOneTurnProvider = null; return } // nanoMuse: never replay a local edit as chat.
         // T-streaming-side-channel: belt-and-suspenders flush in case any
         // delta survived an earlier abnormal exit; retryLast is gated on
         // !isStreaming so this is normally a no-op.
         flushAllStreamingDeltas()
         val msgs = _messages.value.toMutableList()
-        val lastAssistantIdx = msgs.indexOfLast { it.role == "assistant" }
+        val lastAssistantIdx = nmErrorAssistantIndex(msgs) // nanoMuse: never retry through an older reply.
         if (lastAssistantIdx < 0) return
         // [T-android-tool-autoscroll] Start-of-turn snap — see resume().
         _forceScrollToBottom.tryEmit(Unit)
@@ -8273,15 +9031,11 @@ class ChatViewModel(
             toolBlocks = keptToolBlocks,
         )
         _messages.value = msgs
-        // [T-error-persist-android] Clear the persisted error sticker on the last
-        // assistant row up-front. The DB-sync below only DELETES the trailing
-        // assistant row when a trailing assistant was popped (Case A); in the
-        // Case B path (tail = user(tool_result), next LLM call errored) the
-        // stamped row is an EARLIER completed turn that is NOT deleted, so
-        // without this clear the new successful turn would merge-resurrect the
-        // old error banner on reload (msg.error ?: prev.error). Harmless in
-        // Case A too — the row is deleted moments later regardless.
+        // [T-error-persist-android] Clear before the retry's DB cut. A saved
+        // assistant row with completed tools can survive the cut (agentHistory
+        // ends in tool results); merging it on reload must not resurrect a banner.
         val parallelRetry = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test"
+        val retryErrorRows = lastMsg.sourceDbIds // nanoMuse: capture before the reserved write can suspend.
         if (!parallelRetry) clearPersistedLastAssistantError() // nanoMuse: parallel writes belong to the reserved setup.
 
         // 2. Pop ONLY a trailing assistant entry from agentHistory (mirrors
@@ -8332,7 +9086,7 @@ class ChatViewModel(
             if (parallelRetry) coroutineContext.ensureActive()
             val sid = realSessionId.takeIf { it.isNotEmpty() } ?: sessionId
             if (parallelRetry) { // nanoMuse: cancellation propagates to this auxiliary DB update too.
-                withContext(Dispatchers.IO) { nmClearPersistedLastAssistantError(sid) }
+                withContext(Dispatchers.IO) { nmClearPersistedLastAssistantError(sid, retryErrorRows) }
                 coroutineContext.ensureActive()
             }
 
@@ -8414,7 +9168,7 @@ class ChatViewModel(
                         }
                         val fallbackProviders = buildFallbackProviders(provider)
                         AppLogger.info(TAG_STREAM, "retryLast runAgentLoop CALL")
-                        val completedImageShortcut = runAgentLoop(
+                        val handledLocally = runAgentLoop(
                             provider = provider,
                             promptInput = nmPromptInput,
                             fallbackProviders = fallbackProviders,
@@ -8422,7 +9176,7 @@ class ChatViewModel(
                             onTerminalFailure = { SessionActivityTracker.markStreamError(trackedSessionId, trackedTurnId) },
                         )
                         AppLogger.info(TAG_STREAM, "retryLast runAgentLoop RETURN normal")
-                        if (!completedImageShortcut) nmAfterTurn() // model turns only
+                        if (!handledLocally) nmAfterTurn() // model turns only
                         drainQueuedPrompts(provider, activeFallbackStrategy) {
                             SessionActivityTracker.markStreamError(trackedSessionId, trackedTurnId)
                         }
@@ -8459,12 +9213,7 @@ class ChatViewModel(
                     Log.d(TAG, "Cancelled while waiting for concurrency slot")
                 }
                 // [T-android-stale-streamjob-clears-isstreaming] guard.
-                if (streamJob === coroutineContext[Job]) {
-                    AppLogger.info(TAG_STREAM, "retryLast _isStreaming=false (about to set)")
-                    _isStreaming.value = false
-                } else {
-                    AppLogger.info(TAG_STREAM, "retryLast _isStreaming SKIPPED (stale job)")
-                }
+                nmFinishNormalStream(coroutineContext[Job]) // nanoMuse: Test retires on Main after the slot is released.
                 AppLogger.info(TAG_STREAM, "retryLast streamJob EXIT")
             }
             streamLaunched = true // nanoMuse: a launch failure still resets this setup.
@@ -8678,6 +9427,34 @@ class ChatViewModel(
         }
     }
 
+    // nanoMuse: a leading fallback notice shifts the block slice used for persistence.
+    // Only the Test discards uncommitted blocks and moves that slice to the new boundary.
+    private fun nmInstallFallbackNotice(
+        blocks: MutableList<AssistantBlock>, start: Int, notice: AssistantBlock, parallelTest: Boolean,
+    ): Int {
+        if (parallelTest) blocks.subList(start, blocks.size).clear()
+        blocks.removeAll { it.kind == "info" }
+        blocks.add(0, notice)
+        return if (parallelTest) blocks.size else start
+    }
+
+    // nanoMuse: rewind only the active attempt, including text inserted ahead of a tool.
+    private fun nmRewindToolTranscript(
+        blocks: MutableList<AssistantBlock>, start: Int, text: StringBuilder, pending: StringBuilder,
+    ) {
+        text.setLength(0)
+        pending.setLength(0)
+        blocks.subList(start, blocks.size).removeAll { it.isText }
+    }
+
+    // nanoMuse: a streamed opening event alone is not a callable result.
+    private fun nmDropUnfinishedTranscriptCalls(
+        blocks: MutableList<AssistantBlock>, start: Int, calls: List<Triple<String, String, JSONObject>>,
+    ) {
+        val complete = calls.map { (id, name) -> id to name }.toSet()
+        blocks.subList(start, blocks.size).removeAll { it.kind == "tool_use" && (it.id to it.toolName) !in complete }
+    }
+
     // nanoMuse: preserve the sequential dispatch and its guards in a separate
     // method so the agent loop remains below the JVM bytecode size limit.
     private suspend fun nmDispatchToolCalls(
@@ -8692,10 +9469,23 @@ class ChatViewModel(
         turn: Int,
         petRunGeneration: Long,
         onToolDispatched: () -> Unit,
+        freeImageOnly: Boolean,
+        nativeVision: Boolean,
+        auxiliaryRead: AttachmentVision.ReadAttempt,
+        visionFreeOnly: () -> Boolean,
+        owningSession: String,
+        onToolReturned: (String, JSONObject, ToolExecutionResult) -> Unit,
     ): MutableList<AgentContentPart> {
+        // nanoMuse: a late tool request cannot target the chat that replaced its owner.
+        suspend fun requireOwned() {
+            if (!tamaV2Test) return
+            kotlin.coroutines.coroutineContext.ensureActive()
+            if (owningSession != activeSessionId) throw CancellationException("Chat changed during tool dispatch")
+        }
         // Execute all tool calls
         val resultParts = mutableListOf<AgentContentPart>()
         for ((id, name, args) in toolCalls) {
+            requireOwned()
             // nanoMuse: an unsolicited or hallucinated tool name is never dispatched,
             // especially after reducing to LEAN. RiskGate/OffloadGate still apply to
             // every tool that was actually offered.
@@ -8721,12 +9511,13 @@ class ChatViewModel(
             val dispatchToolTitle = if (isParallelImage) context.getString(R.string.nm_models_image_title) else try {
                 args.optString("tool_title", "").takeIf { it.isNotBlank() }
             } catch (_: Exception) { null }
-            SessionActivityTracker.updateToolStatus(
+            fun markToolRunning() = SessionActivityTracker.updateToolStatus(
                 status = if (isParallelImage) context.getString(R.string.nm_image_detail_preparing) else "Running: $name",
                 toolName = name,
                 isRunning = true,
                 toolTitle = dispatchToolTitle,
             )
+            if (!tamaV2Test) markToolRunning() // nanoMuse: Test starts progress only at dispatch, not during validation.
             // JSON repair (T-tool-json-repair b2c4f8a6): salvage truncated /
             // type-mismatched / typo'd args BEFORE preflight rejects them.
             // Mutates `args` in place; downstream argsStr and preflight see
@@ -8736,7 +9527,8 @@ class ChatViewModel(
                 name, args, toolInputChunkRings[id]?.lastOrNull(), nmRequestTools, // nanoMuse: validate the schemas actually sent
             )
             if (repairs.isNotEmpty()) {
-                AppLogger.warning(
+                if (tamaV2Test) AppLogger.warning("ToolPreflight", "Structured tool arguments needed repair: $name") // nanoMuse
+                else AppLogger.warning(
                     "ToolPreflight",
                     "[ToolRepair] REPAIRED tool=$name id=$id strategies=[${repairs.joinToString(", ")}] " +
                         "argsKeys=[${args.keys().asSequence().toList().sorted().joinToString(",")}] " +
@@ -8749,6 +9541,18 @@ class ChatViewModel(
             // and fuzzy-name repairs fix the shape of a complete argument.
             // Mirrors iOS truncationRepairTag.
             val truncationRepairTag: String? = repairs.firstOrNull { it.startsWith("truncation+") }
+
+            // nanoMuse: don't infer a target file for vision or a URL for a truncated navigation.
+            if (tamaV2Test && ((name == ReadImageTool.NAME && repairs.isNotEmpty()) ||
+                    (name == "browser_use" && truncationRepairTag != null))) {
+                val reason = "The tool arguments were incomplete or invalid. This call was not executed."
+                val idx = allToolBlocks.indexOfFirst { it.id == id }
+                if (idx >= 0) allToolBlocks[idx] = allToolBlocks[idx].copy(toolStatus = ToolBlockStatus.FAILED, content = reason)
+                toolLoopDetector.record(name, parseToolParams(args.toString()), result = null, errorMessage = reason, toolCallId = id)
+                resultParts.add(AgentContentPart.ToolResult(id = id, name = name, content = reason, isError = true))
+                toolInputChunkRings.remove(id)
+                continue
+            }
 
             // Repaired image arguments must not cause a billable request for
             // a description or size the person or model did not provide intact.
@@ -8814,13 +9618,16 @@ class ChatViewModel(
             val paramsMap = parseToolParams(argsStr)
             // Flip PENDING → RUNNING right before the execute dispatch so the UI
             // (tool pill spinner) shows the exact moment execution begins.
-            val preIdx = allToolBlocks.indexOfFirst { it.id == id }
-            if (preIdx >= 0 && allToolBlocks[preIdx].toolStatus == ToolBlockStatus.PENDING) {
-                allToolBlocks[preIdx] = allToolBlocks[preIdx].copy(toolStatus = ToolBlockStatus.RUNNING)
-                withContext(Dispatchers.Main) {
-                    updateAssistantMessage(assistantId, accumulatedText, true, allToolBlocks)
+            suspend fun markBlockRunning() {
+                val preIdx = allToolBlocks.indexOfFirst { it.id == id }
+                if (preIdx >= 0 && allToolBlocks[preIdx].toolStatus == ToolBlockStatus.PENDING) {
+                    allToolBlocks[preIdx] = allToolBlocks[preIdx].copy(toolStatus = ToolBlockStatus.RUNNING)
+                    withContext(Dispatchers.Main) {
+                        updateAssistantMessage(assistantId, accumulatedText, true, allToolBlocks)
+                    }
                 }
             }
+            if (!tamaV2Test) markBlockRunning() // nanoMuse
 
             // Loop-detector check BEFORE execution. CRITICAL outcomes short-circuit
             // the call: synthesize an error result so the tool_use/tool_result pair
@@ -8939,8 +9746,15 @@ class ChatViewModel(
             // nanoMuse: tool input can contain arbitrary private data.
             if (!tamaV2Test) android.util.Log.d("ToolChain[VM]", "[turn=$turn] executeTool START name=$name args=$loggedArgs")
             // nanoMuse: rejected/unoffered/preflight-blocked calls must not create tool continuity.
+            if (tamaV2Test) {
+                markBlockRunning()
+                requireOwned()
+                markToolRunning()
+            }
             onToolDispatched()
-            val result = executeTool(name, argsStr, id, allToolBlocks, assistantId, accumulatedText)
+            val result = executeTool(name, argsStr, id, allToolBlocks, assistantId, accumulatedText,
+                freeImageOnly, nativeVision, auxiliaryRead, visionFreeOnly, owningSession)
+            requireOwned() // nanoMuse: do not publish a late receipt across sessions.
             // nanoMuse: only confirmed, intact writes advance the Pet bound to this tracker run.
             if (result.success && truncationRepairTag == null) {
                 io.github.nanomuse.pet.PetEvents.tool(context, realSessionId.ifEmpty { sessionId }, id, name, petRunGeneration)
@@ -8987,7 +9801,8 @@ class ChatViewModel(
                 } else {
                     result.output
                 }
-                val finalContent = if (existingContent.length > resultContent.length) existingContent else resultContent
+                val finalContent = if (tamaV2Test && (name == "browser_use" || name == ReadImageTool.NAME)) resultContent
+                    else if (existingContent.length > resultContent.length) existingContent else resultContent // nanoMuse
                 // [T-truncated-args-visibility #119] A call built from
                 // truncated args must not render as a clean success — that
                 // silence is the reported bug. Show it with the same weight
@@ -9020,7 +9835,8 @@ class ChatViewModel(
                     content = finalContent,
                     toolTitle = result.toolTitle.ifEmpty { allToolBlocks[blockIdx].toolTitle },
                     durationMs = elapsed,
-                    browserURL = result.pageURL ?: allToolBlocks[blockIdx].browserURL,
+                    browserURL = if (tamaV2Test && name == "browser_use") result.pageURL
+                        else result.pageURL ?: allToolBlocks[blockIdx].browserURL, // nanoMuse
                     imageFilePath = result.imageFilePath ?: allToolBlocks[blockIdx].imageFilePath,
                 )
             }
@@ -9044,11 +9860,13 @@ class ChatViewModel(
                 id = id,
                 name = name,
                 content = outputForLLMWithNote,
-                isError = !result.success,
+                isError = !result.success || (tamaV2Test && truncationRepairTag != null), // nanoMuse
                 imageData = result.imageData,
                 imageMimeType = result.imageMimeType,
                 imageLinuxPath = result.imageLinuxPath,
             ))
+            // nanoMuse: observe returned, correlated calls, not preflight results or guessed arguments.
+            if (truncationRepairTag == null) onToolReturned(name, args, result)
         }
 
         return resultParts
@@ -9064,9 +9882,14 @@ class ChatViewModel(
         onTerminalFailure: () -> Unit,
         onTerminalAssistantSaved: (String?, String?) -> Unit = { _, _ -> }, // nanoMuse: final row and finish reason for verified receipts.
     ): Boolean {
-        // The caller skips model-specific completion hooks when a queued shortcut
-        // itself produced the final answer.
-        var completedImageShortcut = false
+        // nanoMuse: Resume/regenerate can reach the loop without a new composer send.
+        if (nmBlockAgnesImageAsChat(provider.model)) {
+            onTerminalFailure()
+            return false
+        }
+        // nanoMuse: local receipts, diagnostics and shortcuts are not model replies.
+        // Goals, Feed and first-conversation hooks must not parse them as such.
+        var handledLocally = false
         // nanoMuse: every write in this loop belongs to the Pet present when its tracker run began.
         val petRunGeneration = nmPetGenerationForJob(kotlin.coroutines.coroutineContext[Job])
         AppLogger.info(TAG_STREAM, "runAgentLoop ENTER provider=${provider.javaClass.simpleName} historySize=${agentHistory.size}")
@@ -9142,6 +9965,7 @@ class ChatViewModel(
         val tamaV2Test = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test"
         // In the isolated build, selecting a fallback is provisional until that route answers.
         val nmFallbackCommit = if (tamaV2Test) ai.tama.router.FallbackCommit() else null
+        val nmOwnKeyTurn = tamaV2Test && nmOwnKeyFallbackTurn(provider)
         var nmManualFallback: FallbackCandidate? = null
         val nmLoopSession = realSessionId.ifEmpty { sessionId }
         // nanoMuse: capture the last persisted binding after prior queued selections.
@@ -9177,6 +10001,26 @@ class ChatViewModel(
                 _modelName.value, _providerName.value, groupId, _selectedGroupName.value, groupMember)
         }
         var nmConfirmedRoute = if (tamaV2Test) captureConfirmedRoute() else null
+        val nmOwnKeyOrigin = nmOwnClients[provider]?.providerId?.takeIf { nmOwnKeyTurn }
+        var nmForceFreeRemainder = false
+        fun nmRequireFree(): Boolean {
+            if (nmOwnKeyOrigin?.let { providerRepository.instance(it)?.let(providerRepository::tamaFreeChatOnly) } == true) {
+                nmForceFreeRemainder = true
+            }
+            if (nmForceFreeRemainder && nmLoopJob != null)
+                ai.tama.media.CliImageScope.markFreeTurn(nmLoopSession, nmLoopJob) // nanoMuse: also covers managed shell calls.
+            return nmForceFreeRemainder
+        }
+        nmRequireFree() // nanoMuse: relaxing the preference cannot widen an already-started turn.
+        // Read-only preflight for an already selected own-key route, including after app restart.
+        if (nmOwnKeyTurn) nmEnsureFreeChatEvidence(provider)
+        fun nmFreeChatAllows(client: LLMProvider): Boolean {
+            if (!tamaV2Test || this@ChatViewModel.currentProvider !== client) return true
+            val entry = providerRepository.config.value.modelEntries.find { it.id == _activeEntryId.value }
+            val instance = entry?.let { providerRepository.instance(it.providerInstanceId) }
+            return instance?.let { providerRepository.tamaAllowsChatModel(it, client.model.id, nmRequireFree()) }
+                ?: (nmOwnClients[client] == null && !nmRequireFree())
+        }
         fun restoreConfirmedRoute() {
             val snapshot = nmConfirmedRoute
             val config = providerRepository.config.value
@@ -9227,21 +10071,67 @@ class ChatViewModel(
 
         // nanoMuse: opaque reasoning and thought signatures never cross a model/instance
         // boundary. The saved history, tool calls and completed results remain untouched.
+        fun nmHistoryForTurn(): List<LLMMessage> = effectiveAgentHistory().let {
+            if (tamaV2Test) AttachmentVision.currentPixels(it, nmLatestUserRequest()) else it
+        }
         fun nmRequestHistory(): List<LLMMessage> {
             val instanceId = providerRepository.config.value.modelEntries
                 .find { it.id == _activeEntryId.value && it.model.id == currentProvider.model.id }
                 ?.takeIf { this@ChatViewModel.currentProvider === currentProvider }
                 ?.providerInstanceId
-            return ai.tama.router.ModelRouteHistory.forProvider(
-                effectiveAgentHistory(), instanceId, currentProvider.model.id, nmRouteFingerprint(currentProvider),
+            val history = ai.tama.router.ModelRouteHistory.forProvider(
+                nmHistoryForTurn(), instanceId, currentProvider.model.id, nmRouteFingerprint(currentProvider),
             )
+            // nanoMuse: use the actual outbound route after fallback, not the model that accepted the attachment.
+            return if (tamaV2Test && !currentProvider.model.hasImageInput) AttachmentVision.forTextModel(history) else history
         }
 
         // nanoMuse: this state belongs to the user turn, not the provider. A fallback
         // rebuilds prefix, tools, limits and estimates for its own actual request.
-        var nmRoute = nmRouteLatest()
+        var nmConfiguredProfile = _nmProfileOverride.value
+        var nmRoute = nmRouteLatest(preferTextCode = nmOwnKeyTurn, configuredProfile = nmConfiguredProfile)
+        if (tamaV2Test && nmLoopSession == activeSessionId) nmClearImageDiagnostic()
+        var nmVisionDispatched = false
+        // nanoMuse: these flags belong to the selecting/preflighting attempt, not the diagnostics screen.
+        fun nmVisionEvidence(lane: DiagnosticReport.ImageLane, stage: DiagnosticReport.ImageStage, profile: Profile) =
+            DiagnosticReport.ImageAttempt(
+                AutoModelStore.enabled(context), ai.tama.pricing.ModelCostGuard.permits(), ai.tama.router.AutomaticCostGuard.permits(context),
+                DiagnosticReport.selectedProfile(nmConfiguredProfile?.name), DiagnosticReport.LastProfile.NOT_USED, lane, stage,
+                approval = DiagnosticReport.ImageApproval.NOT_APPLICABLE,
+                plannedProfile = DiagnosticReport.LastProfile.valueOf(profile.name),
+            )
+        fun nmVisionRefusal(evidence: DiagnosticReport.ImageAttempt, outcome: DiagnosticReport.ImageOutcome, mayHaveRead: Boolean) =
+            evidence.copy(outcome = outcome,
+                route = if (mayHaveRead) DiagnosticReport.ImageRoute.UNAVAILABLE else DiagnosticReport.ImageRoute.NONE,
+                dispatch = if (mayHaveRead) DiagnosticReport.ImageDispatch.UNAVAILABLE else DiagnosticReport.ImageDispatch.NOT_SENT)
+        // nanoMuse: an automatic retry or follow-up cannot inherit consent from a later opt-in.
+        var nmReplayConsent = ai.tama.pricing.ModelCostGuard.captureChatReplayConsent()
         var nmCurrentInput = promptInput
         var nmUsedTools = false
+        var nmBrowserTurn = BrowserFollowThrough.Turn() // nanoMuse: per user turn, not global or per provider.
+        // nanoMuse: even on Resume, a persisted read_image receipt is not a new spending opportunity.
+        val nmRequest = nmLatestUserRequest()
+        val nmReturnedInspection = if (tamaV2Test && nmRequest != null) {
+            agentHistory.drop(agentHistory.indexOfLast { it === nmRequest } + 1).flatMap { message ->
+                message.contentParts.filterIsInstance<AgentContentPart.ToolResult>().map { it.name }
+            }.toSet()
+        } else emptySet()
+        var nmVisionReceiptSeen = ReadImageTool.NAME in nmReturnedInspection
+        var nmAuxiliaryRead = nmAttachmentReads.forRequest(nmRequest?.dbMessageId, nmVisionReceiptSeen)
+        var nmInspectionCalled = nmVisionReceiptSeen || "browser_use" in nmReturnedInspection
+        var nmSavedImage = false
+        fun nmNeedsAttachmentRead() = tamaV2Test && Need.VISION in nmRoute.needs &&
+            !currentProvider.model.hasImageInput && !nmVisionReceiptSeen
+        fun nmVisionFreeOnly(): Boolean {
+            if (nmRequireFree()) return true
+            val providerId = nmOwnClients[currentProvider]?.providerId
+                ?: providerRepository.config.value.modelEntries.find {
+                    it.id == (nmManualFallback?.entryId ?: _activeEntryId.value) && it.model.id == currentProvider.model.id
+                }?.providerInstanceId
+            return providerId?.let(providerRepository::instance)?.let(providerRepository::tamaFreeChatOnly) == true
+        }
+        fun nmOriginalsForRequest() = if (tamaV2Test) originalAgentTools(currentProvider.model,
+            visionFreeOnly = nmVisionFreeOnly()) else originalAgentTools()
         // At most one native image call per explicit person turn. A failure can
         // still have been charged, so a model's retry must not dispatch again.
         val nmImageGuard = ai.tama.router.ImageTurnGuard(explicitImageRequest)
@@ -9257,13 +10147,21 @@ class ChatViewModel(
         fun nmPlan(
             messages: List<LLMMessage>, budget: ProviderBudget,
             requestLimit: Long? = null, minimumProfile: Profile = Profile.LEAN,
-        ): TurnRequestPlanner.Attempt? =
-            TurnRequestPlanner.prepare(nmCurrentInput, originalAgentTools(), nmRoute, budget,
+        ): TurnRequestPlanner.Attempt? {
+            // nanoMuse: an attachment can require read_image even if its caption has no image keywords.
+            val route = when {
+                !tamaV2Test -> nmRoute
+                currentProvider.model.hasImageInput -> AttachmentVision.withNativeVision(nmRoute)
+                nmNeedsAttachmentRead() -> AttachmentVision.withReadTool(nmRoute, nmConfiguredProfile)
+                else -> nmRoute
+            }
+            return TurnRequestPlanner.prepare(nmCurrentInput, nmOriginalsForRequest(), route, budget,
                 nmProviderPrefix(), requestLimit, minimumProfile) { prompt, tools ->
                 val raw = ContextEstimate.request(messages, prompt, tools, imageTokens = BPETokenizer::countImageTokens)
                 // Calibration can raise the estimate; never use a downward calibration as quota evidence.
                 maxOf(raw, contextEstimate.estimate(raw))
             }
+        }
         fun nmInstall(attempt: TurnRequestPlanner.Attempt) {
             nmAttempt = attempt
             nmRoute = attempt.route
@@ -9282,6 +10180,8 @@ class ChatViewModel(
         var nmAutoClientAccountVersion: Long? = null
         var nmAutoNewUserTurn = true
         val nmAutoLocalBlocks = mutableMapOf<String, String>()
+        val nmAutoRecheckedAccounts = mutableSetOf<String>()
+        val nmFailedFreeRoutes = mutableSetOf<Pair<String, String>>()
         class AutoDispatchBlocked(val entryId: String, val explanation: String) : Exception(explanation)
 
         data class AutoChoice(
@@ -9293,24 +10193,53 @@ class ChatViewModel(
             val accountVersion: Long,
             val groupId: String?,
             val groupMembers: List<String>?,
+            val needsPixels: Boolean,
             val switchReason: String? = null,
+            val price: DocumentedFreeChat.Status? = null,
+            val pixelCostBlock: DiagnosticReport.EligibilityGate? = null,
+            val visionSelection: DiagnosticReport.ImageAttempt? = null,
         )
         var nmAutoActiveChoice: AutoChoice? = null
         fun nmAutoNeeds(messages: List<LLMMessage>): Set<Need> = buildSet {
             // Image generation is a separate endpoint, not a property required of
             // the chat model. The media path must authorize its own image model.
             addAll(nmRoute.needs - Need.IMAGE_GENERATION)
-            if (messages.any { message -> message.imageParts.isNotEmpty() || message.contentParts.any { part ->
-                    part is AgentContentPart.ImageData || (part is AgentContentPart.ToolResult && part.imageData != null)
-                } }) add(Need.VISION)
+            if (messages.any(AttachmentVision::hasPixels)) add(Need.VISION)
         }
+        // nanoMuse: the same pixel predicate is used for selection and live revalidation.
+        fun nmAutoPixelCostBlock(instance: ProviderInstance, automatic: Boolean): DiagnosticReport.EligibilityGate? {
+            val general = ai.tama.pricing.ModelCostGuard.permits()
+            val freeOnly = nmRequireFree() || providerRepository.tamaFreeChatOnly(instance)
+            if (AttachmentVision.automaticPixelsAllowed(general, automatic, freeOnly)) return null
+            return when {
+                !general -> DiagnosticReport.EligibilityGate.GENERAL_COST_PERMISSION
+                !automatic -> DiagnosticReport.EligibilityGate.AUTOMATIC_COST_PERMISSION
+                else -> DiagnosticReport.EligibilityGate.FREE_ONLY_PIXELS
+            }
+        }
+        // nanoMuse: only the main chat transport can spend this scoped proof.
+        // All other automatic call sites retain the separate cost guard.
+        fun nmAutoChatCostAllowed(entry: ModelEntry?, instance: ProviderInstance?, needsPixels: Boolean): Boolean {
+            val automatic = ai.tama.router.AutomaticCostGuard.permits(context)
+            if (tamaV2Test && needsPixels) return instance != null && nmAutoPixelCostBlock(instance, automatic) == null
+            if (!tamaV2Test || instance == null || entry == null || providerRepository.tamaOwnApiKey(instance) == null) return automatic
+            return providerRepository.tamaDocumentedChatAllowed(instance, entry.model.id) ||
+                (automatic && ai.tama.pricing.ModelCostGuard.permits() && !nmRequireFree() &&
+                    !providerRepository.tamaFreeChatOnly(instance))
+        }
+
         fun nmAutoCapabilities(entry: ModelEntry, instance: ProviderInstance): Set<Need> {
             val vendor = io.github.nanomuse.cloud.ProviderCatalogue.match(
                 io.github.nanomuse.cloud.ProviderCatalogue.load(context), instance,
             )
             val identity = AutoModelStore.identity(entry, instance)
+            // nanoMuse: fresh, exact own-key metadata can describe modalities and tools
+            // regardless of price. It never approves a route or bypasses a cost guard.
+            val discovered = if (tamaV2Test &&
+                io.github.nanomuse.cloud.NanoMuseCloud.instance(context)?.id != instance.id)
+                providerRepository.tamaModelMetadata(entry, instance)?.chatCapabilities.orEmpty() else emptySet()
             val caps = AutoModelStore.capabilities(context, identity,
-                vendor?.models?.get(entry.model.id)?.capabilities.orEmpty()).toMutableSet()
+                vendor?.models?.get(entry.model.id)?.capabilities.orEmpty() + discovered).toMutableSet()
             val auth = vendor?.let { io.github.nanomuse.cloud.ProviderCatalogue.authOf(instance, it) }
             val authCaps = auth?.let { vendor?.authCapabilities?.get(it) }
             if (authCaps != null) {
@@ -9328,7 +10257,7 @@ class ChatViewModel(
             return model.copy(inputModalities = (inputs + if (Need.VISION in caps) listOf("image") else emptyList())
                 .ifEmpty { listOf("text") })
         }
-        fun nmAutoCandidates(): List<AutoChoice> {
+        fun nmAutoCandidates(needsPixels: Boolean): List<AutoChoice> {
             val config = providerRepository.config.value
             val catalogue = io.github.nanomuse.cloud.ProviderCatalogue.load(context)
             // nanoMuse: in the parallel build, try the chosen group in its given order
@@ -9338,13 +10267,57 @@ class ChatViewModel(
                 config.modelGroups.find { it.id == id }?.memberEntryIds?.toList()
             } else null
             val groupMembers = selectedMembers?.distinct().orEmpty()
+            // nanoMuse: prefer a freshly advertised free entry only within the
+            // currently selected own-key OpenRouter account. A selected group,
+            // sticky choice, Cloud route and all cost checks retain their rules.
+            val activeEntry = config.modelEntries.find { it.id == _activeEntryId.value }
+            val activeInstance = config.instances.find { it.id == activeEntry?.providerInstanceId }
+            val freeRankInstance = activeInstance?.takeIf {
+                tamaV2Test && it.providerType == ProviderType.openRouter && it.credentialType == ProviderCredential.apiKey &&
+                    it.id != io.github.nanomuse.cloud.NanoMuseCloud.instance(context)?.id
+            }
+            val freeRankIds = freeRankInstance?.let { providerRepository.tamaEligibleFreeModelIds(it.id) }.orEmpty()
+            val requiresFree = nmRequireFree()
+            val allowedFreeByAccount = if (!tamaV2Test) emptyMap() else config.instances.associate { instance ->
+                instance.id to when {
+                    !requiresFree && !providerRepository.tamaFreeChatOnly(instance) -> null
+                    providerRepository.tamaOwnApiKey(instance) == null -> emptySet()
+                    else -> providerRepository.tamaEligibleFreeModelIds(instance.id).orEmpty()
+                }
+            }
             return config.modelEntries.toList().mapNotNull { entry ->
+                if (ai.tama.media.AgnesImages.imageOnlyInTest(entry.model.id)) return@mapNotNull null
                 val instance = config.instances.find { it.id == entry.providerInstanceId } ?: return@mapNotNull null
                 val identity = AutoModelStore.identity(entry, instance)
                 val caps = nmAutoCapabilities(entry, instance)
+                if (tamaV2Test && needsPixels && !entry.model.isTextOutput) return@mapNotNull null
                 val model = nmAutoModel(entry, caps)
-                val credentialed = providerRepository.hasAnyCredential(instance) &&
-                    instance.providerType !in setOf(ProviderType.antigravity, ProviderType.unsupported)
+                val recipientAllowed = !nmOwnKeyTurn || nmOwnKeyRecipientAllowed(instance)
+                val onlyFree = allowedFreeByAccount[instance.id]
+                val paymentRefused = providerRepository.tamaPaymentRefused(instance.id, entry.model.id)
+                val freeListed = onlyFree == null || entry.model.id in onlyFree
+                val supported = instance.providerType !in setOf(ProviderType.antigravity, ProviderType.unsupported)
+                // nanoMuse: no price, account filter or destination failure is proof that a key is missing.
+                val accessBlock = if (!tamaV2Test) null else when {
+                    !recipientAllowed -> ModelRouter.AccessBlock.DESTINATION
+                    paymentRefused -> ModelRouter.AccessBlock.PAYMENT
+                    !freeListed -> ModelRouter.AccessBlock.FREE_ONLY
+                    !supported -> ModelRouter.AccessBlock.TRANSPORT
+                    else -> null
+                }
+                if (!tamaV2Test) {
+                    // Leave the normal variant's existing routing and explanations alone.
+                    if (!recipientAllowed) nmAutoLocalBlocks[entry.id] = context.getString(R.string.nm_key_destination_blocked)
+                    else if (paymentRefused || !freeListed) nmAutoLocalBlocks[entry.id] = context.getString(
+                        ai.tama.pricing.freeStatusAction(providerRepository.tamaFreeChatStatus(instance, entry.model.id)),
+                    )
+                }
+                val credentialed = (tamaV2Test || (recipientAllowed && !paymentRefused && freeListed && supported)) &&
+                    providerRepository.hasAnyCredential(instance)
+                val price = if (tamaV2Test && (needsPixels || accessBlock == ModelRouter.AccessBlock.FREE_ONLY))
+                    providerRepository.tamaFreeChatStatus(instance, entry.model.id) else null
+                val pixelCostBlock = if (tamaV2Test && needsPixels)
+                    nmAutoPixelCostBlock(instance, ai.tama.router.AutomaticCostGuard.permits(context)) else null
                 val budget = nmBudgetForEntry(entry.id, entry.model.id)
                 val vendor = io.github.nanomuse.cloud.ProviderCatalogue.match(catalogue, instance)
                 val knownWindow = entry.model.contextWindow ?: vendor?.models?.get(entry.model.id)?.limits?.context
@@ -9363,19 +10336,28 @@ class ChatViewModel(
                     tokensPerMinute = budget.tokensPerMinute, enabled = instance.isEnabled,
                     visible = !entry.isHidden, credentialed = credentialed,
                     automaticApproved = AutoModelStore.approved(context, identity),
-                    automaticCostAllowed = ai.tama.router.AutomaticCostGuard.permits(context),
+                    automaticCostAllowed = if (tamaV2Test && needsPixels) pixelCostBlock == null
+                        else nmAutoChatCostAllowed(entry, instance, needsPixels),
+                    accessBlock = accessBlock,
+                    // Catalogue ranking is not proof of a zero-cost request or spending permission.
+                    verifiedFree = instance.id == freeRankInstance?.id && entry.model.id in freeRankIds,
                     preference = preference,
+                    codePreference = if (tamaV2Test && nmOwnKeyTurn && nmRoute.codeRequested)
+                        ai.tama.router.CodeModelPreference.rank(
+                            ai.tama.providers.ProviderEndpoints.factoryBase(instance.providerType, instance.customBaseURL, instance.appendV1Suffix),
+                            entry.model.id,
+                        ) else 0,
                 )
                 AutoChoice(candidate, entry, instance, identity, model, AutoModelRuntime.accountVersion(instance.id),
-                    if (tamaV2Test) selectedGroupId else null, selectedMembers)
+                    if (tamaV2Test) selectedGroupId else null, selectedMembers, needsPixels,
+                    price = price, pixelCostBlock = pixelCostBlock)
             }
         }
 
         // nanoMuse: a refresh or request preparation can suspend while settings change.
         // Re-read the live configuration before touching consent or installing a client.
         fun nmAutoChoiceStillEligible(choice: AutoChoice): Boolean {
-            if (!AutoModelStore.enabled(context) || _selectedGroupId.value != choice.groupId ||
-                !ai.tama.router.AutomaticCostGuard.permits(context)) return false
+            if (!AutoModelStore.enabled(context) || _selectedGroupId.value != choice.groupId) return false
             val live = providerRepository.config.value
             if (choice.groupId != null) {
                 val group = live.modelGroups.find { it.id == choice.groupId } ?: return false
@@ -9383,11 +10365,13 @@ class ChatViewModel(
             }
             val entry = live.modelEntries.find { it.id == choice.entry.id } ?: return false
             val instance = live.instances.find { it.id == entry.providerInstanceId } ?: return false
-            if (entry.model != choice.entry.model || entry.isHidden || !instance.isEnabled ||
+            if (!nmAutoChatCostAllowed(entry, instance, choice.needsPixels) || entry.model != choice.entry.model || entry.isHidden || !instance.isEnabled ||
                 !instance.providerType.isUsable || instance.providerType == ProviderType.antigravity ||
                 !providerRepository.hasAnyCredential(instance) || AutoModelStore.identity(entry, instance) != choice.identity ||
                 AutoModelRuntime.accountVersion(instance.id) != choice.accountVersion) return false
-            if (!AutoModelStore.approved(context, choice.identity)) return false
+            if (!AutoModelStore.approved(context, choice.identity) ||
+                !providerRepository.tamaAllowsChatModel(instance, entry.model.id, nmRequireFree()) ||
+                (nmOwnKeyTurn && !nmOwnKeyRecipientAllowed(instance))) return false
             val capabilities = nmAutoCapabilities(entry, instance)
             return capabilities == choice.candidate.capabilities && nmAutoModel(entry, capabilities) == choice.model
         }
@@ -9397,8 +10381,9 @@ class ChatViewModel(
         fun nmAutoFit(choice: AutoChoice, messages: List<LLMMessage>, snapshot: ModelHealth.Snapshot): ModelRouter.Candidate {
             val candidate = choice.candidate
             val needs = nmAutoNeeds(messages)
-            if (!candidate.enabled || !candidate.visible || !candidate.credentialed || !candidate.automaticApproved ||
-                !candidate.automaticCostAllowed || !candidate.capabilities.containsAll(needs) || snapshot.cooldown != null) return candidate
+            if (!candidate.enabled || !candidate.visible || !candidate.credentialed || candidate.accessBlock != null ||
+                !candidate.automaticApproved || !candidate.automaticCostAllowed || !candidate.capabilities.containsAll(needs) ||
+                snapshot.cooldown != null) return candidate
             val entry = choice.entry
             val instance = choice.instance
             val budget = nmBudgetForEntry(entry.id, entry.model.id)
@@ -9443,6 +10428,10 @@ class ChatViewModel(
             ModelRouter.Reason.DISABLED -> R.string.nm_auto_reason_disabled
             ModelRouter.Reason.HIDDEN -> R.string.nm_auto_reason_hidden
             ModelRouter.Reason.NO_CREDENTIAL -> R.string.nm_auto_reason_credential
+            ModelRouter.Reason.DESTINATION_BLOCKED -> R.string.nm_key_destination_blocked
+            ModelRouter.Reason.UNSUPPORTED_TRANSPORT -> R.string.nm_auto_reason_transport
+            ModelRouter.Reason.PAYMENT_REQUIRED -> R.string.nm_free_paid_action
+            ModelRouter.Reason.FREE_ONLY_BLOCKED -> R.string.nm_free_chat_choose
             ModelRouter.Reason.NOT_APPROVED -> R.string.nm_auto_reason_consent
             ModelRouter.Reason.UNVERIFIED_COST -> R.string.nm_auto_reason_unverified_cost
             ModelRouter.Reason.MISSING_CAPABILITY -> R.string.nm_auto_reason_capability
@@ -9460,38 +10449,162 @@ class ChatViewModel(
             ModelHealth.Failure.NO_CREDIT -> R.string.nm_auto_failure_credit
             ModelHealth.Failure.KEY_SPEND_LIMIT -> R.string.nm_reach_key_zero_title
             ModelHealth.Failure.AUTH -> R.string.nm_auto_failure_auth
+            ModelHealth.Failure.FORBIDDEN -> R.string.nm_auto_failure_forbidden
             ModelHealth.Failure.SERVER -> R.string.nm_auto_failure_server
             ModelHealth.Failure.NETWORK -> R.string.nm_auto_failure_network
             ModelHealth.Failure.REQUEST_TOO_LARGE -> R.string.nm_auto_failure_size
+            ModelHealth.Failure.MODEL_UNAVAILABLE -> R.string.nm_auto_reason_capability
+            ModelHealth.Failure.SPEND_LIMIT -> R.string.nm_auto_failure_quota
         })
         fun nmAutoWait(until: Long?): String = if (until == null) context.getString(R.string.nm_auto_wait_unknown) else {
             val remaining = (until - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
             context.getString(R.string.nm_auto_wait_seconds, ((remaining + 999L) / 1000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
         }
-        fun nmAutoNoCandidate(choices: List<AutoChoice>, none: ModelRouter.Choice.None): LLMError.ProviderError {
-            val labels = choices.associate { it.entry.id to it.entry.model.displayName }
+        // nanoMuse: decorate only the reason returned by the selector. An earlier local block
+        // explains EXCLUDED, not a different row's missing capability, key or consent.
+        fun nmAutoGate(choice: AutoChoice?, reason: ModelRouter.Reason): DiagnosticReport.EligibilityGate =
+            if (reason == ModelRouter.Reason.UNVERIFIED_COST && choice?.pixelCostBlock != null) choice.pixelCostBlock
+            else DiagnosticReport.EligibilityGate.valueOf(reason.name)
+        fun nmAutoExplanation(choice: AutoChoice?, reason: ModelRouter.Reason): String = when (nmAutoGate(choice, reason)) {
+            DiagnosticReport.EligibilityGate.FREE_ONLY_BLOCKED ->
+                context.getString(ai.tama.pricing.freeStatusAction(choice?.price))
+            DiagnosticReport.EligibilityGate.GENERAL_COST_PERMISSION -> context.getString(R.string.nm_model_cost_blocked)
+            DiagnosticReport.EligibilityGate.FREE_ONLY_PIXELS -> context.getString(R.string.nm_vision_free_only)
+            DiagnosticReport.EligibilityGate.EXCLUDED -> choice?.entry?.id?.let { nmAutoLocalBlocks[it] } ?: nmAutoReason(reason)
+            else -> nmAutoReason(reason)
+        }
+        fun nmVisionEligibility(
+            choices: List<AutoChoice>, needs: Set<Need>, rejected: List<ModelRouter.Rejection>, selectedEntryId: String? = null,
+        ): LocalEligibility {
+            val refusals = rejected.associateBy { it.entryId }
+            val selectedIndex = selectedEntryId?.let { id -> choices.indexOfFirst { it.entry.id == id }.takeIf { it >= 0 } }
+            fun requirements(values: Set<Need>) = values.mapTo(linkedSetOf()) { DiagnosticReport.Requirement.valueOf(it.name) }
+            return LocalEligibility.capture(requirements(needs), choices.size, selectedIndex,
+                label = { choices[it].let { choice -> "${choice.model.id} (${choice.instance.label})" } }) { index ->
+                val choice = choices[index]
+                val price = when (choice.price) {
+                    DocumentedFreeChat.Status.FREE -> DiagnosticReport.PriceEvidence.DOCUMENTED_CHAT
+                    DocumentedFreeChat.Status.PAID -> DiagnosticReport.PriceEvidence.LIST_PRICE
+                    DocumentedFreeChat.Status.FREE_PLAN_UNCONFIRMED -> DiagnosticReport.PriceEvidence.KEY_PLAN_UNCONFIRMED
+                    DocumentedFreeChat.Status.PAYMENT_REQUIRED -> DiagnosticReport.PriceEvidence.PAYMENT_REQUIRED
+                    else -> DiagnosticReport.PriceEvidence.UNKNOWN
+                }
+                val gate = refusals[choice.entry.id]?.reason?.let { nmAutoGate(choice, it) }
+                    ?: if (index == selectedIndex) DiagnosticReport.EligibilityGate.SELECTED else DiagnosticReport.EligibilityGate.NOT_SELECTED
+                DiagnosticReport.EligibilityRow(index + 1, requirements(needs - choice.candidate.capabilities),
+                    choice.candidate.automaticApproved, price, gate)
+            }
+        }
+        fun nmAutoNoCandidate(choices: List<AutoChoice>, none: ModelRouter.Choice.None): Exception {
+            val candidates = choices.associateBy { it.entry.id }
             val byEntry = nmAutoTurn?.failureRecords().orEmpty().associateBy { it.entryId }
             val details = none.rejected.map { rejected ->
                 val failed = byEntry[rejected.entryId]
-                val reason = if (failed != null) "${nmAutoFailureReason(failed.reason)} · ${nmAutoWait(failed.cooldown.untilMillis)}"
-                    else if (nmAutoLocalBlocks.containsKey(rejected.entryId)) nmAutoLocalBlocks.getValue(rejected.entryId)
+                val choice = candidates[rejected.entryId]
+                val reason = if (failed != null && (!tamaV2Test ||
+                        rejected.reason in setOf(ModelRouter.Reason.EXCLUDED, ModelRouter.Reason.COOLDOWN)))
+                        "${nmAutoFailureReason(failed.reason)} · ${nmAutoWait(failed.cooldown.untilMillis)}"
+                    else if (!tamaV2Test && rejected.entryId in nmAutoLocalBlocks) nmAutoLocalBlocks.getValue(rejected.entryId)
                     else if (rejected.reason == ModelRouter.Reason.COOLDOWN)
                         "${nmAutoReason(rejected.reason)} · ${nmAutoWait(rejected.untilMillis)}"
-                    else nmAutoReason(rejected.reason)
-                "• ${labels[rejected.entryId] ?: rejected.entryId}: $reason"
+                    else nmAutoExplanation(choice, rejected.reason)
+                if (tamaV2Test && nmOwnKeyTurn) "• $reason" else "• ${choice?.entry?.model?.displayName ?: rejected.entryId}: $reason"
             }
+            if (tamaV2Test && nmOwnKeyTurn) return LocalAutoNoCandidate(
+                (listOf(context.getString(R.string.nm_auto_none)) + details.distinct() +
+                    context.getString(R.string.nm_auto_no_routes)).joinToString("\n"),
+            )
             return LLMError.ProviderError((listOf(context.getString(R.string.nm_auto_none)) + details).joinToString("\n"))
         }
-        suspend fun nmAutoSelect(stickyEntryId: String?): AutoChoice {
+        class NoLargerContext : Exception()
+        suspend fun nmAutoSelect(stickyEntryId: String?, largerThanWindow: Int? = null): AutoChoice {
             val turnState = checkNotNull(nmAutoTurn)
             while (true) {
                 if (!AutoModelStore.enabled(context)) throw LLMError.ProviderError(context.getString(R.string.nm_auto_disabled_during_turn))
-                val messages = applyRequestImageBudget(effectiveAgentHistory(), preview = true)
-                val choices = nmAutoCandidates()
-                when (val selection = turnState.pick(choices.map { it.candidate }, nmAutoNeeds(messages), stickyEntryId) { candidate, snapshot ->
+                val messages = applyRequestImageBudget(nmHistoryForTurn(), preview = true)
+                // nanoMuse: unknown or equal windows are not evidence of a larger model.
+                val needs = nmAutoNeeds(messages)
+                val needsPixels = Need.VISION in needs
+                val vision = if (tamaV2Test && needsPixels) nmVisionEvidence(
+                    DiagnosticReport.ImageLane.AUTOMATIC_VISION, DiagnosticReport.ImageStage.AUTO_SELECTION, nmRoute.profile,
+                ) else null
+                val choices = nmAutoCandidates(needsPixels).filter {
+                    largerThanWindow == null || ai.tama.router.LargerContext.eligible(largerThanWindow, it.candidate.contextLimit)
+                }
+                for (choice in choices) {
+                    if ((choice.instance.id to choice.model.id) in nmFailedFreeRoutes) turnState.exclude(choice.entry.id)
+                }
+                when (val selection = turnState.pick(choices.map { it.candidate }, needs, stickyEntryId) { candidate, snapshot ->
                     nmAutoFit(choices.first { it.candidate === candidate }, messages, snapshot)
                 }) {
-                    is ModelRouter.Choice.None -> throw nmAutoNoCandidate(choices, selection)
+                    is ModelRouter.Choice.None -> {
+                        if (largerThanWindow != null) throw NoLargerContext()
+                        // nanoMuse: other approved accounts may lack ephemeral proof after reopen.
+                        // Recover only if no approved route is ready. No imports or chat calls here.
+                        val recheck = if (tamaV2Test && !needsPixels) {
+                            // The candidate owns its proof, not the initial chat client. After
+                            // restart the bound/default model can be Cloud, OAuth or keyless.
+                            val recoverable = ai.tama.router.AutoChatEvidenceRecovery.candidates(
+                                selection, choices.map { it.candidate }, needs,
+                            )
+                            choices.firstOrNull {
+                                it.entry.id in recoverable && providerRepository.tamaOwnApiKey(it.instance) != null &&
+                                    nmOwnKeyRecipientAllowed(it.instance) && providerRepository.tamaNeedsFreeChatEvidence(it.instance, it.model.id) &&
+                                    nmAutoRecheckedAccounts.add(it.instance.id)
+                            }
+                        } else null
+                        if (recheck != null) {
+                            providerRepository.tamaEnsureFreeChatEvidence(recheck.instance.id, recheck.model.id,
+                                recheck.accountVersion, AutoModelStore.historyFingerprint(context, recheck.instance))
+                            continue
+                        }
+                        // nanoMuse: registered native vision is selected by ModelRouter, not by a Vision Group.
+                        // Report the failed filters instead of suggesting that the user switch to Manual.
+                        if (vision != null) {
+                            val visionChoices = choices.filter { Need.VISION in it.candidate.capabilities && Need.CHAT in it.candidate.capabilities }
+                            val ids = visionChoices.mapTo(hashSetOf()) { it.entry.id }
+                            val rejected = selection.rejected.filter { it.entryId in ids }
+                            val reasons = rejected.map { it.reason }.toSet()
+                            val byId = visionChoices.associateBy { it.entry.id }
+                            val gates = rejected.map { nmAutoGate(byId[it.entryId], it.reason) }.toSet()
+                            val outcome = when {
+                                visionChoices.isEmpty() -> DiagnosticReport.ImageOutcome.VISION_NO_CONFIRMED_CAPABILITY
+                                reasons == setOf(ModelRouter.Reason.NOT_APPROVED) -> DiagnosticReport.ImageOutcome.VISION_APPROVAL_MISSING
+                                reasons == setOf(ModelRouter.Reason.NO_CREDENTIAL) -> DiagnosticReport.ImageOutcome.VISION_NO_CREDENTIAL
+                                gates == setOf(DiagnosticReport.EligibilityGate.GENERAL_COST_PERMISSION) -> DiagnosticReport.ImageOutcome.MODEL_COST_BLOCKED
+                                gates == setOf(DiagnosticReport.EligibilityGate.AUTOMATIC_COST_PERMISSION) -> DiagnosticReport.ImageOutcome.AUTOMATIC_COST_BLOCKED
+                                gates == setOf(DiagnosticReport.EligibilityGate.FREE_ONLY_BLOCKED) ||
+                                    gates == setOf(DiagnosticReport.EligibilityGate.FREE_ONLY_PIXELS) -> DiagnosticReport.ImageOutcome.FREE_ONLY_BLOCKED
+                                reasons.isNotEmpty() && reasons.all {
+                                    it in setOf(ModelRouter.Reason.PROFILE_TOO_SMALL, ModelRouter.Reason.CONTEXT_LIMIT,
+                                        ModelRouter.Reason.MINUTE_LIMIT, ModelRouter.Reason.UNKNOWN_REQUEST_SIZE)
+                                } -> DiagnosticReport.ImageOutcome.VISION_PROFILE_OR_BUDGET
+                                else -> DiagnosticReport.ImageOutcome.VISION_NO_ELIGIBLE_ROUTE
+                            }
+                            val audit = nmVisionEligibility(choices, needs, selection.rejected)
+                            // nanoMuse: the chat explains the operation and the deciding gate;
+                            // individual candidates belong only to /diagnostico.
+                            val mayHaveRead = nmVisionDispatched || nmAuxiliaryRead.consumed
+                            val route = context.getString(R.string.nm_image_route_line,
+                                context.getString(if (mayHaveRead) R.string.nm_image_unknown_route else R.string.nm_image_no_route))
+                            val reason = when (outcome) {
+                                DiagnosticReport.ImageOutcome.VISION_NO_CONFIRMED_CAPABILITY -> context.getString(R.string.nm_vision_attachment_route)
+                                DiagnosticReport.ImageOutcome.MODEL_COST_BLOCKED -> context.getString(R.string.nm_model_cost_blocked)
+                                DiagnosticReport.ImageOutcome.AUTOMATIC_COST_BLOCKED -> context.getString(R.string.nm_auto_reason_unverified_cost)
+                                DiagnosticReport.ImageOutcome.FREE_ONLY_BLOCKED -> context.getString(R.string.nm_vision_free_only)
+                                else -> rejected.map { nmAutoExplanation(byId[it.entryId], it.reason) }.distinct().take(3).joinToString(" · ")
+                            }
+                            val next = if (mayHaveRead) context.getString(R.string.nm_image_request_failed)
+                                else context.getString(R.string.nm_auto_none)
+                            throw LocalAttachmentVision(
+                                context.getString(R.string.nm_auto_cap_vision) + " · $route $reason $next\n\n" +
+                                    "[${context.getString(R.string.nm_models_title)}](minis://settings/models)",
+                                nmVisionRefusal(vision.copy(eligibility = audit.report), outcome, mayHaveRead),
+                                audit,
+                            )
+                        }
+                        throw nmAutoNoCandidate(choices, selection)
+                    }
                     is ModelRouter.Choice.Selected -> {
                         val selected = choices.first { it.entry.id == selection.candidate.entryId }
                         val why = when (val cause = ai.tama.router.AutoSwitchReason.forSwitch(
@@ -9500,16 +10613,35 @@ class ChatViewModel(
                         )) {
                             is ai.tama.router.AutoSwitchReason.Cause.Failure -> nmAutoFailureReason(cause.reason)
                             is ai.tama.router.AutoSwitchReason.Cause.Local -> cause.explanation
-                            is ai.tama.router.AutoSwitchReason.Cause.Rejected -> nmAutoReason(cause.reason)
-                            null -> null
+                            is ai.tama.router.AutoSwitchReason.Cause.Rejected ->
+                                nmAutoExplanation(choices.firstOrNull { it.entry.id == _activeEntryId.value }, cause.reason)
+                            null -> if (tamaV2Test && nmOwnKeyTurn && nmRoute.codeRequested &&
+                                selection.candidate.preference == null && selection.candidate.codePreference > 0 &&
+                                choices.any { it.entry.id == _activeEntryId.value &&
+                                    it.entry.id != selection.candidate.entryId &&
+                                    it.candidate.verifiedFree == selection.candidate.verifiedFree &&
+                                    it.candidate.codePreference < selection.candidate.codePreference })
+                                context.getString(R.string.nm_auto_reason_code) else null
+                        }
+                        val checkedVision = vision?.let {
+                            val audit = nmVisionEligibility(choices, needs, selection.rejected, selection.candidate.entryId)
+                            it.copy(eligibility = audit.report,
+                                dispatch = if (nmVisionDispatched || nmAuxiliaryRead.consumed) DiagnosticReport.ImageDispatch.UNAVAILABLE
+                                    else DiagnosticReport.ImageDispatch.NOT_SENT,
+                            ).also { evidence ->
+                                if (nmLoopSession == activeSessionId) {
+                                    _nmImageEligibility.value = audit
+                                    _nmImageDiagnostic.value = evidence
+                                }
+                            }
                         }
                         // The actual reservation below checks the live ledger again atomically.
-                        return selected.copy(candidate = selection.candidate, switchReason = why)
+                        return selected.copy(candidate = selection.candidate, switchReason = why, visionSelection = checkedVision)
                     }
                 }
             }
         }
-        suspend fun nmAutoActivate(choice: AutoChoice) {
+        suspend fun nmAutoActivate(choice: AutoChoice, largerWindow: Boolean = false) {
             // nanoMuse: a candidate is a snapshot, not permission to use stale settings.
             if (tamaV2Test && !nmAutoChoiceStillEligible(choice)) {
                 throw LLMError.ProviderError(context.getString(R.string.nm_auto_disabled_during_turn))
@@ -9591,13 +10723,16 @@ class ChatViewModel(
                 if (priorEntryId != entry.id) {
                     withContext(Dispatchers.Main) {
                         val notice = when {
+                            largerWindow && nmOwnKeyTurn -> context.getString(
+                                R.string.nm_own_context_switched, priorName, choice.model.displayName)
                             choice.switchReason != null -> context.getString(
                                 R.string.nm_auto_switch_reason, priorName, choice.switchReason, choice.model.displayName)
                             entry.id == nmPreferredAutoEntryId -> context.getString(R.string.nm_auto_return, choice.model.displayName)
                             else -> context.getString(R.string.nm_auto_switch, priorName, choice.model.displayName)
                         }
                         if (!tamaV2Test || (nmLoopSession == realSessionId.ifEmpty { sessionId } &&
-                                this@ChatViewModel.currentProvider === client)) appendSystemInfo(notice, "info")
+                                this@ChatViewModel.currentProvider === client)) appendSystemInfo(notice,
+                                    if (largerWindow && nmOwnKeyTurn) "tama_context_notice" else "info")
                     }
                 }
             }
@@ -9814,6 +10949,7 @@ class ChatViewModel(
         }
         try {
         agentTurns@ for (turn in 0 until MAX_AGENT_TURNS) {
+            nmReplayConsent?.requireCurrent() // nanoMuse: even compaction or a tool result cannot reopen consent.
             // Sanitize history before each API call (mirrors iOS pre-API validation)
             sanitizeAgentHistory()
             if (nmAutoTurn != null) {
@@ -9842,6 +10978,22 @@ class ChatViewModel(
                     continue
                 }
                 ContextMaintenance.Action.STOP -> {
+                    // nanoMuse: in automatic mode try only an approved, cost-permitted
+                    // model with a known strictly larger window. No request has been
+                    // sent in this iteration; rebuild and recheck before dispatch.
+                    if (tamaV2Test && nmAutoTurn != null) {
+                        val prior = _activeEntryId.value
+                        if (prior != null && requestBudget.window > 0) {
+                            nmAutoLocalBlocks[prior] = context.getString(R.string.nm_auto_reason_context)
+                            val larger = try { nmAutoSelect(null, largerThanWindow = requestBudget.window) }
+                                catch (_: NoLargerContext) { null }
+                            if (larger != null) {
+                                nmAutoTurn.exclude(prior)
+                                nmAutoActivate(larger, largerWindow = true)
+                                continue@agentTurns
+                            }
+                        }
+                    }
                     // The loop cannot present a modal mid-flight, so stop
                     // safely: user-visible notice + resumable, without the
                     // turn-limit error overwrite.
@@ -9889,8 +11041,8 @@ class ChatViewModel(
                     // already persisted by those turns.
                     appendSystemInfo(
                         // nanoMuse: this path now means the actual capacity reserve was reached (#719).
-                        text = context.getString(R.string.nm_context_limit_reached),
-                        iconKind = "compact",
+                        text = context.getString(if (nmOwnKeyTurn) R.string.nm_own_context_limit else R.string.nm_context_limit_reached),
+                        iconKind = if (tamaV2Test) "tama_context_notice" else "compact",
                     )
                     // [T-android-group-pause-badge-restamp] A LIVE interruption just
                     // happened: this is a real entry into the paused state, so the
@@ -9912,7 +11064,8 @@ class ChatViewModel(
             // Mark where this turn's blocks start in allToolBlocks so we can persist
             // only the NEW parts from this turn (not the full accumulated history).
             // Matches iOS's per-turn RawMessage persistence.
-            val turnStartBlockIndex = allToolBlocks.size
+            var turnStartBlockIndex = allToolBlocks.size // nanoMuse: a Test fallback may insert a leading notice.
+            var sentModel: com.openminis.app.data.model.ModelAttributionSnapshot? = null // nanoMuse: each attempt carries its own model.
             // T307: per-delta StringBuilder for the running turn text + the
             // currently-open trailing text block. `turnText` snapshots are
             // taken (via .toString()) at flush boundaries only, never per
@@ -9921,6 +11074,7 @@ class ChatViewModel(
             // block opens (which happens after a tool_use / thinking break
             // interrupts the text run).
             val turnTextSb = StringBuilder()
+            var nmTextToolTranscript = false // nanoMuse: this is not a structured tool call or a refusal from the provider.
             var currentTextBlockSb: StringBuilder? = null
             // [T-android-tool-splits-reply-fix] Index (into allToolBlocks) of
             // THIS turn's single text block, used only when the provider's
@@ -10020,16 +11174,24 @@ class ChatViewModel(
             // in a separate JVM method. A compaction restarts the outer agent turn.
             val nmRestartAgentTurn = ai.tama.chat.AgentStreamBlock.run streamBlock@{
                 while (!collectDone) {
+                    // nanoMuse: stop and revocation win before retry/fallback can prepare another request.
+                    if (tamaV2Test) kotlin.coroutines.coroutineContext.ensureActive()
+                    nmReplayConsent?.requireCurrent()
                     var nmTicket: ModelHealth.Ticket? = null
                     var nmDispatchStarted = false
+                    var nmDispatchedFreeChat = false
+                    var nmReceivedFreeChatChunk = false
                     var nmMeasuredInput = 0
                     var nmMeasuredOutput = 0
                     var nmDispatchAt = 0L
                     var nmDispatchAccountVersion: Long? = null
+                    var nmImageUpload: ImageUploadApproval.Permit? = null // nanoMuse: scoped to this attempt.
+                    var nmApprovedVision: DiagnosticReport.ImageAttempt? = null
                     try {
                         // nanoMuse: a failed partial stream cannot confirm the next attempt's cap
                         // or carry its finish reason, reasoning or usage into another provider.
                         turnFinishReason = null
+                        nmTextToolTranscript = false // nanoMuse: never carry evidence across stream attempts.
                         turnReasoningBlob = null
                         lastUsage = null
                         lastRequestedOutput = 0
@@ -10096,8 +11258,28 @@ class ChatViewModel(
                                     resumeAfterCompaction()
                                     return@streamBlock true
                                 }
-                                ContextMaintenance.Action.STOP -> throw LLMError.ProviderError(
-                                    context.getString(R.string.nm_context_limit_reached))
+                                ContextMaintenance.Action.STOP -> {
+                                    // A fallback can introduce a smaller window. This candidate has
+                                    // not been sent the rebuilt request; earlier attempts may have
+                                    // been sent. Keep their completed history and recheck a larger
+                                    // approved candidate through the ordinary automatic selector.
+                                    if (tamaV2Test && nmAutoTurn != null) {
+                                        val prior = _activeEntryId.value
+                                        if (prior != null && requestBudget.window > 0) {
+                                            nmAutoLocalBlocks[prior] = context.getString(R.string.nm_auto_reason_context)
+                                            val larger = try { nmAutoSelect(null, largerThanWindow = requestBudget.window) }
+                                                catch (_: NoLargerContext) { null }
+                                            if (larger != null) {
+                                                nmAutoTurn.exclude(prior)
+                                                nmAutoActivate(larger, largerWindow = true)
+                                                return@streamBlock true
+                                            }
+                                        }
+                                    }
+                                    throw LLMError.ProviderError(context.getString(
+                                        if (nmOwnKeyTurn) R.string.nm_own_context_limit else R.string.nm_context_limit_reached,
+                                    ))
+                                }
                             }
                         }
                         val requestMessages = checkNotNull(preparedMessages)
@@ -10175,11 +11357,11 @@ class ChatViewModel(
                                 if (!AutoModelStore.enabled(context)) throw LLMError.ProviderError(
                                     context.getString(R.string.nm_auto_disabled_during_turn))
                                 val identity = checkNotNull(nmAutoIdentity)
-                                if (!ai.tama.router.AutomaticCostGuard.permits(context)) throw AutoDispatchBlocked(
-                                    autoCandidate.entryId, context.getString(R.string.nm_auto_reason_unverified_cost))
                                 val config = providerRepository.config.value
                                 val entry = config.modelEntries.find { it.id == autoCandidate.entryId && it.model.id == currentProvider.model.id }
                                 val instance = entry?.let { e -> config.instances.find { it.id == e.providerInstanceId } }
+                                if (!nmAutoChatCostAllowed(entry, instance, nmAutoActiveChoice?.needsPixels == true)) throw AutoDispatchBlocked(
+                                    autoCandidate.entryId, context.getString(R.string.nm_auto_reason_unverified_cost))
                                 val valid = entry != null && instance != null && instance.isEnabled && !entry.isHidden &&
                                     AutoModelStore.identity(entry, instance) == identity && providerRepository.hasAnyCredential(instance) &&
                                     AutoModelStore.approved(context, identity) &&
@@ -10245,7 +11427,7 @@ class ChatViewModel(
                         nmManualFallback?.let { candidate ->
                             if (nmAutoTurn == null && (candidate.provider !== currentProvider ||
                                     this@ChatViewModel.currentProvider !== currentProvider ||
-                                    _activeEntryId.value != candidate.entryId || !nmFallbackStillEligible(candidate))) {
+                                    _activeEntryId.value != candidate.entryId || !nmFallbackStillEligible(candidate, nmRequireFree()))) {
                                 throw LLMError.ProviderError(context.getString(R.string.nm_auto_disabled_during_turn))
                             }
                         }
@@ -10256,11 +11438,100 @@ class ChatViewModel(
                                 this@ChatViewModel.currentProvider !== currentProvider || _activeEntryId.value != active.entryId) {
                                 throw LLMError.ProviderError(context.getString(R.string.nm_auto_disabled_during_turn))
                             }
-                            if (!ai.tama.router.AutomaticCostGuard.permits(context)) {
+                            val liveEntry = providerRepository.config.value.modelEntries.find { it.id == active.entryId }
+                            if (!nmAutoChatCostAllowed(liveEntry, providerRepository.instance(active.providerId),
+                                    Need.VISION in nmAutoNeeds(requestMessages))) {
                                 throw AutoDispatchBlocked(active.entryId, context.getString(R.string.nm_auto_reason_unverified_cost))
                             }
                             if (nmAutoActiveChoice?.let(::nmAutoChoiceStillEligible) != true) {
                                 throw AutoDispatchBlocked(active.entryId, context.getString(R.string.nm_auto_reason_consent))
+                            }
+                        }
+                        // nanoMuse: an old account must not dispatch again, even after A → B → A.
+                        if (!nmOwnClientCurrent(currentProvider) || (nmOwnKeyTurn && !nmOwnClientCurrent(provider))) {
+                            throw LLMError.ProviderError(context.getString(R.string.nm_auto_disabled_during_turn))
+                        }
+                        val own = nmOwnClients[currentProvider]
+                        val ownInstance = own?.let { providerRepository.instance(it.providerId) }
+                        if (ownInstance != null && !nmOwnKeyRecipientAllowed(ownInstance)) {
+                            throw ai.tama.providers.KeyDestinationGuard.Blocked()
+                        }
+                        // nanoMuse: a provisional own-key route can still require free-only tools.
+                        if (ownInstance != null && nmLoopJob != null && providerRepository.tamaFreeChatOnly(ownInstance))
+                            ai.tama.media.CliImageScope.markFreeTurn(nmLoopSession, nmLoopJob)
+                        if (tamaV2Test && nmLoopSession != activeSessionId) throw CancellationException("Chat changed before model dispatch")
+                        // nanoMuse: an unread attachment is a concrete route failure, not a
+                        // request for the text-only model to explain missing pixels by guessing.
+                        if (nmNeedsAttachmentRead()) {
+                            val paths = nmLatestUserRequest()?.let(AttachmentVision::paths).orEmpty()
+                            val freeOnly = nmVisionFreeOnly()
+                            val vision = nmVisionEvidence(DiagnosticReport.ImageLane.AUXILIARY_VISION,
+                                DiagnosticReport.ImageStage.VISION_PREFLIGHT, planned.route.profile)
+                            val access = VisionGroupResolver.attachmentAccess(providerRepository, context, freeOnly)
+                            val message = when {
+                                paths.isEmpty() || paths.any { path -> path == null ||
+                                    ReadImageTool.testSessionFile(path, nmLoopSession, context) == null
+                                } -> R.string.nm_vision_attachment_file
+                                nmAuxiliaryRead.consumed -> R.string.nm_vision_attachment_attempt
+                                access == VisionGroupResolver.Access.COST_BLOCKED -> R.string.nm_model_cost_blocked
+                                access != VisionGroupResolver.Access.READY -> R.string.nm_vision_attachment_route
+                                requestTools.none { it.name == ReadImageTool.NAME } -> R.string.nm_vision_attachment_tools
+                                else -> null
+                            }
+                            if (message != null) throw LocalAttachmentVision(context.getString(message), nmVisionRefusal(vision,
+                                when (message) {
+                                    R.string.nm_vision_attachment_file -> DiagnosticReport.ImageOutcome.REFERENCE_UNAVAILABLE
+                                    R.string.nm_vision_attachment_attempt -> DiagnosticReport.ImageOutcome.VISION_ALREADY_ATTEMPTED
+                                    R.string.nm_model_cost_blocked -> if (freeOnly) DiagnosticReport.ImageOutcome.FREE_ONLY_BLOCKED
+                                        else DiagnosticReport.ImageOutcome.MODEL_COST_BLOCKED
+                                    R.string.nm_vision_attachment_tools -> DiagnosticReport.ImageOutcome.VISION_NOT_OFFERED
+                                    else -> if (access == VisionGroupResolver.Access.AUTOMATIC_BLOCKED)
+                                        DiagnosticReport.ImageOutcome.AUXILIARY_VISION_DISABLED_IN_AUTO
+                                        else DiagnosticReport.ImageOutcome.VISION_NO_ELIGIBLE_ROUTE
+                                }, nmVisionDispatched || nmAuxiliaryRead.consumed,
+                            ))
+                        }
+                        val needsFreeChat = !ai.tama.pricing.ModelCostGuard.permits() || nmRequireFree() ||
+                            ownInstance?.let(providerRepository::tamaFreeChatOnly) == true ||
+                            (nmAutoTurn != null && !ai.tama.router.AutomaticCostGuard.permits(context))
+                        val freeChat = if (needsFreeChat) own?.let {
+                            providerRepository.tamaFreeChatTicket(it.providerId, it.accountVersion,
+                                nmRouteFingerprint(currentProvider), currentProvider.model.id)
+                        } else null
+                        if (!nmFreeChatAllows(currentProvider) || (needsFreeChat && ownInstance != null && freeChat == null)) {
+                            throw ai.tama.pricing.FreeModelList.Blocked(
+                                ownInstance?.let { providerRepository.tamaFreeChatStatus(it, currentProvider.model.id) },
+                            )
+                        }
+                        // nanoMuse: attaching or resuming is not approval to send pixels to a provider.
+                        // The authorization is for this batch and this transport, not earlier history or a retry.
+                        if (tamaV2Test && requestMessages.any(AttachmentVision::hasPixels)) {
+                            val client = currentProvider
+                            val selected = this@ChatViewModel.currentProvider
+                            val entryId = _activeEntryId.value
+                            val modelId = client.model.id
+                            val instance = nmSentModelSnapshot(client).providerInstanceId?.let(providerRepository::instance)
+                            val targetHost = instance?.effectiveBaseURL?.let { runCatching { java.net.URI(it).host }.getOrNull() }
+                            val key = instance?.let(providerRepository::usableApiKey)
+                            val configRevision = providerRepository.config.value.revision
+                            val accountRevision = AutoModelRuntime.accountRevision()
+                            val policy = AutoModelStore.automaticPolicyRevision()
+                            val cost = ai.tama.pricing.ModelCostGuard.observe()
+                            val target = io.github.nanomuse.net.ProviderReach.redactedText(
+                                "$modelId (${targetHost ?: client.name})", listOfNotNull(key), 180,
+                            )
+                            val pixels = requestMessages.flatMap(AttachmentVision::pixelsForReview)
+                            if (pixels.isEmpty()) throw ImageUploadApproval.Blocked()
+                            val previews = pixels.map { ImageUploadApproval.preview(it) ?: throw ImageUploadApproval.Blocked() }
+                            nmImageUpload = ImageUploadApproval.request(nmLoopSession,
+                                context.getString(R.string.nm_image_upload_once, target), previews) {
+                                nmLoopSession == activeSessionId && client === currentProvider && client.model.id == modelId &&
+                                    selected === this@ChatViewModel.currentProvider && entryId == _activeEntryId.value &&
+                                    configRevision == providerRepository.config.value.revision &&
+                                    accountRevision == AutoModelRuntime.accountRevision() &&
+                                    policy == AutoModelStore.automaticPolicyRevision() && cost.isCurrent() && nmOwnClientCurrent(client) &&
+                                    (nmAutoTurn == null || nmAutoActiveChoice?.let(::nmAutoChoiceStillEligible) == true) &&
+                                    (instance == null || providerRepository.usableApiKey(instance) == key)
                             }
                         }
                         nmLastSentRoute = nmRouteFingerprint(currentProvider)
@@ -10268,28 +11539,81 @@ class ChatViewModel(
                         // never a replacement account read after the final eligibility check.
                         nmDispatchAccountVersion = if (tamaV2Test) {
                             nmAutoActiveChoice?.accountVersion ?: nmManualFallback?.accountVersion
+                                ?: nmOwnClients[currentProvider]?.accountVersion
                         } else nmAutoCandidate?.providerId?.let { AutoModelRuntime.accountVersion(it) }
                         nmDispatchAt = android.os.SystemClock.elapsedRealtime()
                         // From here on a provider may have received the request, even on cancellation.
-                        nmDispatchStarted = true
-                        currentProvider.streamMessage(
+                        nmDispatchStarted = nmImageUpload == null // nanoMuse: the visual worker has its own boundary.
+                        nmDispatchedFreeChat = freeChat != null
+                        val nativeVision = if (nmImageUpload != null) { // nanoMuse: includes approved tool and browser captures.
+                            (nmAutoActiveChoice?.visionSelection ?: nmVisionEvidence(
+                                if (nmAutoTurn != null) DiagnosticReport.ImageLane.AUTOMATIC_VISION else DiagnosticReport.ImageLane.NATIVE_VISION,
+                                DiagnosticReport.ImageStage.TRANSPORT, planned.route.profile,
+                            )).copy(stage = DiagnosticReport.ImageStage.OPERATION_APPROVAL,
+                                plannedProfile = DiagnosticReport.LastProfile.valueOf(planned.route.profile.name),
+                                route = DiagnosticReport.ImageRoute.NATIVE_CHAT_VISION, dispatch = DiagnosticReport.ImageDispatch.UNAVAILABLE,
+                                approval = DiagnosticReport.ImageApproval.GRANTED_ONCE,
+                                outcome = DiagnosticReport.ImageOutcome.IN_PROGRESS).also {
+                                    if (nmLoopSession == activeSessionId) _nmImageDiagnostic.value = it
+                                }
+                        } else null
+                        nmApprovedVision = nativeVision
+                        // nanoMuse: carry the original consent to the worker's final dispatch check.
+                        if (nmReplayConsent == null) nmReplayConsent = ai.tama.pricing.ModelCostGuard.captureChatReplayConsent()
+                        val dispatchContext = (freeChat ?: EmptyCoroutineContext) + (nmReplayConsent ?: EmptyCoroutineContext) +
+                            (nmImageUpload?.chatPost ?: EmptyCoroutineContext) // nanoMuse: one approved visual POST.
+                        if (tamaV2Test) sentModel = nmSentModelSnapshot(currentProvider) // nanoMuse
+                        val providerStream = currentProvider.streamMessage(
                             requestMessages,
                             nmSystemPrompt, lastRequestedOutput,
                             tools = requestTools,
                             thinkingLevel = if (currentModelSupportsReasoning) _thinkingLevel.value else ThinkingLevel.OFF,
-                        ).collect { chunk ->
+                        )
+                        val sourceStream = if (dispatchContext == EmptyCoroutineContext) providerStream else providerStream.flowOn(dispatchContext)
+                        // nanoMuse: a textual imitation can have a false success or link before the tag.
+                        // Discard this attempt's text, not previous receipts or real structured events.
+                        val visibleStream = if (tamaV2Test) ai.tama.media.ImageToolStream.filter(sourceStream) {
+                            nmTextToolTranscript = true
+                            if (nmDispatchedFreeChat) nmReceivedFreeChatChunk = true // nanoMuse: filtered content still came from the wire.
+                            nmRewindToolTranscript(allToolBlocks, turnStartBlockIndex, turnTextSb, pendingChunkSb)
+                            currentTextBlockSb = null
+                            turnTextBlockIdx = -1
+                            withContext(Dispatchers.Main) {
+                                if (nmLoopSession == activeSessionId) {
+                                    clearStreamFlushState(assistantId) // nanoMuse: never publish a queued snapshot of the discarded text.
+                                    updateAssistantMessage(assistantId, accumulatedText, true, allToolBlocks)
+                                }
+                            }
+                        }
+                        else sourceStream
+                        visibleStream.collect { chunk ->
+                    if (nmDispatchedFreeChat) nmReceivedFreeChatChunk = true
                     // [T-STALL-DIAG] Mark first byte back from the provider and log
                     // the time-to-first-chunk once per turn.
                     if (firstChunkSeen.compareAndSet(false, true)) {
+                        // nanoMuse: approval alone proves neither dispatch nor receipt.
+                        if (nativeVision != null && nmImageUpload?.chatPost?.passedBoundary == true) {
+                            nmVisionDispatched = true
+                            if (nmLoopSession == activeSessionId) _nmImageDiagnostic.value = nativeVision.copy(
+                                stage = DiagnosticReport.ImageStage.TRANSPORT,
+                                dispatch = DiagnosticReport.ImageDispatch.RESPONSE_RECEIVED,
+                                outcome = DiagnosticReport.ImageOutcome.VISION_DISPATCHED,
+                                effectiveProfile = nativeVision.plannedProfile,
+                            )
+                        }
                         println(
                             "[T-STALL-DIAG] stream FIRST-CHUNK sid=$diagSid turn=$turn " +
                                 "ttfbMs=${android.os.SystemClock.elapsedRealtime() - streamStartMs} " +
                                 "kind=${chunk.javaClass.simpleName}",
                         )
                     }
+                    // nanoMuse: don't show unverified lookup claims, even while streaming.
+                    // Keep provider reasoning for protocol replay and don't intercept structured calls.
+                    val showLookupText = !tamaV2Test || nmBrowserTurn.mayShowModelText(nmRoute.browserReadRequested)
                     when (chunk) {
                         is LLMStreamChunk.ThinkingDelta -> {
                             turnThinking.append(chunk.text)
+                            if (!showLookupText) return@collect
                             // Update thinking block in UI
                             val thinkIdx = allToolBlocks.indexOfFirst { it.kind == "thinking" && it.id == "thinking_$turn" }
                             if (thinkIdx < 0) {
@@ -10307,6 +11631,7 @@ class ChatViewModel(
                             }
                         }
                         is LLMStreamChunk.Text -> {
+                            if (!showLookupText) return@collect // nanoMuse: this answer has no current page-text receipt.
                             // [T-android-readaloud-stop-stale] First actual text of
                             // this reply — stop the previous reply's Read Aloud so
                             // old and new audio don't overlap. Deferred to here
@@ -10638,7 +11963,13 @@ class ChatViewModel(
                         }
                     }
                         }  // end collect
-                        if (tamaV2Test && (turnFinishReason == null ||
+                        if (nmTextToolTranscript) { // nanoMuse: keep complete native calls, not partial pills from the same response.
+                            nmDropUnfinishedTranscriptCalls(allToolBlocks, turnStartBlockIndex, toolCalls)
+                        }
+                        // nanoMuse: a closed, purely textual imitation is a local refusal even
+                        // without a finish marker. It must not cause a resend as an empty drop.
+                        val transcriptOnly = nmTextToolTranscript && toolCalls.isEmpty()
+                        if (tamaV2Test && !transcriptOnly && (turnFinishReason == null ||
                                 (toolCalls.isNotEmpty() && !ai.tama.router.GroupFallback.mayExecuteTools(turnFinishReason)))) {
                             // nanoMuse: do not execute a tool assembled from a dropped, truncated
                             // or refused response. A partial image call also consumes this turn's
@@ -10650,8 +11981,9 @@ class ChatViewModel(
                             if (turnFinishReason == null) throw LLMError.TransientError(message)
                             else throw LLMError.ProviderError(message)
                         }
+                        val nmModelTextPresent = !nmTextToolTranscript && turnTextSb.isNotBlank() // nanoMuse
                         val nmCleanCompletion = ai.tama.router.GroupFallback.completed(
-                            turnFinishReason, turnTextSb.isNotBlank(), toolCalls.isNotEmpty(),
+                            turnFinishReason, nmModelTextPresent, toolCalls.isNotEmpty(),
                         )
                         if (nmTicket != null && (if (tamaV2Test) nmCleanCompletion else turnFinishReason != null)) {
                             val config = providerRepository.config.value
@@ -10673,7 +12005,7 @@ class ChatViewModel(
                         // nanoMuse: a clean tool request is intermediate. Persist only a final,
                         // nonempty answer, and compare against the original DB binding atomically.
                         if (nmFallbackCommit != null && ai.tama.router.GroupFallback.confirmsRoute(
-                                turnFinishReason, turnTextSb.isNotBlank(), toolCalls.isNotEmpty(),
+                                turnFinishReason, nmModelTextPresent, toolCalls.isNotEmpty(),
                             )) withContext(NonCancellable + Dispatchers.Main) {
                             fun routeStillValid(): Boolean {
                                 val live = providerRepository.config.value
@@ -10688,7 +12020,7 @@ class ChatViewModel(
                                     nmRouteFingerprint(currentProvider) == AutoModelStore.historyFingerprint(context, instance) &&
                                     (nmAutoTurn == null || (nmDispatchAccountVersion == AutoModelRuntime.accountVersion(instance.id) &&
                                         nmAutoActiveChoice?.let(::nmAutoChoiceStillEligible) == true)) &&
-                                    (nmManualFallback == null || nmFallbackStillEligible(checkNotNull(nmManualFallback)))
+                                    (nmManualFallback == null || nmFallbackStillEligible(checkNotNull(nmManualFallback), nmRequireFree()))
                             }
                             fun stillSelected() = nmFallbackCommit.shouldRestore(
                                 _activeEntryId.value, _selectedGroupId.value,
@@ -10843,12 +12175,56 @@ class ChatViewModel(
                             continue
                         }
                         val actual = unwrapFlowException(e)
-                        // nanoMuse: changing the cost guard cannot trigger retries or another provider.
-                        if (actual is ai.tama.pricing.ModelCostGuard.Blocked) throw actual
+                        // nanoMuse: a cost refusal is terminal. A recipient refusal for a personal key
+                        // can skip that entry, never retry the same key at a different address.
+                        if (actual is LocalAttachmentVision || actual is ai.tama.pricing.ModelCostGuard.Blocked) throw actual
+                        if (tamaV2Test && generateSequence<Throwable>(e) { it.cause }.any {
+                                it is ImageUploadApproval.Blocked || it is ChatImagePost.AlreadyUsed
+                            }) {
+                            // nanoMuse: even a flow-wrapped local refusal is terminal, not a retry or an HTTP error.
+                            val lane = if (nmAutoTurn != null) DiagnosticReport.ImageLane.AUTOMATIC_VISION
+                                else DiagnosticReport.ImageLane.NATIVE_VISION
+                            throw LocalAttachmentVision(context.getString(R.string.nm_image_permission_needed), nmVisionRefusal(
+                                nmVisionEvidence(lane, DiagnosticReport.ImageStage.OPERATION_APPROVAL, nmRoute.profile)
+                                    .copy(approval = DiagnosticReport.ImageApproval.NOT_GRANTED),
+                                DiagnosticReport.ImageOutcome.OPERATION_NOT_APPROVED,
+                                nmVisionDispatched || nmImageUpload?.chatPost?.passedBoundary == true,
+                            ))
+                        }
+                        // nanoMuse: an uncertain visual POST must not be replayed by chat fallback or backoff.
+                        if (nmImageUpload != null) throw actual
+                        val recipientBlocked = actual is ai.tama.providers.KeyDestinationGuard.Blocked ||
+                            (nmOwnKeyTurn && ai.tama.providers.KeyDestinationGuard.causedByBlock(e))
+                        if (recipientBlocked && !nmOwnKeyTurn) throw actual
+                        val decision = if (nmAutoTurn != null || nmFallbackCommit != null)
+                            ai.tama.router.AutoModelFailure.classify(actual, nmRequestTools.isNotEmpty(),
+                                switchOnAmbiguousAccessDenied = !tamaV2Test, ownKeyTurn = nmOwnKeyTurn,
+                                ownKeyAutomatic = nmOwnKeyTurn && nmAutoTurn != null)
+                        else null
                         if (nmAutoTurn != null && !AutoModelStore.enabled(context)) throw actual
                         val isRateLimit = actual is com.openminis.app.data.model.LLMError.RateLimited
                         // nanoMuse: a token count such as 5000 in a 400 is not an HTTP 500.
                         val reach = (actual as? LLMError)?.nmProviderReach
+                        if (tamaV2Test && nmDispatchStarted && reach?.kind == io.github.nanomuse.net.ProviderReach.Kind.NO_CREDIT) {
+                            nmOwnClients[currentProvider]?.let {
+                                providerRepository.tamaRecordPaymentRefusal(it.providerId, currentProvider.model.id, nmDispatchAccountVersion)
+                            }
+                        }
+                        if (tamaV2Test && nmOwnClients[currentProvider] != null &&
+                            nmLearnZeroSpendLimit(currentProvider, nmDispatchAccountVersion, reach)) {
+                            nmForceFreeRemainder = true
+                        }
+                        // nanoMuse: Manual still never replays scoped chat. Auto can try
+                        // another approved route only before receiving output, and only for
+                        // a classified failure. Cost protection remains on for this turn.
+                        if (nmDispatchedFreeChat) {
+                            if (!ai.tama.router.AutoModelFailure.canSwitchFreeChat(decision,
+                                    nmOwnKeyTurn && nmAutoTurn != null, nmReceivedFreeChatChunk)) throw actual
+                            nmForceFreeRemainder = true
+                            // An alias of the same saved account/model is not an alternate route.
+                            nmAutoCandidate?.let { nmFailedFreeRoutes.add(it.providerId to currentProvider.model.id) }
+                        }
+                        val freeOnlyBlocked = actual is ai.tama.pricing.FreeModelList.Blocked
                         val is5xx = reach?.httpStatus?.let { it in 500..599 } ?: (
                             actual is com.openminis.app.data.model.LLMError.ProviderError &&
                                 Regex("""(?:\[5\d\d\]|\bHTTP\s+5\d\d\b)""", RegexOption.IGNORE_CASE).containsMatchIn(actual.detail)
@@ -10867,17 +12243,20 @@ class ChatViewModel(
                             nmAttempt?.let { rejected ->
                                 val history = preparedMessages ?: applyRequestImageBudget(nmRequestHistory(), preview = true)
                                 TurnRequestPlanner.smallerAfter413(
-                                    rejected, nmCurrentInput, originalAgentTools(), nmProviderPrefix(),
+                                    rejected, nmCurrentInput, nmOriginalsForRequest(), nmProviderPrefix(),
                                 ) { prompt, tools ->
                                     val raw = ContextEstimate.request(history, prompt, tools, imageTokens = BPETokenizer::countImageTokens)
                                     maxOf(raw, contextEstimate.estimate(raw))
-                                }
+                                }?.takeIf { next -> !nmNeedsAttachmentRead() || next.tools.any { it.name == ReadImageTool.NAME } }
                             }
                         } else null
                         // nanoMuse: one server-overflow retry is allowed only after local work
                         // measurably shrinks the same request. No blind resend of identical history.
+                        val ownInputOverflow = nmOwnKeyTurn && !recipientBlocked &&
+                            ai.tama.router.LargerContext.serverRejected(reach?.httpStatus, reach?.originalMessage)
                         var recoveredContext = false
-                        if (smallerProfile == null && !contextOverflowRetried && isContextTooLargeError(actual)) {
+                        if (!nmDispatchedFreeChat && smallerProfile == null && !contextOverflowRetried &&
+                            (if (nmOwnKeyTurn) ownInputOverflow else isContextTooLargeError(actual))) {
                             contextOverflowRetried = true
                             val before = measureRawTokens()
                             prepareContext(force = true)
@@ -10886,11 +12265,13 @@ class ChatViewModel(
                         // nanoMuse: a verified upper bound changes the next request; a short 429
                         // gets one bounded wait. Neither path repeats already executed tools.
                         val outputRetry = ai.tama.net.ProviderRecovery.outputRetry(reach, lastRequestedOutput, outputRetried)
-                        val rateDelay = if (isRateLimit && nmAutoTurn == null)
+                        val switchBeforeRetry = nmOwnKeyTurn && remainingFallbacks.isNotEmpty() &&
+                            ai.tama.router.GroupFallback.canSwitch(decision, sizeRejection)
+                        val rateDelay = if (isRateLimit && nmAutoTurn == null && !switchBeforeRetry)
                             ai.tama.net.ProviderRecovery.rateDelay(reach, rateRetried) else null
-                        if (smallerProfile != null ||
-                            (((isTransient && nmAutoTurn == null) || recoveredContext || outputRetry != null || rateDelay != null) &&
-                                retryAttempt < AUTO_RETRY_DELAYS_SEC.size)) {
+                        if (!nmDispatchedFreeChat && (smallerProfile != null ||
+                            (((isTransient && nmAutoTurn == null && !switchBeforeRetry) || recoveredContext || outputRetry != null || rateDelay != null) &&
+                                retryAttempt < AUTO_RETRY_DELAYS_SEC.size))) {
                             if (smallerProfile != null) {
                                 nmInstall(smallerProfile)
                                 preparedMessages = null // recalculate the context view for this smaller shape
@@ -11005,12 +12386,25 @@ class ChatViewModel(
                         // makes the intent explicit and avoids a one-frame
                         // flash of the stale banner.
                         withContext(Dispatchers.Main) { clearInlineError() }
+                        if (ownInputOverflow && nmAutoTurn == null) {
+                            throw LLMError.ProviderError(context.getString(R.string.nm_own_context_limit))
+                        }
                         if (nmAutoTurn != null) {
+                            // nanoMuse: an explicit server input overflow can retry only on a larger,
+                            // still-approved route, after the existing deterministic reduction failed.
+                            val larger = if (ownInputOverflow) {
+                                val prior = checkNotNull(nmAutoCandidate).entryId
+                                nmAutoLocalBlocks[prior] = context.getString(R.string.nm_auto_reason_context)
+                                val choice = try { nmAutoSelect(null, largerThanWindow = requestBudget.window) }
+                                    catch (_: NoLargerContext) {
+                                        throw LLMError.ProviderError(context.getString(R.string.nm_own_context_limit))
+                                    }
+                                nmAutoTurn.exclude(prior)
+                                choice
+                            } else null
                             // A bug, malformed request, safety refusal or cancellation must not
                             // silently trigger another potentially billable provider.
-                            val decision = ai.tama.router.AutoModelFailure.classify(
-                                actual, nmRequestTools.isNotEmpty(), switchOnAmbiguousAccessDenied = !tamaV2Test,
-                            ) ?: throw actual
+                            if (larger == null && decision == null && !recipientBlocked && !freeOnlyBlocked) throw actual
                             val failed = checkNotNull(nmAutoCandidate)
                             val expectedVersion = nmDispatchAccountVersion
                             // nanoMuse: checking a version and then recording separately permits
@@ -11023,6 +12417,7 @@ class ChatViewModel(
                                     }
                                 ai.tama.router.AutoModelFailure.Decision.UnsupportedTools ->
                                     nmAutoIdentity?.let { AutoModelStore.noteUnsupportedToolsIfCurrent(context, it, expectedVersion) } == true
+                                null -> false
                             } else if (expectedVersion != null && expectedVersion == AutoModelRuntime.accountVersion(failed.providerId)) {
                                 when (decision) {
                                     is ai.tama.router.AutoModelFailure.Decision.Cooldown ->
@@ -11033,10 +12428,19 @@ class ChatViewModel(
                                         nmAutoLocalBlocks[failed.entryId] = context.getString(R.string.nm_auto_reason_capability)
                                         nmAutoTurn.exclude(failed.entryId)
                                     }
+                                    null -> Unit
                                 }
                                 true
                             } else false
-                            if (!recorded) {
+                            if (larger != null) {
+                                // This is local to the request shape, not a provider health verdict.
+                            } else if (recipientBlocked) {
+                                nmAutoLocalBlocks[failed.entryId] = context.getString(R.string.nm_key_destination_blocked)
+                                nmAutoTurn.exclude(failed.entryId)
+                            } else if (freeOnlyBlocked) {
+                                nmAutoLocalBlocks[failed.entryId] = context.getString(R.string.nm_free_chat_choose)
+                                nmAutoTurn.exclude(failed.entryId)
+                            } else if (!recorded) {
                                 // Never transfer an old in-flight error to a replacement account.
                                 nmAutoLocalBlocks[failed.entryId] = context.getString(R.string.nm_auto_reason_consent)
                                 nmAutoTurn.exclude(failed.entryId)
@@ -11061,7 +12465,7 @@ class ChatViewModel(
                             lastFlushedLen = 0
                             lastFileToolInputMs = 0L
                             lastOtherToolInputMs = 0L
-                            nmAutoActivate(nmAutoSelect(null))
+                            nmAutoActivate(larger ?: nmAutoSelect(null), largerWindow = larger != null)
                             preparedMessages = null
                             pendingOutput = null
                             outputRetried = false
@@ -11075,10 +12479,7 @@ class ChatViewModel(
                         val shouldFallback = if (nmFallbackCommit != null) {
                             // nanoMuse: even the "always" strategy must not forward a generic
                             // 403, malformed request, safety refusal or cancellation.
-                            ai.tama.router.GroupFallback.canSwitch(
-                                ai.tama.router.AutoModelFailure.classify(actual, nmRequestTools.isNotEmpty(),
-                                    switchOnAmbiguousAccessDenied = false), sizeRejection,
-                            )
+                            recipientBlocked || freeOnlyBlocked || ai.tama.router.GroupFallback.canSwitch(decision, sizeRejection)
                         } else !sizeRejection && (isRateLimit || is5xx ||
                             fallbackStrategy == com.openminis.app.data.model.FallbackStrategy.always)
                         if (nmFallbackCommit != null && this@ChatViewModel.currentProvider !== currentProvider) throw actual
@@ -11090,13 +12491,18 @@ class ChatViewModel(
                             var eligible: FallbackCandidate? = null
                             while (eligible == null && remainingFallbacks.isNotEmpty()) {
                                 val candidate = remainingFallbacks.removeAt(0)
-                                if (nmFallbackStillEligible(candidate)) eligible = candidate
+                                if (nmFallbackStillEligible(candidate, nmRequireFree())) eligible = candidate
                             }
                             eligible
                         }
                         val next = nextCandidate?.provider
                         if (next != null && nextCandidate != null) {
-                            val reason = if (nmFallbackCommit != null) context.getString(when {
+                            val reason = if (nmOwnKeyTurn) when {
+                                recipientBlocked -> context.getString(R.string.nm_key_destination_blocked)
+                                freeOnlyBlocked -> context.getString(R.string.nm_free_chat_choose)
+                                decision is ai.tama.router.AutoModelFailure.Decision.Cooldown -> nmAutoFailureReason(decision.reason)
+                                else -> context.getString(R.string.nm_auto_reason_capability)
+                            } else if (nmFallbackCommit != null) context.getString(when {
                                 reach?.kind == io.github.nanomuse.net.ProviderReach.Kind.QUOTA -> R.string.nm_auto_failure_quota
                                 isRateLimit -> R.string.nm_auto_failure_rate
                                 is5xx -> R.string.nm_auto_failure_server
@@ -11187,7 +12593,7 @@ class ChatViewModel(
                             if (nmFallbackCommit != null) withContext(Dispatchers.Main) {
                                 if (nmLoopSession != realSessionId.ifEmpty { sessionId } ||
                                     this@ChatViewModel.currentProvider !== fromClient || currentProvider !== fromClient ||
-                                    _activeEntryId.value != fromEntryId || !nmFallbackStillEligible(nextCandidate)) {
+                                    _activeEntryId.value != fromEntryId || !nmFallbackStillEligible(nextCandidate, nmRequireFree())) {
                                     throw LLMError.ProviderError(context.getString(R.string.nm_auto_disabled_during_turn))
                                 }
                                 installFallback()
@@ -11195,14 +12601,15 @@ class ChatViewModel(
                             val infoText = if (nmFallbackCommit != null) context.getString(
                                 R.string.nm_group_switch_attempt, fallbackReasons.last(), currentProvider.model.displayName,
                             ) else fallbackReasons.joinToString("\n") + "\n🔄 Switched to ${currentProvider.model.displayName}"
-                            allToolBlocks.removeAll { it.kind == "info" }
-                            allToolBlocks.add(0, AssistantBlock(
-                                id = "fallback_info_$turn",
-                                kind = "info",
-                                content = infoText,
-                                toolTitle = if (nmFallbackCommit != null) context.getString(R.string.nm_group_switch_title) else "Switched model",
-                                toolStatus = ToolBlockStatus.SUCCESS,
-                            ))
+                            turnStartBlockIndex = nmInstallFallbackNotice( // nanoMuse: keep the Test write boundary after the fallback notice.
+                                allToolBlocks, turnStartBlockIndex, AssistantBlock(
+                                    id = "fallback_info_$turn",
+                                    kind = "info",
+                                    content = infoText,
+                                    toolTitle = if (nmFallbackCommit != null) context.getString(R.string.nm_group_switch_title) else "Switched model",
+                                    toolStatus = ToolBlockStatus.SUCCESS,
+                                ), parallelTest = tamaV2Test,
+                            )
                             // [T-android-fallback-text-rewind] Same as the retry-
                             // rollback path above: preserve this turn's streamed text
                             // (`turnTextSb`) on screen while we switch providers.
@@ -11211,7 +12618,19 @@ class ChatViewModel(
                             // provider streams into a fresh `turnTextSb` (reset just
                             // below) and re-publishes `accumulatedText + newTurnText`.
                             withContext(Dispatchers.Main) {
-                                updateAssistantMessage(assistantId, accumulatedText + turnTextSb.toString(), true, allToolBlocks)
+                                // nanoMuse: the Test never carries unconfirmed text to the next route.
+                                if (tamaV2Test) clearStreamFlushState(assistantId)
+                                val visibleText = if (tamaV2Test) accumulatedText else accumulatedText + turnTextSb.toString()
+                                updateAssistantMessage(assistantId, visibleText, true, allToolBlocks)
+                            }
+                            if (tamaV2Test) { // nanoMuse: in-flight ids and quoted chunks belong to the failed stream.
+                                dedupeStartCounts.clear()
+                                dedupeCompleteCounts.clear()
+                                inFlightRenamedId.clear()
+                                toolInputChunkRings.clear()
+                                pendingChunkSb.setLength(0)
+                                lastUiUpdateMs = 0L
+                                lastFlushedLen = 0
                             }
                             // Reset turn state for retry with new provider
                             turnTextSb.setLength(0)
@@ -11230,6 +12649,7 @@ class ChatViewModel(
                             // skipped (disabled / not logged in / hidden) so the
                             // user can see why fallback never reached them —
                             // mirrors iOS streamWithGroupFallback exhausted path.
+                            if (shouldFallback && nmOwnKeyTurn) throw actual
                             if (shouldFallback && tamaV2Test) {
                                 // nanoMuse: do not mix raw provider text or untranslated member
                                 // states into the chat. Preserve the original diagnostic on the error.
@@ -11253,6 +12673,20 @@ class ChatViewModel(
                             throw actual  // re-throw unwrapped, all fallbacks exhausted
                         }
                     } finally {
+                        // nanoMuse: record a boundary without claiming a response on failure or Stop.
+                        val passed = nmImageUpload?.chatPost?.passedBoundary == true
+                        if (passed) {
+                            nmVisionDispatched = true
+                            nmDispatchStarted = true
+                        }
+                        nmApprovedVision?.takeIf { nmLoopSession == activeSessionId }?.let { approved ->
+                            _nmImageDiagnostic.compareAndSet(approved, if (passed) approved.copy(
+                                stage = DiagnosticReport.ImageStage.TRANSPORT,
+                                dispatch = DiagnosticReport.ImageDispatch.BOUNDARY_PASSED,
+                                outcome = DiagnosticReport.ImageOutcome.VISION_DISPATCHED,
+                            ) else approved.copy(dispatch = DiagnosticReport.ImageDispatch.NOT_SENT))
+                        }
+                        nmImageUpload?.close()
                         nmTicket?.let { ticket ->
                             if (nmDispatchStarted) AutoModelRuntime.health.finish(ticket, nmMeasuredInput, nmMeasuredOutput)
                             else AutoModelRuntime.health.cancelBeforeDispatch(ticket)
@@ -11267,10 +12701,43 @@ class ChatViewModel(
             // turn boundary. After this point everything is plain String
             // semantics — `turnText` participates in cross-turn accumulation
             // and gets persisted into agentHistory below.
-            val turnText = turnTextSb.toString()
+            // nanoMuse: use real browser receipts when text is missing or navigation
+            // did not supply evidence. Never claim the next model consumed a result.
+            val modelText = turnTextSb.toString()
+            val localToolTranscript = nmTextToolTranscript && toolCalls.isEmpty() // nanoMuse: never turn XML into calls.
+            val browserReport = if (!localToolTranscript && tamaV2Test && toolCalls.isEmpty())
+                nmBrowserTurn.terminal(modelText, turnFinishReason, nmRoute.browserReadRequested) else null
+            val turnText = if (browserReport != null) {
+                val title = context.getString(when (browserReport.kind) {
+                    BrowserFollowThrough.Kind.NOT_CONSULTED -> R.string.nm_browser_not_consulted
+                    BrowserFollowThrough.Kind.OPENED_WITHOUT_TEXT -> R.string.nm_browser_opened_without_text
+                    BrowserFollowThrough.Kind.NAVIGATION_FAILED -> R.string.nm_browser_navigation_failed
+                    BrowserFollowThrough.Kind.EXTRACTION_FAILED -> R.string.nm_browser_extraction_failed
+                    BrowserFollowThrough.Kind.EXTRACTED -> R.string.memory_section_tool_result
+                })
+                val text = if (browserReport.detail.isBlank()) title
+                    else "$title\n\n${BrowserFollowThrough.excerpt(browserReport.detail)}"
+                for (i in allToolBlocks.lastIndex downTo turnStartBlockIndex) {
+                    if (allToolBlocks[i].isText) allToolBlocks.removeAt(i)
+                }
+                allToolBlocks.add(AssistantBlock("browser_report_$turn", "text", text))
+                AppLogger.info(TAG_STREAM, "browser terminal report=${browserReport.kind}")
+                text
+            } else if (localToolTranscript) { // nanoMuse: this message is local, not a model success or a command suggestion.
+                context.getString(R.string.nm_image_raw_tool_text).also { notice ->
+                    allToolBlocks.add(AssistantBlock("tool_transcript_$turn", "text", notice))
+                    if (nmLoopSession == activeSessionId) _nmDiagnosticFailure.value = ai.tama.diagnostics.DiagnosticReport.Failure(
+                        ai.tama.diagnostics.DiagnosticReport.FailureKind.TOOL_CALL_AS_TEXT, null,
+                    )
+                }
+            } else modelText
             // Accumulate text across turns
+            if ((browserReport != null || localToolTranscript) && accumulatedText.isNotBlank()) accumulatedText += "\n\n"
             accumulatedText += turnText
 
+            val completedOwnKeyReply = nmOwnKeyTurn && ai.tama.router.GroupFallback.completed(
+                turnFinishReason, !nmTextToolTranscript && modelText.isNotBlank(), toolCalls.any { it.second.isNotBlank() }, // nanoMuse
+            )
             // Build assistant contentParts for history
             val assistantParts = mutableListOf<AgentContentPart>()
             if (turnText.isNotEmpty()) {
@@ -11298,8 +12765,8 @@ class ChatViewModel(
                 content = turnText,
                 contentParts = assistantParts,
                 reasoningContent = turnReasoningContent,
-                originModelId = currentProvider.model.id,
-                originProviderInstanceId = providerRepository.config.value.modelEntries
+                originModelId = sentModel?.modelId ?: currentProvider.model.id, // nanoMuse
+                originProviderInstanceId = if (tamaV2Test) sentModel?.providerInstanceId else providerRepository.config.value.modelEntries
                     .find { it.id == _activeEntryId.value && it.model.id == currentProvider.model.id }
                     ?.takeIf { this@ChatViewModel.currentProvider === currentProvider }
                     ?.providerInstanceId,
@@ -11329,7 +12796,14 @@ class ChatViewModel(
                 }
                 val turnParts = buildTurnParts(allToolBlocks, turnStartBlockIndex, toolInputMap)
                 val blockMeta = allToolBlocks.filter { it.kind == "tool_use" }.associateBy { it.id }
-                val terminalAssistantId = persistAssistantTurn(turnParts, lastUsage, turnReasoningContent, blockMeta, nmLastSentRoute) // nanoMuse: identify the saved final row.
+                val terminalAssistantId = persistAssistantTurn(assistantId, turnParts, lastUsage, turnReasoningContent,
+                    blockMeta, nmLastSentRoute, completedOwnKeyReply, sentModel) // nanoMuse: identify the saved final row.
+                if (localToolTranscript) { // nanoMuse: not a model answer, empty-model retry, or resumable drop.
+                    handledLocally = true
+                    onTerminalFailure()
+                    loopExitedNormally = true
+                    break
+                }
                 // [T-error-persist-android] Empty-response hint: the model ended a
                 // turn (finish=stop/end_turn) with no visible text anywhere in the
                 // reply and no tool blocks — the user just sees a blank bubble.
@@ -11337,7 +12811,10 @@ class ChatViewModel(
                 // compaction; otherwise suggest retry/switch. setInlineError
                 // attaches + persists onto the (empty) assistant row so the hint
                 // survives a reload too.
-                val hasVisibleContent = accumulatedText.isNotBlank() ||
+                val hasVisibleContent = if (tamaV2Test && nmInspectionCalled) {
+                    // nanoMuse: a tool pill or preamble isn't a final response. Keep intentional image-only results.
+                    turnText.isNotBlank() || nmSavedImage
+                } else accumulatedText.isNotBlank() ||
                     allToolBlocks.any { it.kind == "tool_use" || (it.kind == "text" && it.content.isNotBlank()) }
 
                 // [T-android-silent-stream-drop] A turn's stopReason comes ONLY
@@ -11385,7 +12862,8 @@ class ChatViewModel(
                 // empty-turn path below is designed to recover; treat it as
                 // "clean" for that purpose exactly as before.
                 val finishedCleanly = turnFinishReason == null ||
-                    turnFinishReason == "stop" || turnFinishReason == "end_turn"
+                    turnFinishReason == "stop" || turnFinishReason == "end_turn" ||
+                    (tamaV2Test && turnFinishReason == "completed")
                 if (!hasVisibleContent && finishedCleanly) {
                     // [T-android-empty-after-toolresult-reminder] Special case: the
                     // server returned an empty turn right after a tool result. The
@@ -11442,7 +12920,13 @@ class ChatViewModel(
                 }
                 // Auto-title after first exchange
                 if (turn == 0) generateSessionTitleIfNeeded()
-                onTerminalAssistantSaved(terminalAssistantId, turnFinishReason) // nanoMuse: only after this loop's final write.
+                // nanoMuse: a local receipt is not a completed model synthesis.
+                if (browserReport != null) {
+                    handledLocally = true
+                    onTerminalFailure()
+                } else {
+                    onTerminalAssistantSaved(terminalAssistantId, turnFinishReason) // nanoMuse: only after this loop's final write.
+                }
                 loopExitedNormally = true
                 break
             }
@@ -11470,6 +12954,11 @@ class ChatViewModel(
             }
 
             // nanoMuse: execute the same tool sequence in a separate coroutine method.
+            if (tamaV2Test) { // nanoMuse: even a rejected tool call is not a final answer.
+                if (toolCalls.any { it.second != "browser_use" }) nmBrowserTurn.otherWork()
+                if (toolCalls.any { it.second == "browser_use" || it.second == ReadImageTool.NAME }) nmInspectionCalled = true
+            }
+            val nativeVisionForRequest = if (tamaV2Test) currentProvider.model.hasImageInput else currentModelHasNativeVision
             val resultParts = nmDispatchToolCalls(
                 toolCalls = toolCalls,
                 nmRequestTools = nmRequestTools,
@@ -11482,6 +12971,22 @@ class ChatViewModel(
                 turn = turn,
                 petRunGeneration = petRunGeneration,
                 onToolDispatched = { nmUsedTools = true },
+                freeImageOnly = nmRequireFree(),
+                nativeVision = nativeVisionForRequest,
+                auxiliaryRead = nmAuxiliaryRead,
+                visionFreeOnly = ::nmVisionFreeOnly,
+                owningSession = nmLoopSession,
+                onToolReturned = { name, args, result ->
+                    if (tamaV2Test) {
+                        when (name) {
+                            "browser_use" -> nmBrowserTurn.record(BrowserActionInput.parse(args.toString())?.action, result)
+                            ReadImageTool.NAME -> if (!nativeVisionForRequest) nmVisionReceiptSeen = true
+                            ai.tama.tools.ImageGenerationTool.NAME -> if (result.success &&
+                                ai.tama.media.ImageToolPresentation.generatedMarkdown(result.imageFilePath) != null) nmSavedImage = true
+                        }
+                    }
+                    Unit
+                },
             )
 
             // Update UI with tool statuses. Mark as awaiting the next model
@@ -11500,7 +13005,8 @@ class ChatViewModel(
             // assistant entry — compact-marker boundary resolution depends on it.
             val turnParts = buildTurnParts(allToolBlocks, turnStartBlockIndex, toolInputMap)
             val blockMeta = allToolBlocks.filter { it.kind == "tool_use" }.associateBy { it.id }
-            val assistantDbId = persistAssistantTurn(turnParts, lastUsage, turnReasoningContent, blockMeta, nmLastSentRoute)
+            val assistantDbId = persistAssistantTurn(assistantId, turnParts, lastUsage, turnReasoningContent,
+                blockMeta, nmLastSentRoute, completedOwnKeyReply, sentModel) // nanoMuse
             if (assistantDbId != null) {
                 val lastIdx = agentHistory.indexOfLast { it.role == LLMMessage.Role.ASSISTANT && it.dbMessageId == null }
                 if (lastIdx >= 0) {
@@ -11574,27 +13080,39 @@ class ChatViewModel(
                     if (imageShortcut != null) {
                         // The queued user row is already saved and credited. Finish it
                         // locally rather than issuing a model request for that row.
-                        nmRunImageShortcut(activeSessionId, imageShortcut) { reply ->
+                        nmRunImageShortcut(nmLoopSession, imageShortcut) { reply ->
                             if (!reply.success) onTerminalFailure()
                             withContext(Dispatchers.Main) {
                                 _messages.value = _messages.value.filterNot { it.id == handled.newAssistantId }
-                                nmAppendAssistantLine(activeSessionId, reply.text)
+                                if (activeSessionId == nmLoopSession) nmAppendAssistantLine(nmLoopSession, reply.text)
                             }
                         }
-                        completedImageShortcut = true
+                        handledLocally = true
                         loopExitedNormally = true
                         break
                     }
                     // nanoMuse: a queued interruption is a new user turn, not the old
                     // prompt under a new bubble. Keep continuity and classify its content.
                     nmPreviousRoute = SessionState(nmRoute.profile, nmRoute.hints, nmUsedTools)
-                    nmRoute = nmRouteLatest()
+                    nmConfiguredProfile = _nmProfileOverride.value
+                    nmRoute = nmRouteLatest(preferTextCode = nmOwnKeyTurn, configuredProfile = nmConfiguredProfile)
+                    nmVisionDispatched = false
+                    if (tamaV2Test && nmLoopSession == activeSessionId) nmClearImageDiagnostic()
+                    nmReplayConsent = ai.tama.pricing.ModelCostGuard.captureChatReplayConsent() // nanoMuse: new submitted turn.
                     nmCurrentInput = nmCapturePromptInput()
                     nmUsedTools = false
+                    nmBrowserTurn = BrowserFollowThrough.Turn() // nanoMuse: do not attribute prior work to a queued user turn.
+                    nmAuxiliaryRead = nmAttachmentReads.forRequest(nmLatestUserRequest()?.dbMessageId)
+                    nmInspectionCalled = false
+                    nmVisionReceiptSeen = false
+                    nmSavedImage = false
+                    if (tamaV2Test) didInjectEmptyToolReminder = false
                     nmImageGuard.newTurn(handled.explicitImageRequest)
                     nmWarnedWithoutTools = false
                     nmAutoTurn?.reset()
                     nmAutoLocalBlocks.clear()
+                    nmFailedFreeRoutes.clear()
+                    nmAutoRecheckedAccounts.clear()
                     nmAutoNewUserTurn = true
                     preparedMessages = null
                     // Switch loop-scope state to the new bubble. Subsequent
@@ -11637,7 +13155,32 @@ class ChatViewModel(
         } else {
             AppLogger.info(TAG_STREAM, "runAgentLoop EXIT (loop body ended naturally)")
         }
-        return completedImageShortcut
+        return handledLocally
+        } catch (blocked: LocalAttachmentVision) {
+            // nanoMuse: save a local refusal on its own row. Do not attach the
+            // failure to the last (possibly unrelated) saved assistant message.
+            onTerminalFailure()
+            kotlin.coroutines.coroutineContext.ensureActive()
+            if (nmLoopSession != activeSessionId) throw CancellationException("Chat changed before a local reply was saved")
+            val text = blocked.explanation
+            val parts = listOf(AgentContentPart.Text(text))
+            val row = chatRepository.appendMessage(nmLoopSession, "assistant", buildAssistantPartsJson(parts, emptyMap()))
+            withContext(Dispatchers.Main) {
+                if (activeSessionId != nmLoopSession) return@withContext
+                agentHistory.add(LLMMessage(LLMMessage.Role.ASSISTANT, text, contentParts = parts, dbMessageId = row.id))
+                _nmImageEligibility.value = blocked.eligibility
+                _nmImageDiagnostic.value = blocked.evidence
+                _nmDiagnosticFailure.value = ai.tama.diagnostics.DiagnosticReport.Failure(
+                    if (blocked.costBlocked) ai.tama.diagnostics.DiagnosticReport.FailureKind.VISION_COST_UNVERIFIED
+                    else ai.tama.diagnostics.DiagnosticReport.FailureKind.VISION_UNAVAILABLE,
+                    null,
+                )
+                allToolBlocks.add(AssistantBlock("vision_blocked_$assistantId", "text", text))
+                val visible = if (accumulatedText.isBlank()) text else "$accumulatedText\n\n$text"
+                updateAssistantMessage(assistantId, visible, false, allToolBlocks)
+                _canResume.value = false
+            }
+            return true // nanoMuse: local explanation, not a continuation response.
         } finally {
             // nanoMuse: rollback also runs on cancellation. Compare and restore on the
             // UI dispatcher so a later selection/session cannot be overwritten between them.
@@ -11711,6 +13254,11 @@ class ChatViewModel(
         toolBlocks: MutableList<AssistantBlock>,
         assistantId: String,
         currentText: String,
+        freeImageOnly: Boolean,
+        nativeVision: Boolean,
+        auxiliaryRead: AttachmentVision.ReadAttempt,
+        visionFreeOnly: () -> Boolean,
+        owningSession: String,
     ): ToolExecutionResult {
         // T330: tri-state permission gating moved into the offload IPC
         // handler (OffloadGate). The CLIs land there whether the LLM
@@ -11749,11 +13297,12 @@ class ChatViewModel(
             // these, the tool consults the global last-writer-wins
             // bindMounts map and would surface another session's
             // /var/minis/{workspace,attachments,offloads,browser} files.
-            ReadImageTool.NAME -> executeReadImageTool(argsJson)
+            ReadImageTool.NAME -> executeReadImageTool(argsJson, nativeVision, auxiliaryRead, visionFreeOnly, owningSession) // nanoMuse
             ai.tama.tools.ImageGenerationTool.NAME ->
-                ai.tama.tools.ImageGenerationTool.execute(argsJson, activeSessionId, context)
+                ai.tama.tools.ImageGenerationTool.execute(argsJson, activeSessionId, context, ownKeyChat = nmOwnKeyImageRequest(),
+                    freeOnly = freeImageOnly, chatFreeOnly = nmFreeImageOnly())
             "shell_execute" -> executeShellCommand(argsJson, toolId, toolBlocks, assistantId, currentText)
-            "browser_use" -> executeBrowserUseTool(argsJson)
+            "browser_use" -> executeBrowserUseTool(argsJson, owningSession) // nanoMuse
             "memory_write" -> executeMemoryWriteTool(argsJson)
             "memory_get" -> executeMemoryGetTool(argsJson)
             else -> ToolExecutionResult("Unknown tool: $name", false)
@@ -11770,6 +13319,7 @@ class ChatViewModel(
      * model to call read_image — closing the loop with executeReadImageTool.
      */
     private fun visionPlaceholderFor(path: String?): String? {
+        if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") return null // nanoMuse: project at dispatch.
         if (currentModelHasNativeVision) return null
         if (!com.openminis.app.tools.VisionGroupResolver.isConfigured(providerRepository, context)) return null
         return com.openminis.app.tools.VisionGroupResolver.noVisionImagePlaceholder(path)
@@ -11791,8 +13341,28 @@ class ChatViewModel(
      * still shows the image the user's model "read". Mirrors iOS
      * AIChatViewModel+ConcurrentTools read_image branch.
      */
-    private suspend fun executeReadImageTool(argsJson: String): ToolExecutionResult {
-        val base = ReadImageTool.execute(argsJson, activeSessionId, context)
+    private suspend fun executeReadImageTool(
+        argsJson: String,
+        nativeVision: Boolean,
+        auxiliaryRead: AttachmentVision.ReadAttempt,
+        visionFreeOnly: () -> Boolean,
+        owningSession: String,
+    ): ToolExecutionResult {
+        val parallel = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test"
+        // nanoMuse: do not even open a local attachment for an ineligible auxiliary call.
+        if (parallel && !nativeVision) {
+            val access = VisionGroupResolver.attachmentAccess(providerRepository, context,
+                visionFreeOnly())
+            if (access != VisionGroupResolver.Access.READY) {
+                val reason = context.getString(if (access == VisionGroupResolver.Access.COST_BLOCKED)
+                    R.string.nm_model_cost_blocked else R.string.nm_vision_attachment_route)
+                return ToolExecutionResult(reason, false)
+            }
+            if (auxiliaryRead.consumed) {
+                return ToolExecutionResult(context.getString(R.string.nm_vision_attachment_attempt), false)
+            }
+        }
+        val base = ReadImageTool.execute(argsJson, if (parallel) owningSession else activeSessionId, context)
         // [T-android-vision-group / GH#182] Optional caller instruction focusing
         // what to learn from the image.
         val customPrompt = try {
@@ -11800,7 +13370,7 @@ class ChatViewModel(
         } catch (_: Exception) { null }
         // Failed decode / missing file → unchanged.
         if (!base.success || base.imageData == null) return base
-        if (currentModelHasNativeVision) {
+        if (nativeVision) {
             // The model sees the pixels itself; a prompt adds no routing here, but
             // echo it as context so the tool block reflects the model's intent.
             return if (customPrompt != null) {
@@ -11808,6 +13378,8 @@ class ChatViewModel(
             } else base
         }
 
+        // nanoMuse: only one auxiliary attempt, even if the model changes its args or path.
+        if (parallel && !auxiliaryRead.take()) return ToolExecutionResult("Vision Group retry blocked.", false)
         val bytes = base.imageData
         val mime = base.imageMimeType ?: "image/jpeg"
         val result = com.openminis.app.tools.VisionGroupResolver.describe(
@@ -11817,6 +13389,9 @@ class ChatViewModel(
             mimeType = mime,
             seed = kotlin.math.abs(argsJson.hashCode()),
             customPrompt = customPrompt,
+            nmFreeOnly = visionFreeOnly, // nanoMuse
+            nmStillOwned = { activeSessionId == owningSession },
+            nmSessionId = owningSession, // nanoMuse: only this chat can approve the visual operation.
             // [T-vision-group-attribution / GH#182] iOS rewrites the tool block's
             // live content here so the card names the model as it works. Android
             // has no equivalent channel — no tool streams partial output to its
@@ -11845,13 +13420,15 @@ class ChatViewModel(
             is com.openminis.app.tools.VisionGroupResolver.VisionResult.Failure ->
                 com.openminis.app.tools.VisionGroupResolver.failureText(result.reason)
         }
-        // Deliberately still success=true even on describe failure: an errored
-        // tool result tends to make models retry in a loop, whereas this lets the
-        // model plainly tell the user the image couldn't be analyzed.
+        // nanoMuse: opening the file is not a successful interpretation.
+        // Normal Android retains the upstream failure-as-text behavior.
+        val failed = parallel && result is VisionGroupResolver.VisionResult.Failure
         return base.copy(
-            output = base.output + "\n\n" + framed,
+            output = base.output + "\n\n" + framed + if (failed) "\nDo not retry this vision request automatically." else "",
+            success = !failed,
             imageData = null,
             imageMimeType = null,
+            timedOut = (result as? VisionGroupResolver.VisionResult.Failure)?.timedOut == true,
         )
     }
 
@@ -12097,7 +13674,7 @@ class ChatViewModel(
         }
     }
 
-    private suspend fun executeBrowserUseTool(argsJson: String): ToolExecutionResult {
+    private suspend fun executeBrowserUseTool(argsJson: String, owningSession: String): ToolExecutionResult {
         val input = BrowserActionInput.parse(argsJson)
             ?: return ToolExecutionResult("Error: Invalid browser_use input", false)
         // nanoMuse: hand_over — the page needs the person; the browser goes to them and the call waits for Done.
@@ -12105,8 +13682,14 @@ class ChatViewModel(
             return nmBrowserHandOver(input, argsJson)
         }
 
+        val parallel = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test"
         return try {
             val result = browserTabPool.execute(input)
+            if (parallel) { // nanoMuse: do not send artifacts or open UI for a replaced chat.
+                kotlin.coroutines.coroutineContext.ensureActive()
+                if (owningSession != activeSessionId) throw CancellationException("Chat changed while using the browser")
+            }
+            val artifactSession = if (parallel) owningSession else activeSessionId
             val toolTitle = try {
                 JSONObject(argsJson).optString("tool_title", "browser_use")
             } catch (_: Exception) { "browser_use" }
@@ -12115,16 +13698,24 @@ class ChatViewModel(
                 withContext(Dispatchers.Main) { openBrowserSheetForUrl(result.pageURL ?: "") }
             }
 
-            var output = result.text
-            var persistentImagePath: String? = result.imageFilePath
+            // nanoMuse: a screenshot in the UI is not a model-visible extraction.
+            var output = if (parallel) BrowserFollowThrough.modelOutput(input.action, result) else result.text
+            var persistentImagePath = result.imageFilePath.takeUnless {
+                // nanoMuse: auto-snapshots stay UI-only; an explicit capture needs a saved receipt.
+                parallel && input.action == com.openminis.app.browser.BrowserAction.SCREENSHOT
+            }
             var inferenceBytes: ByteArray? = null
+            var published = result.success
+            fun saveArtifact(name: String, bytes: ByteArray): java.io.File? = if (parallel) {
+                BrowserArtifactStore.publish(context.filesDir, artifactSession, name, bytes)
+            } else persistBrowserArtifact(name, bytes, artifactSession)?.let { java.io.File(it) }
 
             // Persist browser screenshots to /var/minis/browser/<session>/ so the
             // agent can reference them via minis:// in subsequent tool calls
             // (mirrors iOS AIChatViewModel case "browser_use").
             val base64 = result.base64Image
             var linuxImagePath: String? = null
-            if (base64 != null) {
+            if (base64 != null && (!parallel || result.success)) {
                 val raw = try {
                     android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
                 } catch (_: Exception) { null }
@@ -12133,39 +13724,62 @@ class ChatViewModel(
                     // long edge across attachments / browser / read_image.
                     inferenceBytes = resizeJpegToMaxEdge(raw, 2000) ?: raw
                     val filename = "screenshot_${System.currentTimeMillis() / 1000}.jpg"
-                    val persistPath = persistBrowserArtifact(filename, raw)
-                    if (persistPath != null) {
-                        persistentImagePath = persistPath
-                        linuxImagePath = "/var/minis/browser/$filename"
+                    val stored = saveArtifact(filename, raw)
+                    if (stored != null) {
+                        persistentImagePath = stored.absolutePath
+                        linuxImagePath = "/var/minis/browser/${stored.name}"
                         linuxPathToMinisURL(linuxImagePath)?.let {
                             output = "$output\nminis_url: $it"
                         }
+                    } else if (parallel) {
+                        inferenceBytes = null
                     }
                 }
+            }
+
+            if (parallel && result.success && input.action == com.openminis.app.browser.BrowserAction.SCREENSHOT && linuxImagePath == null) {
+                published = false
+                output = context.getString(R.string.nm_browser_artifact_write_failed)
             }
 
             // Persist fetched files (fetch action) and append minis_url
             val fetchData = result.fetchedFileData
             val fetchName = result.fetchedFileName
-            if (fetchData != null && fetchName != null) {
-                persistBrowserArtifact(fetchName, fetchData)
-                linuxPathToMinisURL("/var/minis/browser/$fetchName")?.let {
-                    output = "$output\nminis_url: $it"
+            if (parallel && input.action == com.openminis.app.browser.BrowserAction.FETCH && result.success) {
+                val stored = if (fetchName != null && fetchData != null) saveArtifact(fetchName, fetchData) else null
+                if (stored == null) {
+                    published = false
+                    output = context.getString(R.string.nm_browser_artifact_write_failed)
+                } else {
+                    output = result.text.replace("  Filename: $fetchName", "  Filename: ${stored.name}") +
+                        "\nminis_url: ${checkNotNull(linuxPathToMinisURL("/var/minis/browser/${stored.name}"))}"
                 }
+            } else if (!parallel && fetchData != null && fetchName != null) {
+                persistBrowserArtifact(fetchName, fetchData, artifactSession)
+                linuxPathToMinisURL("/var/minis/browser/$fetchName")?.let { output = "$output\nminis_url: $it" }
             }
 
+            if (parallel) { // nanoMuse: disk work must not publish into a chat that was stopped or replaced.
+                kotlin.coroutines.coroutineContext.ensureActive()
+                if (owningSession != activeSessionId) throw CancellationException("Chat changed while saving a browser artifact")
+            }
             ToolExecutionResult(
                 output = output,
-                success = result.success,
+                success = published,
                 imageData = inferenceBytes,
                 imageMimeType = if (inferenceBytes != null) "image/jpeg" else null,
                 toolTitle = toolTitle,
                 pageURL = result.pageURL,
                 imageFilePath = persistentImagePath,
                 imageLinuxPath = linuxImagePath,
+                timedOut = parallel && result.timedOut, // nanoMuse
+                browserTabId = result.tabId.takeIf { parallel },
+                browserReadText = result.readableText.takeIf { parallel },
             )
         } catch (e: Exception) {
-            ToolExecutionResult("Error: ${e.message}", false)
+            val test = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test"
+            if (test && e is CancellationException) throw e // nanoMuse: Stop is not a browser failure.
+            ToolExecutionResult(if (test) "The browser action failed." else "Error: ${e.message}", false)
         }
     }
 
@@ -12175,8 +13789,8 @@ class ChatViewModel(
      * read it back via file_read / file_write / minis:// URLs.
      * Returns the host absolute path on success, null otherwise.
      */
-    private fun persistBrowserArtifact(filename: String, data: ByteArray): String? {
-        val sid = activeSessionId.takeIf { it.isNotEmpty() } ?: return null
+    private fun persistBrowserArtifact(filename: String, data: ByteArray, owner: String): String? {
+        val sid = owner.takeIf { it.isNotEmpty() } ?: return null
         return try {
             val dir = java.io.File(context.filesDir, "minis-sessions/$sid/browser").apply { mkdirs() }
             val file = java.io.File(dir, filename)
@@ -12545,7 +14159,9 @@ class ChatViewModel(
         parts: List<AgentContentPart>,
         toolBlockMeta: Map<String, AssistantBlock>,
         routeFingerprint: String? = null,
+        completedOwnKeyReply: Boolean = false,
     ): String = buildString {
+        val completionField = if (completedOwnKeyReply) ",\"_tamaReplyCompleted\":true" else ""
         val routeField = routeFingerprint
             ?.takeIf { ai.tama.router.ModelRouteHistory.validFingerprint(it) }
             ?.let { ",\"_tamaRoute\":${escapeJson(it)}" }.orEmpty()
@@ -12554,7 +14170,7 @@ class ChatViewModel(
             if (index > 0) append(",")
             when (part) {
                 is AgentContentPart.Text -> {
-                    append("""{"type":"text","value":${escapeJson(part.text)}$routeField}""")
+                    append("""{"type":"text","value":${escapeJson(part.text)}$routeField$completionField}""")
                 }
                 is AgentContentPart.ToolUse -> {
                     // Skip tool_use with blank name — upstream bug guard.
@@ -12569,7 +14185,7 @@ class ChatViewModel(
                     // signature (null-literal when absent) so it survives a session
                     // reload and can be replayed on the historical functionCall.
                     val sigJson = part.thoughtSignature?.let { escapeJson(it) } ?: "null"
-                    append("""{"type":"toolUse","value":{"toolUseId":${escapeJson(part.id)},"name":${escapeJson(name)},"input":${escapeJson(inputStr)},"description":${escapeJson(desc)},"pageURL":${escapeJson(pageURL)},"imageFilePath":${escapeJson(imgPath)},"thoughtSignature":$sigJson}$routeField}""")
+                    append("""{"type":"toolUse","value":{"toolUseId":${escapeJson(part.id)},"name":${escapeJson(name)},"input":${escapeJson(inputStr)},"description":${escapeJson(desc)},"pageURL":${escapeJson(pageURL)},"imageFilePath":${escapeJson(imgPath)},"thoughtSignature":$sigJson}$routeField$completionField}""")
                 }
                 else -> { /* tool_result is persisted via persistToolResultMessage */ }
             }
@@ -12578,25 +14194,43 @@ class ChatViewModel(
     }
 
     private suspend fun persistAssistantTurn(
+        assistantId: String, // nanoMuse: bind this save to its original UI bubble.
         parts: List<AgentContentPart>,
         usage: LLMUsage?,
         reasoningContent: String? = null,
         toolBlockMeta: Map<String, AssistantBlock> = emptyMap(),
         routeFingerprint: String? = null,
+        completedOwnKeyReply: Boolean = false,
+        sentModel: com.openminis.app.data.model.ModelAttributionSnapshot? = null, // nanoMuse
     ): String? {
         if (parts.isEmpty()) return null
-        val partsJson = buildAssistantPartsJson(parts, toolBlockMeta, routeFingerprint)
+        val partsJson = buildAssistantPartsJson(parts, toolBlockMeta, routeFingerprint, completedOwnKeyReply)
         val tokenJson = usage?.let {
             """{"inputTokens":${it.inputTokens},"outputTokens":${it.outputTokens},"cacheCreationTokens":${it.cacheCreationInputTokens ?: 0},"cacheReadTokens":${it.cacheReadInputTokens ?: 0},"latestContextTokens":${it.latestContextTokens}}"""
         }
         val entity = chatRepository.appendMessage(
             realSessionId.ifEmpty { sessionId }, "assistant", partsJson, tokenJson,
             reasoningContent = reasoningContent,
-            // [T-token-attribution-snapshot] From the live request context, not
-            // the session row — see currentModelSnapshot().
-            modelSnapshot = currentModelSnapshot(),
+            // nanoMuse: Test captured the actual sending model before collecting the stream.
+            modelSnapshot = if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test")
+                sentModel else currentModelSnapshot(),
         )
+        if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test") withContext(Dispatchers.Main) {
+            nmBindAssistantRow(entity.sessionId, assistantId, entity.id) // nanoMuse
+        }
         return entity.id
+    }
+
+    // nanoMuse: called on Main. A late save must not attach to a newer bubble or another chat.
+    private fun nmBindAssistantRow(savedSession: String, assistantId: String, rowId: String) {
+        if (activeSessionId != savedSession) return
+        val messages = _messages.value
+        val index = messages.indexOfLast { it.id == assistantId && it.role == "assistant" }
+        if (index < 0) return
+        val bubble = messages[index]
+        _messages.value = messages.toMutableList().apply {
+            this[index] = bubble.copy(sourceDbIds = bubble.sourceDbIds + rowId)
+        }
     }
 
     @Deprecated("Use persistAssistantTurn(parts, ...) for per-turn delta persistence")
@@ -12662,9 +14296,9 @@ class ChatViewModel(
     }
 
     // nanoMuse: retries and fallbacks derive their prompt from this exact session snapshot.
-    private fun nmCapturePromptInput(): PromptProfiles.Input {
+    private fun nmCapturePromptInput(routineFraming: String? = null): PromptProfiles.Input {
         var snapshot: PromptProfiles.Input? = null
-        buildSystemPrompt(onSnapshot = { snapshot = it })
+        buildSystemPrompt(onSnapshot = { snapshot = it }, routineFraming = routineFraming)
         return checkNotNull(snapshot)
     }
 
@@ -12672,6 +14306,7 @@ class ChatViewModel(
     private fun buildSystemPrompt(
         onSnapshot: ((ai.tama.chat.PromptProfiles.Input) -> Unit)? = null,
         onMeasured: ((List<PromptSize.Measure<PromptSize.Section>>, Boolean?) -> Unit)? = null,
+        routineFraming: String? = null, // nanoMuse: captured from the owning alarm, not from session addenda.
     ): String? {
         // Cache-friendly layout: keep `base` byte-stable by stripping out anything
         // that varies per request, then append a "Runtime context" suffix at the
@@ -12779,7 +14414,9 @@ class ChatViewModel(
             PromptSize.Section.NAMING to namingAddendum,
             PromptSize.Section.MEDIA to io.github.nanomuse.media.MediaModels.promptParagraph(context),
             PromptSize.Section.COMPUTERS to io.github.nanomuse.reach.Computers.promptParagraph(context),
-            PromptSize.Section.SESSION to io.github.nanomuse.chat.SessionAddenda.forPrompt(sessionKey),
+            PromptSize.Section.SESSION to io.github.nanomuse.chat.SessionAddenda.forPrompt(
+                sessionKey, exceptTag = if (routineFraming != null) io.github.nanomuse.chat.RoutineWakes.ADDENDUM_TAG else null,
+            ),
             PromptSize.Section.GOALS to io.github.nanomuse.goals.GoalFlow.systemAddendum(context, sessionKey),
             PromptSize.Section.FEED to io.github.nanomuse.feed.FeedFlow.systemAddendum(context, sessionKey),
             PromptSize.Section.MEMORY_TOOLS to toolListMemoryBullets,
@@ -12787,7 +14424,7 @@ class ChatViewModel(
             PromptSize.Section.GLOBAL_MEMORY to globalMemoryFragment,
             PromptSize.Section.DAILY_MEMORY to dailyMemoryFragment,
             PromptSize.Section.USER_FILE to io.github.nanomuse.sysfiles.UserFile.promptFragment(context),
-        )
+        ) + listOfNotNull(routineFraming?.let { PromptSize.Section.ROUTINE to it })
         // nanoMuse: capture the exact session fragments once; retries derive smaller profiles
         // from this snapshot instead of re-reading memory or rebuilding completed tool results.
         val profileInput = ai.tama.chat.PromptProfiles.Input(identitySection, base, stable, volatile, runtimeContext)
@@ -13912,13 +15549,33 @@ class ChatViewModel(
      * after the stream completes. No-op when no assistant message has
      * content yet (e.g. fail during the very first turn).
      */
-    private fun publishOverlayReplyExcerpt(sessionId: String) {
-        val snapshot = _messages.value
+    private fun publishOverlayReplyExcerpt(sessionId: String, routine: TestRoutinePrompt? = null) {
+        val snapshot = if (routine == null) _messages.value else nmRoutineReplyRows(routine) // nanoMuse
         val text = snapshot.asReversed().firstOrNull { msg ->
             msg.role == "assistant" && msg.content.isNotBlank()
         }?.content
         SessionActivityTracker.publishLastReply(sessionId, text)
     }
+
+    // nanoMuse: neither an empty thinking bubble nor an old reply should become the current excerpt.
+    private fun nmRoutineReplyRows(routine: TestRoutinePrompt): List<ChatMessage> {
+        val messages = _messages.value
+        val user = messages.indexOfLast { it.role == "user" && !it.isQueued }
+        if (user < 0) return emptyList()
+        val queued = routine.queuedTurn
+        val boundary = if (queued == null) {
+            if (messages[user].id != routine.receipt.userId) return emptyList()
+            user
+        } else {
+            // The queued user bubble may predate the alarm's last assistant bubble in the UI.
+            val prior = queued.previousAssistantId?.let { id ->
+                messages.indexOfLast { it.id == id }.takeIf { it >= 0 } ?: return emptyList()
+            } ?: -1
+            maxOf(user, prior)
+        }
+        return messages.subList(boundary + 1, messages.size)
+    }
+
     // nanoMuse: read only this job's still-current tracker run; -1 cannot pay any generation.
     private fun nmPetGenerationForJob(job: Job?): Long {
         val binding = job?.let { nmTrackedLocalRuns.current(it) } ?: return -1L
@@ -13948,26 +15605,28 @@ class ChatViewModel(
         finishStoppedReply(binding, publishReply = false)
     }
 
-    private fun finishStoppedReply(binding: io.github.nanomuse.pet.PetRunBinding?, publishReply: Boolean) {
+    private fun finishStoppedReply(
+        binding: io.github.nanomuse.pet.PetRunBinding?, publishReply: Boolean, routine: TestRoutinePrompt? = null,
+    ) {
         if (binding == null) return
         val (id, turnId) = binding
         SessionActivityTracker.markReplyIncomplete(id, turnId)
         if (SessionActivityTracker.isCurrentRun(id, turnId)) {
-            if (publishReply) publishOverlayReplyExcerpt(id)
+            if (publishReply) publishOverlayReplyExcerpt(id, routine)
             SessionActivityTracker.clearToolRunning(com.openminis.app.service.ToolOutcome.Cancelled)
         }
         SessionActivityTracker.setInactive(id, turnId)
     }
 
     // nanoMuse: every stream path shares completion classification before publishing its badge.
-    private suspend fun finishTrackedReply(id: String, turnId: String) {
+    private suspend fun finishTrackedReply(id: String, turnId: String, routine: TestRoutinePrompt? = null) {
         val job = kotlin.coroutines.coroutineContext[Job] ?: return
         val binding = nmTrackedLocalRuns.finish(job) ?: return
         if (binding.sessionId != id || binding.turnId != turnId) return
         if (!SessionActivityTracker.isCurrentRun(id, turnId)) return
         if (job.isCancelled) SessionActivityTracker.markReplyIncomplete(id, turnId)
         if (!SessionActivityTracker.isCurrentRun(id, turnId)) return
-        publishOverlayReplyExcerpt(id)
+        publishOverlayReplyExcerpt(id, routine)
         SessionActivityTracker.setInactive(id, turnId)
     }
 
@@ -13975,9 +15634,15 @@ class ChatViewModel(
     fun cancelStream() {
         // nanoMuse: Stop belongs to the remote call; no local shell was started.
         if (nmRemoteBridge.cancel()) return
-        nmHeadlessReceipt?.requestStop() // nanoMuse: request local Stop before publishing idle.
+        // nanoMuse: request local Stop before publishing idle, but only for the alarm's own job.
+        val routine = nmRoutinePrompt?.takeIf { it.owns(streamJob) }
+        val stoppingRoutine = routine != null && routine.queuedTurn == null
+        if (routine == null || stoppingRoutine) nmHeadlessReceipt?.requestStop()
         AppLogger.info(TAG_STREAM, "cancelStream invoked _isStreaming=false (sid=$activeSessionId)")
-        if (_isStreaming.value) io.github.nanomuse.ui.feedback.TurnFeedback.stopped(activeSessionId) // nanoMuse: the record hears the Stop; the chat asks why, once (relay 0.31)
+        // nanoMuse: neither settling the alarm nor saving a queued row refreshes the last relay ref.
+        if (_isStreaming.value && (routine == null || routine.canReportQueuedFeedback()))
+            io.github.nanomuse.ui.feedback.TurnFeedback.stopped(activeSessionId)
+        val hasStoppedReply = routine == null || nmRoutineReplyRows(routine).any { it.role == "assistant" }
         // nanoMuse: block registrations while retiring BOTH the old chat job and
         // its managed shell peer. An offload worker can arrive after the first scan.
         val stoppedJob = streamJob
@@ -14039,7 +15704,7 @@ class ChatViewModel(
         // Cancelled so the overlay's glyph reflects the actual end
         // state (⊘) instead of carrying over the prior tool's outcome.
         // nanoMuse: never tear down another job's tracker run, even after draft promotion.
-        finishStoppedReply(stoppedBinding, publishReply = !stoppedImageShortcut && !stoppedImageCall)
+        finishStoppedReply(stoppedBinding, publishReply = hasStoppedReply && !stoppedImageShortcut && !stoppedImageCall, routine = routine) // nanoMuse
         if (stoppedImageShortcut) {
             // There may not yet be a placeholder. Generic model cleanup would
             // otherwise mistake the previous reply for this interrupted turn.
@@ -14056,7 +15721,7 @@ class ChatViewModel(
                     ExecutionCoordinator.stopCurrentCommand(sessionId)
                 }
             }
-            handleUserCancelledCleanup()
+            if (hasStoppedReply) handleUserCancelledCleanup()
         }
         if (stoppedImageShortcut || stoppedImageCall || stoppedImageMayHaveSubmitted) {
             // The remote service may already have received the request, even when Stop wins locally.
@@ -14124,8 +15789,18 @@ class ChatViewModel(
                 return@launch
             }
 
+            val head = _promptQueue.value.firstOrNull()
+            if (head?.referenceEdit != null) {
+                nmSendNextQueued() // nanoMuse: a new queued person edit does not need a chat client.
+                return@launch
+            }
             val initialProvider = currentProvider
             if (initialProvider == null) {
+                if (parallelQueue && _promptQueue.value.any { it.referenceEdit != null }) {
+                    // nanoMuse: an earlier chat item must wait, not discard or be overtaken by the edit.
+                    _error.value = context.getString(R.string.nm_chat_no_model)
+                    return@launch
+                }
                 AppLogger.warning(TAG, "resumeQueueAfterCancel: no provider, dropping queue")
                 _promptQueue.value = emptyList()
                 _messages.value = _messages.value.filterNot { it.isQueued }
@@ -14229,12 +15904,7 @@ class ChatViewModel(
                     AppLogger.info(TAG_STREAM, "resumeQueueAfterCancel streamJob CANCELLED waiting for slot")
                 }
                 // [T-android-stale-streamjob-clears-isstreaming] guard.
-                if (streamJob === coroutineContext[Job]) {
-                    AppLogger.info(TAG_STREAM, "resumeQueueAfterCancel _isStreaming=false (about to set)")
-                    _isStreaming.value = false
-                } else {
-                    AppLogger.info(TAG_STREAM, "resumeQueueAfterCancel _isStreaming SKIPPED (stale job)")
-                }
+                nmFinishNormalStream(coroutineContext[Job]) // nanoMuse: Test retires on Main after the slot is released.
                 AppLogger.info(TAG_STREAM, "resumeQueueAfterCancel streamJob EXIT")
             }
             streamLaunched = true // nanoMuse: a launch failure still resets this setup.
@@ -14264,7 +15934,7 @@ class ChatViewModel(
     private fun handleUserCancelledCleanup() {
         val msgs = _messages.value.toMutableList()
         val lastIdx = io.github.nanomuse.chat.InterruptedReply.lastRealAssistantIndex(msgs) // nanoMuse: never the on-screen-only intro (#340)
-        if (lastIdx < 0) return
+        if (!nmCanCleanStoppedAssistant(msgs, lastIdx)) return // nanoMuse: never re-save a sealed or earlier reply.
         var last = msgs[lastIdx]
 
         // T73: clear "nanoMuse is thinking…" the moment the user taps Stop.
@@ -14417,7 +16087,7 @@ class ChatViewModel(
      * Clears [_canResume] on entry so repeated taps don't stack.
      */
     fun resume() {
-        if (_isStreaming.value || !_canResume.value) return
+        if (_isStreaming.value || !_canResume.value || nmLastUserReferenceEdit()) return // nanoMuse: no replay via the text-model lane.
         val provider = currentProvider ?: run {
             _error.value = context.getString(R.string.nm_chat_no_model) // nanoMuse: where to fix it, in the person's language
             return
@@ -14425,10 +16095,9 @@ class ChatViewModel(
         _canResume.value = false
         _nmContinueAsk.value = null // nanoMuse
         _error.value = null
-        // [T-error-persist-android] resume() follows finalizeAtTurnLimit's
-        // setInlineError (which persisted an error sticker on the last assistant
-        // row). Clear it now so a successful resume doesn't merge-resurrect the
-        // turn-limit banner on the next reload.
+        // [T-error-persist-android] Clear the interrupted turn's saved banner
+        // before resuming, so a successful continuation doesn't resurrect it
+        // on reload when Room rows are merged.
         val parallelResume = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test"
         if (!parallelResume) clearPersistedLastAssistantError() // nanoMuse: parallel write is owned by the setup below.
         AppLogger.info(TAG, "▶️ resume: continuing partial assistant message (no new header emitted)")
@@ -14467,6 +16136,9 @@ class ChatViewModel(
 
         // nanoMuse: reserve resume before its dispatcher can run, like send and retry.
         val resumeSessionId = activeSessionId
+        val resumeMessages = _messages.value
+        // nanoMuse: no saved assistant for this turn means no row to clear.
+        val resumeErrorRows = resumeMessages.getOrNull(nmErrorAssistantIndex(resumeMessages))?.sourceDbIds.orEmpty()
         if (parallelResume) _isStreaming.value = true
         ai.tama.chat.ChatSetupLaunch.launch(
             viewModelScope, resumeSessionId, enabled = parallelResume,
@@ -14477,7 +16149,7 @@ class ChatViewModel(
             if (parallelResume) { // nanoMuse: both writes belong to this setup; an in-flight DB write may still commit.
                 coroutineContext.ensureActive()
                 withContext(Dispatchers.IO) {
-                    nmClearPersistedLastAssistantError(resumeSessionId)
+                    nmClearPersistedLastAssistantError(resumeSessionId, resumeErrorRows)
                     if (resumeReminder != null) {
                         coroutineContext.ensureActive()
                         val partsJson = """[{"type":"text","value":${escapeJson(resumeReminder)}}]"""
@@ -14521,7 +16193,7 @@ class ChatViewModel(
                         }
                         val fallbackProviders = buildFallbackProviders(provider)
                         AppLogger.info(TAG_STREAM, "resume runAgentLoop CALL")
-                        val completedImageShortcut = runAgentLoop(
+                        val handledLocally = runAgentLoop(
                             provider = provider,
                             promptInput = nmPromptInput,
                             fallbackProviders = fallbackProviders,
@@ -14529,7 +16201,7 @@ class ChatViewModel(
                             onTerminalFailure = { SessionActivityTracker.markStreamError(trackedSessionId, trackedTurnId) },
                         )
                         AppLogger.info(TAG_STREAM, "resume runAgentLoop RETURN normal")
-                        if (!completedImageShortcut) nmAfterTurn() // model turns only
+                        if (!handledLocally) nmAfterTurn() // model turns only
                         drainQueuedPrompts(provider, activeFallbackStrategy) {
                             SessionActivityTracker.markStreamError(trackedSessionId, trackedTurnId)
                         }
@@ -14565,12 +16237,7 @@ class ChatViewModel(
                     Log.d(TAG, "Cancelled while waiting for concurrency slot (resume)")
                 }
                 // [T-android-stale-streamjob-clears-isstreaming] guard.
-                if (streamJob === coroutineContext[Job]) {
-                    AppLogger.info(TAG_STREAM, "resume _isStreaming=false (about to set)")
-                    _isStreaming.value = false
-                } else {
-                    AppLogger.info(TAG_STREAM, "resume _isStreaming SKIPPED (stale job)")
-                }
+                nmFinishNormalStream(coroutineContext[Job]) // nanoMuse: Test retires on Main after the slot is released.
                 AppLogger.info(TAG_STREAM, "resume streamJob EXIT")
             }
             streamLaunched = true // nanoMuse: a launch failure still resets this setup.
@@ -14733,6 +16400,9 @@ class ChatViewModel(
         // Filter out user messages that only contain toolResult parts (no visible text)
         return mapNotNull { entity ->
             var text = ""
+            var localReferenceEdit = false // nanoMuse: local edit or older standalone edit excluded from chat replay.
+            var savedLocalImage: String? = null
+            var persistedImageCount = 0
             val blocks = mutableListOf<AssistantBlock>()
             // T128: media attachments persisted under user messages as `mediaRef`
             // parts. Restored to file:// URIs (stable across app restarts) and
@@ -14770,12 +16440,17 @@ class ChatViewModel(
 
             try {
                 val array = org.json.JSONArray(entity.partsJson)
+                localReferenceEdit = entity.role == "user" && com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test" &&
+                    ReferenceEditAttachment.blocksChatReplay(array)
                 var textBlockCounter = 0
                 for (i in 0 until array.length()) {
                     val obj = array.getJSONObject(i)
                     when (obj.optString("type")) {
                         "text" -> {
                             val raw = obj.optString("value", "")
+                            if (entity.role == "assistant" && obj.has(ConversationImages.SAVED_OUTPUT_FIELD)) {
+                                savedLocalImage = obj.optString(ConversationImages.SAVED_OUTPUT_FIELD)
+                            }
                             // Strip <system-reminder>...</system-reminder> blocks
                             // here only — agentHistory in memory and the DB row
                             // both keep the raw text, so the LLM still sees the
@@ -14839,11 +16514,12 @@ class ChatViewModel(
                         "mediaRef" -> {
                             if (entity.role != "user") continue
                             val value = obj.optJSONObject("value") ?: continue
+                            val mime = value.optString("mimeType", "")
+                            if (mime.startsWith("image/")) persistedImageCount++
                             val rel = value.optString("relativePath", "")
                             if (rel.isEmpty()) continue
                             val file = java.io.File(mediaStore.mediaBaseDir, rel)
                             if (!file.exists()) continue
-                            val mime = value.optString("mimeType", "")
                             val name = value.optString("originalFileName", "").ifEmpty { file.name }
                             // T150: branch on mime so non-image mediaRefs land
                             // in the file-chip column instead of polluting
@@ -14897,7 +16573,10 @@ class ChatViewModel(
             // or messages that were entirely a system-reminder). A user message that is
             // *only* an image attachment (no caption) still has visible content and must
             // not be skipped — restoredImageUris carries it.
-            if (entity.role == "user" && text.isBlank() && restoredImageUris.isEmpty()) return@mapNotNull null
+            if (entity.role == "user" && text.isBlank() && restoredImageUris.isEmpty()) {
+                if (persistedImageCount == 0 || com.openminis.app.BuildConfig.APPLICATION_ID != "ai.tama.assistant.tamav2test") return@mapNotNull null
+                text = context.getString(R.string.filepreview_image_load_error)
+            }
             // Skip assistant messages that became empty after stripping system-reminders
             // and have no tool / thinking blocks to fall back on — would otherwise
             // render as a phantom blank assistant bubble.
@@ -14907,6 +16586,9 @@ class ChatViewModel(
                 role = entity.role,
                 content = text,
                 imageUris = restoredImageUris,
+                isLocalReferenceEdit = localReferenceEdit,
+                savedLocalImage = savedLocalImage,
+                persistedImageCount = persistedImageCount,
                 // Image names first, then file names — the invariant
                 // UserAttachmentList's `drop(imageUris.size)` relies on.
                 attachmentNames = restoredImageNames + restoredFileNames,
@@ -14946,6 +16628,7 @@ class ChatViewModel(
                     merged[merged.lastIndex] = prev.copy(
                         id = msg.id,
                         content = combinedText,
+                        savedLocalImage = msg.savedLocalImage ?: prev.savedLocalImage,
                         toolBlocks = combinedBlocks,
                         // T126-marker: keep every source dbId so Phase 2.5
                         // can resolve markers that point at any of the
@@ -14976,6 +16659,8 @@ class ChatViewModel(
 
         try {
             val array = org.json.JSONArray(partsJson)
+            val localReferenceEdit = role == "user" && com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test" &&
+                ReferenceEditAttachment.blocksChatReplay(array)
             for (i in 0 until array.length()) {
                 val obj = array.getJSONObject(i)
                 when (obj.optString("type")) {
@@ -15025,6 +16710,7 @@ class ChatViewModel(
                         ))
                     }
                     "mediaRef" -> {
+                        if (localReferenceEdit) continue // nanoMuse: local edit pixels are not provider history.
                         // T128: load persisted user-message images so the model
                         // sees them on subsequent turns after a session reload.
                         // T150: skip non-image mediaRefs here — their bytes

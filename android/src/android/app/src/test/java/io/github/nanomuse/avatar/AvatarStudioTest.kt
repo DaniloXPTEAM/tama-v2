@@ -69,7 +69,7 @@ class AvatarStudioTest {
         val pandas = AtomicInteger(0)
         val bitmap = picture()
         // Two pictures are drawn at a time (the lane), so a set has two calls in flight and two waiting.
-        AvatarStudio.drawer = { _, _, _, prompt ->
+        AvatarStudio.drawer = { _, _, _, prompt, _ ->
             if ("panda" in prompt) { pandas.incrementAndGet(); firstGate.await() } else secondGate.await()
             bitmap
         }
@@ -93,7 +93,7 @@ class AvatarStudioTest {
         val secondGate = CompletableDeferred<Unit>()
         val bitmap = picture()
         var phase = 0
-        AvatarStudio.drawer = { _, _, _, _ ->
+        AvatarStudio.drawer = { _, _, _, _, _ ->
             when (phase) {
                 0 -> throw IOException("boom")
                 1 -> { retryGate.await(); bitmap }
@@ -140,7 +140,7 @@ class AvatarStudioTest {
         val replacementFinished = CountDownLatch(1)
         val replacementError = AtomicReference<Throwable>()
         val bitmap = picture()
-        AvatarStudio.drawer = { _, _, _, prompt ->
+        AvatarStudio.drawer = { _, _, _, prompt, _ ->
             if ("panda" in prompt) {
                 if (selectedChild.compareAndSet(false, true)) {
                     oldStarted.countDown()
@@ -236,7 +236,7 @@ class AvatarStudioTest {
         }
         val oldPicture = encodedPicture("old", true)
         val newPicture = encodedPicture("new", false)
-        AvatarStudio.drawer = { _, _, _, prompt ->
+        AvatarStudio.drawer = { _, _, _, prompt, _ ->
             if ("panda" in prompt) {
                 if (!first.compareAndSet(true, false)) holdOld.await()
                 oldPicture
@@ -336,7 +336,7 @@ class AvatarStudioTest {
         assumeTrue(com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test")
         AvatarStore.useDirForTests(tmp.newFolder())
         val calls = AtomicInteger()
-        AvatarStudio.drawer = { _, _, _, _ ->
+        AvatarStudio.drawer = { _, _, _, _, _ ->
             calls.incrementAndGet()
             throw IOException("HTTP 429 fixture-key and private prompt")
         }
@@ -371,7 +371,7 @@ class AvatarStudioTest {
         AvatarStore.useDirForTests(tmp.newFolder())
         val calls = AtomicInteger()
         val release = CompletableDeferred<Unit>()
-        AvatarStudio.drawer = { _, _, _, _ ->
+        AvatarStudio.drawer = { _, _, _, _, _ ->
             calls.incrementAndGet()
             release.await()
             throw IOException("fixture failure")

@@ -15,13 +15,9 @@ internal object DiagnosticCapture {
         streaming: Boolean,
         compacting: Boolean,
         failure: DiagnosticReport.Failure?,
+        imageAttempt: DiagnosticReport.ImageAttempt? = null,
     ): DiagnosticReport.Snapshot = snapshot().copy(
-        selectedProfile = when (selected) {
-            null -> DiagnosticReport.SelectedProfile.AUTO
-            Profile.LEAN -> DiagnosticReport.SelectedProfile.LEAN
-            Profile.BASIC -> DiagnosticReport.SelectedProfile.BASIC
-            Profile.FULL -> DiagnosticReport.SelectedProfile.FULL
-        },
+        selectedProfile = DiagnosticReport.selectedProfile(selected?.name),
         lastProfile = when (last) {
             null -> DiagnosticReport.LastProfile.UNAVAILABLE
             Profile.LEAN -> DiagnosticReport.LastProfile.LEAN
@@ -31,6 +27,7 @@ internal object DiagnosticCapture {
         streaming = DiagnosticReport.flag(streaming),
         compacting = DiagnosticReport.flag(compacting),
         lastFailure = failure,
+        imageAttempt = imageAttempt,
     )
 
     /** Do not accept the error body, model, provider, host or exception. */

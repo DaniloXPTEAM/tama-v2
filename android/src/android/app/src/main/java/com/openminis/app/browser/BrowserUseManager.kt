@@ -1,5 +1,6 @@
 package com.openminis.app.browser
 
+import ai.tama.tools.BrowserFollowThrough // nanoMuse
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -170,7 +171,20 @@ class BrowserUseManager(
     var onBlobDownloadData: ((data: ByteArray, filename: String, mimeType: String?) -> Unit)? = null
 
     /** Deferred for awaiting navigation completion. */
-    private var navigationDeferred: CompletableDeferred<Unit>? = null
+    // nanoMuse: a main-frame failure/timeout also wakes the waiter, but is not a loaded page.
+    private sealed interface Navigation {
+        data class Loaded(val receipt: BrowserFollowThrough.Documents.Receipt?) : Navigation
+        data object TimedOut : Navigation
+        data class Failed(val reason: String) : Navigation
+    }
+    // nanoMuse: keep the loaded document private to the manager, through its optional thumbnail.
+    private data class Navigated(
+        val result: BrowserActionResult,
+        val receipt: BrowserFollowThrough.Documents.Receipt? = null,
+    )
+    private val nmParallel get() = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test"
+    private var navigationDeferred: CompletableDeferred<Navigation>? = null
+    private val nmDocuments = BrowserFollowThrough.Documents() // Main dispatcher only.
 
     /** Screenshots directory. */
     private val screenshotsDir: File by lazy {
@@ -366,23 +380,37 @@ class BrowserUseManager(
                 // so any navigation here came from the PAGE, not a tap. Keep
                 // T318's block — otherwise a page the agent visits can throw
                 // the user into another app mid-task.
-                return com.openminis.app.ui.browser.BrowserExternalSchemeHandler
+                val handled = com.openminis.app.ui.browser.BrowserExternalSchemeHandler
                     .handle(
                         view.context,
                         request.url,
                         com.openminis.app.ui.browser.BrowserExternalSchemeHandler
                             .Origin.AGENT_BACKGROUND,
                     )
+                // nanoMuse: only a new, accepted link gesture reopens admission after Stop.
+                // A redirect callback alone cannot resurrect the stopped document.
+                if (nmParallel && !handled && request.isForMainFrame && request.hasGesture() && !request.isRedirect &&
+                    (request.url.scheme == "http" || request.url.scheme == "https")) {
+                    nmBeginUserLoad(urlStr)
+                }
+                return handled
+            }
+
+            // nanoMuse: ignore a delayed finish from a different document if a new waiter exists.
+            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                if (nmParallel && nmDocuments.started(url, view.originalUrl)) _isLoading.value = true
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
+                if (nmParallel && !nmDocuments.finished(url, view.originalUrl, view.url)) return
                 _isLoading.value = false
                 _currentURL.value = url ?: ""
                 _pageTitle.value = view.title ?: ""
                 _canGoBack.value = view.canGoBack()
                 _canGoForward.value = view.canGoForward()
-                navigationDeferred?.complete(Unit)
+                val waiting = navigationDeferred
                 navigationDeferred = null
+                waiting?.complete(Navigation.Loaded(if (nmParallel) nmDocuments.current(view.url) else null))
                 // Record in browser history
                 val histUrl = url ?: ""
                 val histTitle = view.title ?: ""
@@ -406,12 +434,27 @@ class BrowserUseManager(
             override fun onReceivedError(
                 view: WebView, request: WebResourceRequest, error: WebResourceError
             ) {
-                if (request.isForMainFrame) {
+                if (!request.isForMainFrame) return
+                if (!nmParallel) {
                     _isLoading.value = false
                     Log.e(TAG, "Navigation error: ${error.description}")
-                    navigationDeferred?.complete(Unit)
+                    navigationDeferred?.complete(Navigation.Failed("WebView error ${error.errorCode}"))
                     navigationDeferred = null
-                }
+                } else finishFailedLoad(view, request, "WebView error ${error.errorCode}") // nanoMuse
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView, request: WebResourceRequest, response: android.webkit.WebResourceResponse,
+            ) {
+                if (nmParallel && request.isForMainFrame) finishFailedLoad(view, request, "HTTP ${response.statusCode}")
+            }
+
+            private fun finishFailedLoad(view: WebView, request: WebResourceRequest, reason: String) {
+                if (!nmDocuments.failed(request.url.toString(), view.originalUrl, view.url)) return
+                _isLoading.value = false
+                val waiting = navigationDeferred
+                navigationDeferred = null
+                waiting?.complete(Navigation.Failed(reason))
             }
 
             override fun shouldInterceptRequest(
@@ -654,8 +697,9 @@ class BrowserUseManager(
         val prevUrl = withContext(Dispatchers.Main) { webView.url }
         val nmGate = nmGuard(input) // nanoMuse: secret fields refused, pay/send/delete taps approved first
         nmGate.blocked?.let { return it }
+        val navigation = if (input.action == BrowserAction.NAVIGATE) navigate(input.url) else null // nanoMuse
         var result: BrowserActionResult = when (input.action) {
-            BrowserAction.NAVIGATE -> navigate(input.url)
+            BrowserAction.NAVIGATE -> checkNotNull(navigation).result
             BrowserAction.SCREENSHOT -> return screenshot(fullPage = input.fullPage)
             BrowserAction.CLICK -> click(input.selector, input.coordinateX, input.coordinateY)
             BrowserAction.TYPE -> type(input.selector, input.text)
@@ -691,7 +735,15 @@ class BrowserUseManager(
 
         // Detect URL change after visual-change actions (ignore hash-only changes)
         if (result.success && BrowserAction.visualChangeActions.contains(input.action)) {
-            val newUrl = withContext(Dispatchers.Main) { webView.url }
+            val newUrl = withContext(Dispatchers.Main) {
+                val visible = webView.url
+                // nanoMuse: the snapshot suspends. A reload of the same URL can replace the document in that gap.
+                if (nmParallel && navigation != null && !nmDocuments.isCurrent(navigation.receipt, visible)) null
+                else visible
+            }
+            if (nmParallel && navigation != null && newUrl == null) {
+                return BrowserActionResult.error("The page changed before navigation could be confirmed.")
+            }
             if (prevUrl != null && newUrl != null) {
                 val prevNoHash = prevUrl.substringBefore("#")
                 val curNoHash = newUrl.substringBefore("#")
@@ -716,6 +768,7 @@ class BrowserUseManager(
             bitmap.recycle()
             result.copy(imageFilePath = file.absolutePath)
         } catch (e: Exception) {
+            if (nmParallel && e is kotlinx.coroutines.CancellationException) throw e // nanoMuse
             Log.w(TAG, "Auto-snapshot failed: ${e.message}")
             result
         }
@@ -723,49 +776,68 @@ class BrowserUseManager(
 
     // -- Navigate --
 
-    private suspend fun navigate(urlString: String?): BrowserActionResult {
-        if (urlString.isNullOrEmpty()) return BrowserActionResult.error("Missing 'url' parameter")
+    // nanoMuse: hand the receipt back with the result so the final check is not URL-only.
+    private suspend fun navigate(urlString: String?): Navigated {
+        if (urlString.isNullOrEmpty()) return Navigated(BrowserActionResult.error("Missing 'url' parameter"))
 
         var normalized = urlString
         if (!normalized.contains("://")) normalized = "https://$normalized"
 
-        val deferred = CompletableDeferred<Unit>()
-        navigationDeferred = deferred
+        return if (nmParallel) withContext(Dispatchers.Main) { navigateAndWait(normalized) }
+            else navigateAndWait(normalized)
+    }
+
+    private suspend fun navigateAndWait(normalized: String): Navigated {
+        val deferred = CompletableDeferred<Navigation>()
+        if (nmParallel) nmBeginLoad(normalized, deferred) else navigationDeferred = deferred
         _isLoading.value = true
-
-        withContext(Dispatchers.Main) {
-            // Re-assert the last applied viewport before loadUrl. Intercepted
-            // navigations (minis://) served via shouldInterceptRequest skip
-            // the layout pass that a real network load triggers, so without
-            // this the page reports Android WebView's 980px no-meta fallback
-            // even when a session override (e.g. 960x540) is active.
-            lastAppliedViewport?.let { (w, h) -> applyViewport(w, h) }
-            webView.loadUrl(normalized)
-        }
-
-        // Wait with timeout
         val handler = Handler(Looper.getMainLooper())
         val timeoutRunnable = Runnable {
             if (navigationDeferred === deferred) {
-                Log.w(TAG, "Navigation timed out for $normalized")
+                if (nmParallel) nmDocuments.invalidate() else Log.w(TAG, "Navigation timed out for $normalized")
                 _isLoading.value = false
-                deferred.complete(Unit)
                 navigationDeferred = null
+                deferred.complete(Navigation.TimedOut)
+                if (nmParallel) webView.stopLoading()
             }
         }
-        handler.postDelayed(timeoutRunnable, NAVIGATION_TIMEOUT_MS)
-
-        try {
+        val outcome = try {
+            withContext(Dispatchers.Main) {
+                // Keep the viewport stable for intercepted minis:// loads as well.
+                lastAppliedViewport?.let { (w, h) -> applyViewport(w, h) }
+                webView.loadUrl(normalized)
+            }
+            handler.postDelayed(timeoutRunnable, NAVIGATION_TIMEOUT_MS)
             deferred.await()
         } finally {
             handler.removeCallbacks(timeoutRunnable)
+            if (nmParallel && navigationDeferred === deferred) {
+                // nanoMuse: disconnect this waiter on Stop, never complete the next wait with its callback.
+                navigationDeferred = null
+                nmDocuments.invalidate()
+                _isLoading.value = false
+                webView.stopLoading()
+            }
         }
 
-        _currentURL.value = _currentURL.value.ifEmpty { normalized }
-        _isLoading.value = false
-
-        val meta = navigationMetadata()
-        return BrowserActionResult(text = meta)
+        if (!nmParallel) {
+            _isLoading.value = false
+            _currentURL.value = _currentURL.value.ifEmpty { normalized }
+            return Navigated(BrowserActionResult(text = navigationMetadata()))
+        }
+        return when (outcome) {
+            is Navigation.Failed -> Navigated(BrowserActionResult.error("Page load failed (${outcome.reason})."))
+            Navigation.TimedOut -> Navigated(BrowserActionResult.error("Page load timed out.").copy(timedOut = true))
+            is Navigation.Loaded -> {
+                val receipt = outcome.receipt
+                val metadata = withTimeoutOrNull(8_000L) { navigationMetadata() } ?: "Page opened."
+                if (receipt == null || !nmDocuments.isCurrent(receipt, webView.url)) {
+                    Navigated(BrowserActionResult.error("The page changed before navigation could be confirmed."))
+                } else {
+                    Navigated(BrowserActionResult(text = metadata, pageURL = receipt.url), receipt)
+                }
+            }
+        }
     }
 
     private suspend fun navigationMetadata(): String {
@@ -1050,13 +1122,14 @@ class BrowserUseManager(
 
     private suspend fun getText(selector: String?): BrowserActionResult {
         val js = BrowserUseJS.getText(selector)
-        return evaluateJSAndParse(js)
+        return if (nmParallel) readPageText(js) else evaluateJSAndParse(js) // nanoMuse
     }
 
     // -- Get Readable --
 
     private suspend fun getReadable(): BrowserActionResult {
-        return evaluateJSAndParse(BrowserUseJS.getReadable())
+        val js = BrowserUseJS.getReadable()
+        return if (nmParallel) readPageText(js) else evaluateJSAndParse(js) // nanoMuse
     }
 
     // -- Scroll --
@@ -1178,6 +1251,10 @@ class BrowserUseManager(
             }
             val contentType = json.optString("contentType", "")
             val status = json.optInt("status", 0)
+            // nanoMuse: do not publish a partial response or an HTTP error page as a downloaded file.
+            if (nmParallel && (status !in 200..299 || status == 206)) {
+                return BrowserActionResult.error("Fetch did not return a complete file (HTTP $status).")
+            }
             val finalURL = json.optString("url", urlString)
 
             // `base64` is optional — only present when the JS captured bytes.
@@ -1256,7 +1333,7 @@ class BrowserUseManager(
         }
         applyViewport()
         if (_currentURL.value.isNotEmpty()) {
-            webView.reload()
+            reload() // nanoMuse: invalidate the document witness before the reload.
         }
     }
 
@@ -1326,7 +1403,7 @@ class BrowserUseManager(
             applyViewport()
             val oldUrl = _currentURL.value
             if (oldUrl.isNotEmpty()) {
-                webView.reload()
+                reload() // nanoMuse: also a navigation when changing the agent's viewport.
             }
         }
         val vp = newProfile.viewportSize
@@ -1335,10 +1412,56 @@ class BrowserUseManager(
 
     // -- User Navigation --
 
-    fun goBack() { if (webView.canGoBack()) webView.goBack() }
-    fun goForward() { if (webView.canGoForward()) webView.goForward() }
-    fun reload() { webView.reload() }
-    fun stopLoading() { webView.stopLoading(); _isLoading.value = false }
+    // nanoMuse: retire the old witness before a load, not just after WebView calls onPageStarted.
+    private fun nmBeginLoad(url: String?, waiting: CompletableDeferred<Navigation>? = null) {
+        nmDocuments.begin(url)
+        val previous = navigationDeferred
+        navigationDeferred = waiting
+        _isLoading.value = true
+        previous?.complete(Navigation.Failed("Replaced by a new navigation"))
+    }
+
+    // nanoMuse: a fragment-only hop need not fire any main-frame callbacks.
+    private fun nmBeginUserLoad(url: String?) {
+        val visible = webView.url
+        if (visible != null && url != null && url != visible && url.substringBefore('#') == visible.substringBefore('#') &&
+            nmDocuments.current(visible) != null) return
+        nmBeginLoad(url)
+    }
+
+    private fun nmBeginHistoryLoad(offset: Int) {
+        val history = webView.copyBackForwardList()
+        nmBeginUserLoad(history.getItemAtIndex(history.currentIndex + offset)?.url)
+    }
+
+    fun goBack() {
+        if (webView.canGoBack()) {
+            if (nmParallel) nmBeginHistoryLoad(-1)
+            webView.goBack()
+        }
+    }
+    fun goForward() {
+        if (webView.canGoForward()) {
+            if (nmParallel) nmBeginHistoryLoad(1)
+            webView.goForward()
+        }
+    }
+    fun reload() {
+        if (nmParallel) nmBeginLoad(webView.url)
+        webView.reload()
+    }
+    fun stopLoading() {
+        if (nmParallel) {
+            // nanoMuse: a user stop invalidates both an in-flight receipt and
+            // any simultaneous text read. A late finish cannot revive it.
+            val waiting = navigationDeferred
+            navigationDeferred = null
+            nmDocuments.invalidate()
+            waiting?.complete(Navigation.Failed("Stopped by the user"))
+        }
+        webView.stopLoading()
+        _isLoading.value = false
+    }
 
     /**
      * Reload the current page and suspend until `onPageFinished` fires (or
@@ -1354,7 +1477,13 @@ class BrowserUseManager(
      * viewport-change callers still get a deterministic page refresh.
      */
     suspend fun reloadAndWait() {
-        val deferred = CompletableDeferred<Unit>()
+        if (nmParallel) {
+            val url = _currentURL.value
+            if (url.isEmpty() || url == "about:blank") loadBlankPage()
+            else nmAwaitViewportLoad(url) { webView.reload() }
+            return
+        }
+        val deferred = CompletableDeferred<Navigation>()
         navigationDeferred = deferred
         _isLoading.value = true
         val url = _currentURL.value
@@ -1374,7 +1503,7 @@ class BrowserUseManager(
         val timeoutRunnable = Runnable {
             if (navigationDeferred === deferred) {
                 _isLoading.value = false
-                deferred.complete(Unit)
+                deferred.complete(Navigation.TimedOut)
                 navigationDeferred = null
             }
         }
@@ -1394,7 +1523,11 @@ class BrowserUseManager(
      * `document.body` populated. Must be called on the main thread.
      */
     suspend fun loadBlankPage() {
-        val deferred = CompletableDeferred<Unit>()
+        if (nmParallel) {
+            nmAwaitViewportLoad(null) { webView.loadDataWithBaseURL(null, BLANK_PAGE_HTML, "text/html", "utf-8", null) }
+            return
+        }
+        val deferred = CompletableDeferred<Navigation>()
         navigationDeferred = deferred
         _isLoading.value = true
         webView.loadDataWithBaseURL(null, BLANK_PAGE_HTML, "text/html", "utf-8", null)
@@ -1402,7 +1535,7 @@ class BrowserUseManager(
         val timeoutRunnable = Runnable {
             if (navigationDeferred === deferred) {
                 _isLoading.value = false
-                deferred.complete(Unit)
+                deferred.complete(Navigation.TimedOut)
                 navigationDeferred = null
             }
         }
@@ -1411,10 +1544,22 @@ class BrowserUseManager(
         _isLoading.value = false
     }
 
+    // nanoMuse: the viewport helper must not leave a timed-out/cancelled load readable.
+    private suspend fun nmAwaitViewportLoad(url: String?, load: () -> Unit) {
+        val waiting = CompletableDeferred<Navigation>()
+        nmBeginLoad(url, waiting)
+        try {
+            load()
+            withTimeoutOrNull(NAVIGATION_TIMEOUT_MS) { waiting.await() }
+        } finally {
+            if (navigationDeferred === waiting) stopLoading()
+        }
+    }
+
     fun loadURL(urlString: String) {
         var normalized = urlString
         if (!normalized.contains("://")) normalized = "https://$normalized"
-        _isLoading.value = true
+        if (nmParallel) nmBeginUserLoad(normalized) else _isLoading.value = true
         webView.loadUrl(normalized)
     }
 
@@ -1454,6 +1599,25 @@ class BrowserUseManager(
         } catch (e: Exception) {
             BrowserActionResult.error("JavaScript error: ${e.message}")
         }
+    }
+
+    // nanoMuse: capture the actual document before/after evaluating the DOM. Failed loads and
+    // late callbacks must not turn a previous document or a WebView error page into evidence.
+    private suspend fun readPageText(js: String): BrowserActionResult = withContext(Dispatchers.Main) {
+        val receipt = nmDocuments.current(webView.url)
+        if (receipt == null || _isLoading.value) {
+            return@withContext BrowserActionResult.error("No confirmed page is available on this tab.")
+        }
+        val raw = withTimeoutOrNull(8_000L) { evaluateJavascript(js) }
+            ?: return@withContext BrowserActionResult.error("Page text extraction timed out.").copy(timedOut = true)
+        if (!nmDocuments.isCurrent(receipt, webView.url)) {
+            return@withContext BrowserActionResult.error("The page changed during text extraction.")
+        }
+        val json = runCatching { JSONObject(raw) }.getOrNull()
+        if (json?.has("error") == true) return@withContext BrowserActionResult.error(json.getString("error"))
+        val text = BrowserFollowThrough.readableText(json)
+            ?: return@withContext BrowserActionResult.error("No readable text was extracted from the page.")
+        BrowserActionResult(text = formatJSONResult(checkNotNull(json)), pageURL = receipt.url, readableText = text)
     }
 
     private suspend fun evaluateJSAndParse(js: String): BrowserActionResult {

@@ -274,7 +274,11 @@ async def serve(tools: list[BaseTool]) -> None:
 
         @server.call_tool()
         async def _call(name: str, arguments: dict[str, Any] | None) -> list[Any]:
-            blocks, _ = await run_tool(name, arguments)
+            blocks, is_error = await run_tool(name, arguments)
+            if is_error:
+                # The legacy decorator marks a list as success. It maps exceptions
+                # to isError without relying on native CallToolResult returns.
+                raise RuntimeError(blocks[0].text)
             return blocks
 
     async with stdio_server() as (read, write):

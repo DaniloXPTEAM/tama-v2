@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -1875,17 +1876,250 @@ def test_connections_mcp_and_vault(server):
     assert client.get("/api/settings").json()["onboarded"] is True
 
 
+def _mcp_stdio_config(name: str, journal: Path) -> dict[str, Any]:
+    return {
+        "name": name,
+        "command": sys.executable,
+        "args": [str(Path(__file__).with_name("mcp_echo_server.py"))],
+        "env": {"TAMA_TEST_MCP_JOURNAL": str(journal)},
+        "risk": "sensitive",
+        "egress": False,
+    }
+
+
+def _assert_mcp_child_reaped(start: str) -> None:
+    assert start.startswith("pid=")
+    if os.name == "posix":  # signal 0 is not a portable liveness probe on Windows
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(start.removeprefix("pid=")), 0)
+
+
+def test_mcp_via_api_approval_then_removal_reaps_stdio(server, tmp_path: Path):
+    client, service, llm = server
+    from nanomuse.logger import logger
+
+    journal = tmp_path / "mcp-echo-journal"
+    config = _mcp_stdio_config("echo", journal)
+    lines: list[str] = []
+    sink = logger.add(lambda entry: lines.append(entry.record["message"]), level="DEBUG")
+    try:
+        response = client.post("/api/connections/mcp", json=config)
+        assert response.status_code == 200, response.text
+        view = {m["name"]: m for m in response.json()["mcp"]}["echo"]
+        assert view["connected"] and view["tools"] == 3 and view["from_app"]
+        (start,) = journal.read_text().splitlines()
+
+        def queued_call(text: str) -> dict[str, Any]:
+            llm.script.extend(
+                [
+                    LLMResponse(tool_calls=[tc("echo__echo", text=text)]),
+                    LLMResponse(content="Done."),
+                ]
+            )
+            assert client.post("/api/threads/main/send", json={"text": text}).status_code == 200
+            card = wait_for(
+                lambda: [e for e in events_of(client, kind="approval") if e["status"] == "pending"]
+            )[0]
+            assert card["tool"] == "echo__echo" and card["risk"] == "sensitive"
+            return card
+
+        def decide(card: dict[str, Any], approve: bool) -> dict[str, Any]:
+            result = client.post(
+                f"/api/approvals/{card['id']}", json={"approved": approve, "scope": "once"}
+            )
+            assert result.status_code == 200
+            wait_idle(service)
+            return events_of(client, kind="tool")[-1]
+
+        card = queued_call("Refuse this echo")
+        assert journal.read_text().splitlines() == [start]
+        assert decide(card, False)["status"] == "blocked"
+        assert journal.read_text().splitlines() == [start]
+
+        card = queued_call("Synthetic echo")
+        assert journal.read_text().splitlines() == [start]
+        delivered = decide(card, True)
+        assert delivered["status"] == "ok" and delivered["output"] == "echo: Synthetic echo"
+        assert journal.read_text().splitlines() == [start, "echo"]
+
+        pending = queued_call("Disconnect before deciding")
+        assert client.delete("/api/connections/mcp/echo").json() == {"ok": True}
+        assert not any(m["name"] == "echo" for m in client.get("/api/connections").json()["mcp"])
+        assert "echo__echo" not in service.app.tools
+        assert not any("cancel scope" in line for line in lines), lines
+        _assert_mcp_child_reaped(start)
+        assert client.delete("/api/connections/mcp/echo").status_code == 404
+
+        successor = tmp_path / "mcp-echo-successor"
+        response = client.post("/api/connections/mcp", json=_mcp_stdio_config("echo", successor))
+        assert response.status_code == 200, response.text
+        (new_start,) = successor.read_text().splitlines()
+        tool = decide(pending, True)
+        assert tool["status"] == "error" and "not connected" in tool["output"]
+        assert journal.read_text().splitlines() == [start, "echo"]
+        assert successor.read_text().splitlines() == [new_start]
+        delivered = decide(queued_call("New echo"), True)
+        assert delivered["status"] == "ok" and delivered["output"] == "echo: New echo"
+        assert successor.read_text().splitlines() == [new_start, "echo"]
+        assert client.delete("/api/connections/mcp/echo").json() == {"ok": True}
+        _assert_mcp_child_reaped(new_start)
+    finally:
+        logger.remove(sink)
+
+
+@pytest.mark.parametrize("resumable", [True, False], ids=["recover-response", "lose-response"])
+def test_mcp_streamable_http_recovery_does_not_repost_the_call(
+    server: tuple[TestClient, MuseService, MockLLM],
+    resumable: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from nanomuse.tools.mcp_tools import MCPTool
+    from tests.mcp_http_fixture import mcp_http_peer
+
+    client, service, llm = server
+    for var in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(var, "127.0.0.1")
+    tool_name = "wire__record"
+    base = "/api/connections/mcp"
+
+    def request(marker: str) -> str:
+        llm.script.extend(
+            [LLMResponse(tool_calls=[tc(tool_name, marker=marker)]), LLMResponse(content="Done.")]
+        )
+        assert client.post("/api/threads/main/send", json={"text": marker}).status_code == 200
+        (card,) = wait_for(
+            lambda: [e for e in events_of(client, kind="approval") if e["status"] == "pending"]
+        )
+        assert card["tool"] == tool_name and card["risk"] == "sensitive"
+        return card["id"]
+
+    def decide(card: str, *, approved: bool) -> dict[str, Any]:
+        response = client.post(
+            f"/api/approvals/{card}", json={"approved": approved, "scope": "once"}
+        )
+        assert response.status_code == 200, response.text
+        wait_idle(service)
+        return events_of(client, kind="tool")[-1]
+
+    with mcp_http_peer(resumable=resumable) as peer:
+        config = {"name": "wire", "url": peer.url, "risk": "sensitive"}
+
+        def add_connection() -> None:
+            response = client.post(base, json=config)
+            assert response.status_code == 200, response.text
+            view = {m["name"]: m for m in response.json()["mcp"]}["wire"]
+            assert view["connected"] and view["tools"] == 1
+            tool = service.app.tools.get(tool_name)
+            assert isinstance(tool, MCPTool)
+            # MCP 1.x can wait for an unresumable response until the runtime's timeout.
+            # Keep the fixture bounded without replacing any SDK or call implementation.
+            tool.call_timeout_s = 3
+
+        add_connection()
+        expected = [("initialize", "session-1", ""), ("tools/list", "session-1", "")]
+        card = request("interrupted")
+        assert peer.journal == expected
+        assert decide(card, approved=False)["status"] == "blocked"
+        assert peer.journal == expected
+
+        card = request("interrupted")
+        assert peer.journal == expected
+        result = decide(card, approved=True)
+        model_result = [m for m in llm.calls[-1]["messages"] if m.role.value == "tool"][-1]
+        expected += [
+            ("tools/call", "session-1", "interrupted"),
+            ("effect", "session-1", "interrupted"),
+            ("cut", "session-1", "interrupted"),
+        ]
+        if resumable:
+            expected.append(("GET resume", "session-1", "session-1-cursor"))
+        assert peer.journal == expected
+
+        # End the old session and open a new one under the same name, without running
+        # the tool again. Only a separately requested and approved call reaches it.
+        assert client.delete(f"{base}/wire").json() == {"ok": True}
+        expected.append(("DELETE", "session-1", ""))
+        assert tool_name not in service.app.tools
+        assert peer.journal == expected
+        add_connection()
+        expected += [("initialize", "session-2", ""), ("tools/list", "session-2", "")]
+        card = request("fresh")
+        assert peer.journal == expected
+        fresh = decide(card, approved=True)
+        assert fresh["status"] == "ok" and fresh["output"] == "recorded: fresh"
+        assert client.delete(f"{base}/wire").json() == {"ok": True}
+        assert peer.journal == expected + [
+            ("tools/call", "session-2", "fresh"),
+            ("effect", "session-2", "fresh"),
+            ("DELETE", "session-2", ""),
+        ]
+
+        if resumable:
+            assert result["status"] == "ok" and result["output"] == "recorded: interrupted"
+            assert model_result.content == result["output"]
+        else:
+            assert result["status"] == "error" and "outcome is unknown" in result["output"], result
+            assert "Check whether it already took effect" in result["output"]
+            assert model_result.content == f"Error: {result['output']}"
+
+
+def test_mcp_restored_at_startup_can_be_removed_without_stopping_the_other_server(
+    settings: Settings, tmp_path: Path
+):
+    from nanomuse.config import MCPServerSettings, apply_app_settings, save_app_settings
+
+    kept_log, removed_log = tmp_path / "mcp-kept", tmp_path / "mcp-removed"
+    settings.mcp.servers = [MCPServerSettings(**_mcp_stdio_config("kept", kept_log))]
+    saved = {"mcp": {"servers": [_mcp_stdio_config("restored", removed_log)]}}
+    save_app_settings(settings.data_dir, saved)
+    apply_app_settings(settings, saved)
+    settings.server.token = "fixture-token"
+    service = MuseService(settings, llm=MockLLM([]))
+    with TestClient(
+        create_app(settings, service), headers={"Authorization": "Bearer fixture-token"}
+    ) as client:
+        wait_for(lambda: not service.starting)
+        view = {m["name"]: m for m in client.get("/api/connections").json()["mcp"]}
+        assert view["restored"]["connected"] and view["restored"]["from_app"]
+        assert view["kept"]["connected"] and not view["kept"]["from_app"]
+        (kept_pid,) = kept_log.read_text().splitlines()
+        (removed_pid,) = removed_log.read_text().splitlines()
+        assert kept_pid != removed_pid
+        assert client.delete("/api/connections/mcp/kept").status_code == 404
+        assert (
+            client.post(
+                "/api/connections/mcp", json=_mcp_stdio_config("kept", kept_log)
+            ).status_code
+            == 400
+        )
+        assert client.delete("/api/connections/mcp/restored").json() == {"ok": True}
+        _assert_mcp_child_reaped(removed_pid)
+        assert "restored__echo" not in service.app.tools
+        assert client.portal is not None
+        result = client.portal.call(service.app.tools.execute, "kept__echo", {"text": "still here"})
+        assert result.ok and result.output == "echo: still here"
+        assert kept_log.read_text().splitlines() == [kept_pid, "echo"]
+        assert removed_log.read_text().splitlines() == [removed_pid]
+        # A name retired by the startup manager is still available for an explicit add.
+        new_log = tmp_path / "mcp-reopened"
+        assert (
+            client.post(
+                "/api/connections/mcp", json=_mcp_stdio_config("restored", new_log)
+            ).status_code
+            == 200
+        )
+        (new_pid,) = new_log.read_text().splitlines()
+    _assert_mcp_child_reaped(kept_pid)
+    _assert_mcp_child_reaped(new_pid)
+
+
 async def test_mcp_env_values_go_to_the_vault(settings: Settings):
     """An MCP server added with an ``env`` block: the values are kept in the vault under
     ``MCP_<SERVER>_<KEY>`` and app-settings.json holds references, as it does for every
     other secret; the server still gets the real value at spawn. A value typed as a
     reference stays as typed; the console sees the names and which ones are references;
-    removing the server removes the entries it made and no other.
-
-    Driven on the service directly: a stdio session opened inside a TestClient request
-    cannot be closed in another, so the echo server is connected and closed in one task."""
-    import sys
-
+    removing the server removes the entries it made and no other. Uses the service
+    directly to inspect the vault, which the HTTP view deliberately does not expose."""
     from nanomuse.config import MCPServerSettings
     from nanomuse.server.connections import mcp_env_vault_name
 
@@ -2017,9 +2251,11 @@ def test_any_tool_that_writes_a_file_yields_one_artifact_card(server, settings: 
 def test_workspace_scan_ignores_only_excludes_inside_it(tmp_path: Path):
     from nanomuse.server.events import EventBus
     from nanomuse.server.webui import WebUI
+    from nanomuse.workspace_files import WorkspaceFiles
 
     def make(workspace: Path, exclude: Path) -> WebUI:
-        return WebUI(EventBus(), lambda _t: None, workspace=workspace, exclude=(exclude,))  # type: ignore[arg-type]
+        files = WorkspaceFiles(workspace, (exclude,))
+        return WebUI(EventBus(), lambda _t: None, workspace_files=files)  # type: ignore[arg-type]
 
     # the data dir inside the workspace: its files are not artifacts
     ws = tmp_path / "ws"
@@ -3364,3 +3600,341 @@ def test_data_export_keeps_pending_scheduled_delivery_rows(server):
             ).fetchone() == ("pending", "delivery fixture")
         finally:
             check.close()
+
+
+def test_scheduled_recovery_runs_only_never_started_work(settings: Settings):
+    from contextlib import closing
+
+    from nanomuse.goals import GoalStore
+    from nanomuse.server.outbox import DeliveryOutbox
+
+    with closing(GoalStore(settings.goals_db)) as goals:
+        uncertain = goals.create("Review a change", steps=["First step"])
+        pending = goals.create("Read the report", steps=["First step"])
+    with closing(DeliveryOutbox(settings.data_dir / "scheduled-deliveries.db")) as outbox:
+        outbox.acquire_writer()
+        ids = []
+        for goal in (uncertain, pending):
+            delivery = outbox.claim(
+                f"goal:{goal.id}:fixture",
+                kind="goal",
+                source_id=goal.id,
+                occurrence="fixture",
+                thread="main",
+                text=goal.title,
+                label="Fixture goal",
+            )
+            assert delivery is not None
+            ids.append(delivery.id)
+        assert outbox.begin(ids[0])
+
+    llm = MockLLM([LLMResponse(content="Pending work only")])
+    service = MuseService(settings, llm=llm)
+    with TestClient(create_app(settings, service)) as client:
+        client.headers["Authorization"] = f"Bearer {service.token}"
+        wait_idle(service)
+        assert client.get(f"/api/goals/{uncertain.id}").json()["status"] == "paused"
+        assert client.get(f"/api/goals/{pending.id}").json()["status"] == "active"
+        assert client.post(f"/api/goals/{uncertain.id}/advance").status_code == 409
+        assert service.deliveries.get(ids[0]).status == "indeterminate"
+        assert service.deliveries.get(ids[1]).status == "done"
+        events = events_of(client)
+        assert [e["delivery_id"] for e in events if e.get("outcome") == "indeterminate"] == ids[:1]
+        assert [e["text"] for e in events if e["type"] == "assistant"] == ["Pending work only"]
+        assert service.deliveries.unfinalized() == []
+
+    llm = MockLLM([])
+    restarted = MuseService(settings, llm=llm)
+    with TestClient(create_app(settings, restarted)) as client:
+        client.headers["Authorization"] = f"Bearer {restarted.token}"
+        wait_idle(restarted)
+        assert restarted.deliveries.pending() == []
+        assert [
+            e["delivery_id"] for e in events_of(client) if e.get("outcome") == "indeterminate"
+        ] == ids[:1]
+
+
+def test_scheduled_recovery_cannot_ack_a_recurring_occurrence_twice(settings: Settings):
+    from contextlib import closing
+
+    from nanomuse.goals import GoalStore
+    from nanomuse.reminders import ReminderStore
+    from nanomuse.server.outbox import DeliveryOutbox
+
+    with closing(ReminderStore(settings.reminders_db)) as reminders:
+        reminder = reminders.create("local reminder", repeat="daily 09:00")
+        next_reminder = reminders.mark_fired(reminder.id, occurrence=reminder.next_at)
+        assert (
+            next_reminder and next_reminder.fired == 1 and next_reminder.next_at != reminder.next_at
+        )
+    with closing(GoalStore(settings.goals_db)) as goals:
+        goal = goals.create("local goal", check_in="daily 09:00")
+        next_check = goals.mark_checked_in(goal.id, occurrence=goal.next_check_in)
+        assert next_check and next_check.next_check_in != goal.next_check_in
+    with closing(DeliveryOutbox(settings.data_dir / "scheduled-deliveries.db")) as outbox:
+        outbox.acquire_writer()
+        for kind, source_id, occurrence in (
+            ("reminder", reminder.id, reminder.next_at),
+            ("goal_check", goal.id, goal.next_check_in),
+        ):
+            delivery = outbox.claim(
+                f"{kind}:{source_id}:{occurrence}",
+                kind=kind,
+                source_id=source_id,
+                occurrence=occurrence,
+                thread="main",
+                text="Fixture only",
+                label="Fixture",
+            )
+            assert delivery and outbox.begin(delivery.id) and outbox.complete(delivery.id)
+        # The source commits happened. The process was lost before the outbox ACK.
+        assert len(outbox.unfinalized()) == 2
+
+    service = MuseService(settings, llm=MockLLM([]))
+    with TestClient(create_app(settings, service)):
+        assert service.deliveries.unfinalized() == []
+        actual = service.app.reminders.get(reminder.id)
+        assert actual and actual.next_at == next_reminder.next_at and actual.fired == 1
+        actual_goal = service.app.goals.get(goal.id)
+        assert actual_goal and actual_goal.next_check_in == next_check.next_check_in
+
+
+def test_a_second_server_does_not_become_ready_as_writer(server, settings: Settings):
+    client, _, _ = server
+    competing = create_app(settings, MuseService(settings, llm=MockLLM([])))
+    ready = []
+    competing.state.on_ready = lambda: ready.append(True)
+    with pytest.raises(RuntimeError, match="writer is locked"), TestClient(competing):
+        pytest.fail("a second writer reached readiness")
+    assert not ready
+    assert client.get("/api/health").status_code == 200
+
+
+def test_stop_does_not_run_the_scheduled_work_queued_behind_it(settings: Settings):
+    llm = MockLLM([LLMResponse(tool_calls=[tc("shell", command="echo only a fixture")])])
+    service = MuseService(settings, llm=llm)
+    with TestClient(create_app(settings, service)) as client:
+        client.headers["Authorization"] = f"Bearer {service.token}"
+        remind = service.app.reminders.create(
+            "queued occurrence", repeat="daily 09:00", kind="routine"
+        )
+        goal = service.app.goals.create("Run once", steps=["Inspect fixture"])
+        path = f"/api/goals/{goal.id}/advance"
+        assert client.post(path).status_code == 200
+        wait_for(
+            lambda: [e for e in events_of(client, kind="approval") if e["status"] == "pending"]
+        )
+        # A second Advance while one attempt is open must not queue the same goal again.
+        assert client.post(path).status_code == 200
+        assert service.deliveries.pending() == []
+        assert client.post(f"/api/reminders/{remind.id}/fire").status_code == 200
+        assert len(service.deliveries.pending()) == 1
+        delivery = service.deliveries.pending()[0]
+        assert client.post("/api/threads/main/stop").json() == {"ok": True}
+        wait_idle(service)
+        assert service.deliveries.pending() == []
+        cancelled = service.deliveries.get(delivery.id)
+        assert cancelled and cancelled.status == "cancelled"
+        current = service.app.reminders.get(remind.id)
+        assert current and current.fired == 0 and current.next_at != remind.next_at
+        assert service.app.goals.get(goal.id).status == "paused"
+        assert len(llm.calls) == 1
+        assert [e for e in events_of(client, kind="notice") if e.get("outcome") == "indeterminate"]
+
+    reopened = MuseService(settings, llm=MockLLM([]))
+    with TestClient(create_app(settings, reopened)):
+        wait_idle(reopened)
+        assert reopened.app.llm.calls == []
+        assert reopened.deliveries.pending() == []
+        assert reopened.deliveries.unfinalized() == []
+
+
+def test_cli_cannot_advance_a_goal_while_the_scheduled_writer_is_running(
+    server, settings: Settings
+):
+    from nanomuse.app import NanoMuseApp
+
+    client, service, _ = server
+    goal = service.app.goals.create("Review a note", steps=["Read"])
+    llm = MockLLM([])
+
+    async def terminal():
+        async with NanoMuseApp(settings, ui=service.ui, llm=llm) as cli:
+            with pytest.raises(RuntimeError, match="writer is locked"):
+                await cli.advance_goal(goal.id)
+
+    client.portal.call(terminal)
+    assert llm.calls == []
+
+
+def _scheduled_child_with_effect(settings, marker: Path, affected):
+    """Execute the real worker through its provider boundary using a local side effect."""
+
+    async def run():
+        llm = MockLLM([])
+
+        async def fake_effect(*args, **kwargs):
+            with marker.open("a", encoding="utf-8") as f:
+                f.write("one attempt\n")
+            affected.set()
+            await asyncio.Event().wait()
+
+        llm.ask = fake_effect
+        service = MuseService(settings, llm=llm)
+        await service.start()
+        routine = service.app.reminders.create(
+            "fixture side effect", repeat="daily 09:00", kind="routine"
+        )
+        service.fire_reminder(routine.id)
+        await asyncio.Event().wait()
+
+    asyncio.run(run())
+
+
+def test_kill_real_worker_after_dispatch_then_reopen_without_a_second_attempt(
+    settings, tmp_path: Path
+):
+    import multiprocessing
+
+    ctx = multiprocessing.get_context("spawn")
+    affected = ctx.Event()
+    marker = tmp_path / "effect.txt"
+    proc = ctx.Process(target=_scheduled_child_with_effect, args=(settings, marker, affected))
+    proc.start()
+    try:
+        assert affected.wait(timeout=15)
+        proc.kill()
+        proc.join(timeout=10)
+        assert proc.exitcode not in (0, None)
+    finally:
+        if proc.is_alive():
+            proc.kill()
+        proc.join()
+        proc.close()
+
+    llm = MockLLM([])
+    service = MuseService(settings, llm=llm)
+    with TestClient(create_app(settings, service)) as client:
+        client.headers["Authorization"] = f"Bearer {service.token}"
+        wait_idle(service)
+        assert llm.calls == []
+        notices = [
+            e for e in events_of(client, kind="notice") if e.get("outcome") == "indeterminate"
+        ]
+        assert len(notices) == 1
+        delivery = service.deliveries.get(notices[0]["delivery_id"])
+        assert delivery and delivery.status == "indeterminate"
+        routine = service.app.reminders.get(delivery.source_id)
+        assert routine and routine.fired == 1 and routine.next_at != delivery.occurrence
+        assert marker.read_text(encoding="utf-8") == "one attempt\n"
+
+
+def test_stop_before_scheduled_worker_admission_discards_without_firing(server):
+    client, service, llm = server
+
+    def queue_then_stop():
+        reminder = service.app.reminders.create(
+            "one-off queued",
+            at=(datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+            kind="routine",
+        )
+        service.fire_reminder(reminder.id)
+        assert not service.threads["main"].busy
+        delivery = service.deliveries.pending()[0]
+        assert service.stop_thread("main")
+        return reminder.id, delivery.id
+
+    rid, did = client.portal.call(queue_then_stop)
+    wait_idle(service)
+    assert service.deliveries.get(did).status == "cancelled"
+    reminder = service.app.reminders.get(rid)
+    assert reminder and reminder.status == "cancelled" and reminder.fired == 0
+    assert llm.calls == []
+
+
+def test_scheduled_recovery_does_not_reroute_to_main_or_hub(settings: Settings):
+    from contextlib import closing
+
+    from nanomuse.server.outbox import DeliveryOutbox
+
+    service = MuseService(settings, llm=MockLLM([]))
+    with TestClient(create_app(settings, service)) as client:
+
+        def set_destinations():
+            deleted = service.create_thread("Temporary chat")
+            remote = service.create_thread("Other device")
+            remote.device = "test-device"
+            ids = []
+            for thread in [deleted, remote]:
+                reminder = service.app.reminders.create(
+                    "private fixture",
+                    at=(datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+                    thread=thread.id,
+                )
+                ids.append((reminder.id, reminder.next_at, thread.id))
+            service.delete_thread(deleted.id)
+            service._save_index()
+            return ids
+
+        destinations = client.portal.call(set_destinations)
+    with closing(DeliveryOutbox(settings.data_dir / "scheduled-deliveries.db")) as outbox:
+        outbox.acquire_writer()
+        for rid, occurrence, thread_id in destinations:
+            assert outbox.claim(
+                f"reminder:{rid}:{occurrence}",
+                kind="reminder",
+                source_id=rid,
+                occurrence=occurrence,
+                thread=thread_id,
+                text="private fixture",
+                label="private fixture",
+            )
+
+    llm = MockLLM([])
+    reopened = MuseService(settings, llm=llm)
+    with TestClient(create_app(settings, reopened)) as client:
+        client.headers["Authorization"] = f"Bearer {reopened.token}"
+        wait_idle(reopened)
+        assert llm.calls == []
+        assert destinations[0][2] not in reopened.threads
+        assert not reopened.threads[destinations[1][2]].busy
+        assert reopened.deliveries.pending() == []
+        for rid, _, _ in destinations:
+            item = reopened.app.reminders.get(rid)
+            assert item and item.status == "cancelled" and item.fired == 0
+        assert all("private fixture" not in e.get("text", "") for e in events_of(client))
+
+
+def test_scheduled_recovery_reapplies_the_trigger_privacy_guard(settings: Settings):
+    from contextlib import closing
+
+    from nanomuse.server.outbox import DeliveryOutbox
+    from nanomuse.triggers import TriggerStore
+
+    with closing(TriggerStore(settings.triggers_db)) as triggers:
+        trigger = triggers.create("mail", "Summarize one fixture")
+    with closing(DeliveryOutbox(settings.data_dir / "scheduled-deliveries.db")) as outbox:
+        outbox.acquire_writer()
+        assert outbox.claim(
+            f"trigger:{trigger.id}:fixture-uid",
+            kind="trigger",
+            source_id=trigger.id,
+            occurrence="fixture-uid",
+            thread="main",
+            text="Mail body fixture",
+            label="New mail: fixture",
+        )
+
+    def provider_stub(messages):
+        assert service.app.sentinel.tainted_for("main")
+        return LLMResponse(content="Fixture summarized.")
+
+    llm = MockLLM([provider_stub])
+    service = MuseService(settings, llm=llm)
+    assert not service.app.sentinel.tainted_for("main")
+    with TestClient(create_app(settings, service)) as client:
+        client.headers["Authorization"] = f"Bearer {service.token}"
+        wait_idle(service)
+        assert len(llm.calls) == 1
+        assert events_of(client, kind="assistant")[-1]["text"] == "Fixture summarized."
+        assert service.app.triggers.has_fired(trigger.id, "fixture-uid")

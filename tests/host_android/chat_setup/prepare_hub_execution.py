@@ -9,7 +9,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-ACTIONS = ROOT / "android/src/android/app/src/main/java/io/github/nanomuse/hub/HubActions.kt"
+MAIN = ROOT / "android/src/android/app/src/main/java"
+ACTIONS = MAIN / "io/github/nanomuse/hub/HubActions.kt"
+HEADLESS = MAIN / "com/openminis/app/debug/HeadlessChatRunner.kt"
 
 
 def extract(source: str, start: str, end: str, name: str) -> str:
@@ -39,6 +41,15 @@ def prepare(output: Path) -> None:
         "    /**\n     * `approve {approval_id, allow}`",
         "stop",
     )
+    # Keep the veto's placement from the actual persistent HeadlessTurn send.
+    runner = HEADLESS.read_text(encoding="utf-8")
+    start = "                strict = strictPersistent,\n                send = { receipt ->\n"
+    end = (
+        "                },\n                stop = { receipt -> vm.nmCancelHeadless(receipt) },\n"
+    )
+    if runner.count(start) != 1 or runner.count(end) != 1:
+        raise RuntimeError("Cannot uniquely extract the persistent send boundary")
+    send = runner.split(start, 1)[1].split(end, 1)[0]
     output.mkdir(parents=True, exist_ok=True)
     (output / "HubExecutionFixture.kt").write_text(
         """package testfixtures.hubexec
@@ -63,7 +74,13 @@ internal class MinisApp : Context() {
     fun getString(id: Int, vararg args: Any): String = "resource-$id:${args.joinToString()}"
 }
 internal class FakeRepository { val dao = FakeDao() }
-internal class FakeDao { @Suppress("UNUSED_PARAMETER") suspend fun getSession(id: String): Any? = Any() }
+internal class FakeDao {
+    var beforeLookup: () -> Unit = {}
+    @Suppress("UNUSED_PARAMETER") suspend fun getSession(id: String): Any? {
+        beforeLookup()
+        return Any()
+    }
+}
 internal object R { object string { const val nm_hub_task_from = 1; const val nm_hub_task_prefix = 2 } }
 internal object PersistentTaskEndpoint {
     var endpoint = io.github.nanomuse.hub.PersistentTaskEndpoint(PersistentTurns("{}") {})
@@ -82,8 +99,10 @@ internal object AgentForegroundService {
 internal object Hub { @Suppress("UNUSED_PARAMETER") fun name(context: Context) = "fake phone" }
 internal object Provenance {
     const val RUN_HUB = "hub"
+    val attempts = AtomicInteger()
     @Volatile var fail = false
     @Suppress("UNUSED_PARAMETER") fun arm(sessionId: String, kind: String) {
+        attempts.incrementAndGet()
         if (fail) error("fake provenance failure")
     }
 }
@@ -96,11 +115,25 @@ internal class PromptResult(
 internal object HeadlessChatRunner {
     val attempts = AtomicInteger()
     @Volatile var behavior: suspend (String) -> PromptResult = { PromptResult() }
+    @Volatile var beforeSend: suspend () -> Unit = {}
     @Volatile var cancelBehavior: suspend (String, String?) -> Boolean = { _, _ -> true }
     @Suppress("UNUSED_PARAMETER") suspend fun prompt(
         context: MinisApp, sessionId: String, text: String, attachments: List<Any>, thinkingLevel: Any?,
-        wait: Boolean, timeoutMs: Long, persistentTurn: String?,
-    ): PromptResult { attempts.incrementAndGet(); return behavior(sessionId) }
+        wait: Boolean, timeoutMs: Long, persistentTurn: String?, beforeDispatch: (() -> Unit)? = null,
+    ): PromptResult {
+        beforeSend()
+        val receipt = Unit
+        var reply: PromptResult? = null
+        val vm = object {
+            suspend fun nmSendHeadless(text: String, receipt: Unit) {
+                attempts.incrementAndGet()
+                reply = behavior(sessionId)
+            }
+        }
+        """
+        + send
+        + """        return checkNotNull(reply)
+    }
     @Suppress("UNUSED_PARAMETER") suspend fun cancel(context: Context, sessionId: String, turn: String?): Boolean =
         cancelBehavior(sessionId, turn)
 }

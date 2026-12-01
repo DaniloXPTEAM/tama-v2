@@ -2,9 +2,19 @@ package io.github.nanomuse.hub
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicReference
 
 /** Live progress is recoverable while the process is running; terminal results live on disk. */
 internal class LiveTurn(val callId: String, private val now: () -> Long = { System.nanoTime() / 1_000_000 }) {
+    private enum class Dispatch { PREPARING, DISPATCHED, PREVENTED }
+    private val dispatch = AtomicReference(Dispatch.PREPARING)
+    val dispatchPrevented: Boolean get() = dispatch.get() == Dispatch.PREVENTED
+
+    // The Main-thread send must not take the journal lock: the writer can be doing I/O.
+    fun beginDispatch(): Boolean = dispatch.compareAndSet(Dispatch.PREPARING, Dispatch.DISPATCHED)
+    fun preventDispatch(): Boolean =
+        dispatch.updateAndGet { if (it == Dispatch.PREPARING) Dispatch.PREVENTED else it } == Dispatch.PREVENTED
+
     private data class Approval(val event: JSONObject, val expiresAt: Long)
     private val recent = ArrayDeque<JSONObject>()
     private val approvals = linkedMapOf<String, Approval>()

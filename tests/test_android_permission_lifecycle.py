@@ -169,7 +169,7 @@ def test_session_cleanup_also_retires_registered_chat_slot_waiters() -> None:
         ),
         (
             "    private fun sendMessage(\n",
-            "    private fun setInlineError(error: Throwable)",
+            "    private suspend fun setInlineError(error: Throwable)",
             "val activeSessionId = ensureSession(promotionOwner)",
         ),
         (
@@ -202,7 +202,7 @@ def test_chat_main_stream_reserves_before_its_primary_setup_step(
     [
         (
             "    private fun sendMessage(\n",
-            "    private fun setInlineError(error: Throwable)",
+            "    private suspend fun setInlineError(error: Throwable)",
             "val activeSessionId = ensureSession(promotionOwner)",
         ),
         (
@@ -244,50 +244,89 @@ def test_draft_id_is_bound_before_the_session_row_is_inserted() -> None:
 def test_retry_and_resume_auxiliary_writes_are_owned_by_parallel_setup() -> None:
     path = "com/openminis/app/ui/chat/ChatViewModel.kt"
     retry = method_source(path, "    fun retryLast() {", "    /**\n     * Unwrap exceptions")
-    assert "if (!parallelRetry) clearPersistedLastAssistantError()" in retry
-    retry_launch = retry.index("ChatSetupLaunch.launch(")
-    assert retry.index("nmClearPersistedLastAssistantError(sid)", retry_launch) > retry_launch
+    retry_start, retry_setup = retry.split("ChatSetupLaunch.launch(", 1)
+    assert "if (!parallelRetry) clearPersistedLastAssistantError()" in retry_start
+    assert "val retryErrorRows = lastMsg.sourceDbIds" in retry_start
+    assert "enabled = parallelRetry" in retry_setup
+    retry_clear = "nmClearPersistedLastAssistantError(sid, retryErrorRows)"
+    assert retry_clear not in retry_start
+    assert retry_setup.index("if (parallelRetry)") < retry_setup.index(retry_clear)
+    after_clear = retry_setup.split(retry_clear, 1)[1]
+    assert after_clear.index("coroutineContext.ensureActive()") < after_clear.index(
+        "chatRepository.loadMessages(sid)"
+    )
 
     resume = method_source(path, "    fun resume() {", "    override fun onCleared() {")
-    assert "if (!parallelResume) clearPersistedLastAssistantError()" in resume
-    normal_reminder = resume.split("if (!parallelResume) {", 1)[1].split("val resumeSessionId", 1)[
-        0
-    ]
+    resume_start, resume_setup = resume.split("ChatSetupLaunch.launch(", 1)
+    assert "if (!parallelResume) clearPersistedLastAssistantError()" in resume_start
+    normal_reminder = resume_start.split("if (!parallelResume) {", 1)[1]
     assert "viewModelScope.launch(Dispatchers.IO)" in normal_reminder
-    resume_launch = resume.index("ChatSetupLaunch.launch(")
-    assert (
-        resume.index("nmClearPersistedLastAssistantError(resumeSessionId)", resume_launch)
-        > resume_launch
+    assert ".sourceDbIds.orEmpty()" in resume_start.split("val resumeErrorRows =", 1)[1]
+    assert "enabled = parallelResume" in resume_setup
+    resume_clear = "nmClearPersistedLastAssistantError(resumeSessionId, resumeErrorRows)"
+    assert resume_clear not in resume_start
+    guard = resume_setup.index("if (parallelResume)")
+    clear = resume_setup.index(resume_clear, guard)
+    reminder = resume_setup.index("chatRepository.appendMessage(resumeSessionId", clear)
+    publish = resume_setup.index("agentHistory.add(", reminder)
+    assert "coroutineContext.ensureActive()" in resume_setup[clear:reminder]
+    assert "coroutineContext.ensureActive()" in resume_setup[reminder:publish]
+
+    clear = method_source(
+        path,
+        "    private suspend fun nmClearPersistedLastAssistantError(",
+        "    private fun clearPersistedLastAssistantError()",
     )
-    reminder_write = resume.index("chatRepository.appendMessage(resumeSessionId", resume_launch)
-    assert resume.index("agentHistory.add(", reminder_write) > reminder_write
+    legacy, exact_rows = clear.split("} else for (id in rowIds)", 1)
+    assert (
+        'APPLICATION_ID != "ai.tama.assistant.tamav2test"' in legacy.split("if (rowIds == null)")[1]
+    )
+    assert "chatRepository.updateLastAssistantError(sid, null)" in legacy
+    assert exact_rows.index("ensureActive()") < exact_rows.index(
+        "chatRepository.updateAssistantErrorInfo(sid, id, null)"
+    )
 
 
 def test_cancelled_setup_only_restores_its_own_composer() -> None:
     path = "com/openminis/app/ui/chat/ChatViewModel.kt"
     send = method_source(
-        path, "    private fun sendMessage(\n", "    private fun setInlineError(error: Throwable)"
+        path,
+        "    private fun sendMessage(\n",
+        "    private suspend fun setInlineError(error: Throwable)",
     )
     never_started = send.split("onNeverStarted =", 1)[1].split("watchPromotion = true", 1)[0]
     assert "streamJob === owner" in never_started
     assert "headless == null && _inputText.value.isEmpty()" in never_started
-    cancelled = send.rsplit("} catch (e: CancellationException) {", 1)[-1].split("} finally {", 1)[
-        0
-    ]
-    assert "nmMayFinishSetup(coroutineContext[Job])" in cancelled
-    assert "headless == null || normalPackage" in cancelled
+    # Use the outer setup handler, not the inner slot wait or a later method's catch.
+    cancelled = send.rsplit("} catch (e: CancellationException) {", 1)[1].split("} finally {", 1)[0]
+    assert (
+        "!streamLaunched && !userRowShown && nmMayFinishSetup(coroutineContext[Job])" in cancelled
+    )
+    assert "(headless == null || normalPackage) && _inputText.value.isEmpty()" in cancelled
+    assert "!parallelHeadless && _attachments.value.isEmpty()" in cancelled
     assert "_messages.value.any { it.id == editingId }" in cancelled
     image = method_source(
         path, "    private fun nmStartImageShortcut(", "    private fun nmContinueShortcutQueue()"
     )
-    assert image.count("!userRowSaved && nmMayFinishSetup(ownJob)") == 2
+    early, started = image.split("watchPromotion = true", 1)
+    early_cancel = early.split("onNeverStarted =", 1)[1]
+    assert early_cancel.index("if (streamJob === owner)") < early_cancel.index(
+        "restoreUnsentDraft()"
+    )
+    finish = started.rsplit("} finally {", 1)[1]
+    assert "if (!userRowSaved && nmMayFinishSetup(ownJob)) restoreUnsentDraft()" in finish
+    restore = early.split("fun restoreUnsentDraft() {", 1)[1].split("_inputText.value = text", 1)[0]
+    assert "if (fromQueue || _inputText.value.isNotEmpty()) return" in restore
+    assert (
+        "if (_attachments.value.isNotEmpty() || _editingMessageId.value != null) return" in restore
+    )
 
 
 def test_parallel_send_checks_cancellation_between_refresh_edit_and_stream() -> None:
     body = method_source(
         "com/openminis/app/ui/chat/ChatViewModel.kt",
         "    private fun sendMessage(\n",
-        "    private fun setInlineError(error: Throwable)",
+        "    private suspend fun setInlineError(error: Throwable)",
     )
     refresh = body.split("val refreshed = nmRefreshSelectedOAuth(provider)", 1)[1].split(
         "if (refreshed == null)", 1
@@ -297,8 +336,8 @@ def test_parallel_send_checks_cancellation_between_refresh_edit_and_stream() -> 
         1
     ].split("val prepared = prepareUserAttachments", 1)[0]
     assert "if (promotionOwner != null) coroutineContext.ensureActive()" in edit
-    launch = body.split("val nmPromptInput = nmCapturePromptInput()", 1)[1].split(
-        "nmLaunchStream(this)", 1
+    launch = body.split("val nmPromptInput = nmCapturePromptInput(routineFraming)", 1)[1].split(
+        "nmLaunchStream(this, routinePrompt)", 1
     )[0]
     assert "if (promotionOwner != null) coroutineContext.ensureActive()" in launch
 
@@ -307,7 +346,9 @@ def test_parallel_headless_receipt_is_tied_to_the_terminal_loop_write() -> None:
     path = "com/openminis/app/ui/chat/ChatViewModel.kt"
     source = (ANDROID / path).read_text(encoding="utf-8")
     send = method_source(
-        path, "    private fun sendMessage(\n", "    private fun setInlineError(error: Throwable)"
+        path,
+        "    private fun sendMessage(\n",
+        "    private suspend fun setInlineError(error: Throwable)",
     )
     assert (
         "if (parallelHeadless) headlessTerminal = io.github.nanomuse.hub.HeadlessTurn.TerminalAssistant(id, reason)"

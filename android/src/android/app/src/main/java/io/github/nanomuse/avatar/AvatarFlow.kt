@@ -145,7 +145,7 @@ object AvatarFlow {
     /** Draws the four candidates. False when no image model is configured; [AvatarStudio.error] says why. */
     fun start(context: Context, sessionId: String, description: String, reference: Bitmap?): Boolean {
         finishJob?.cancel()
-        val ok = AvatarStudio.generateCandidates(context, description, AvatarStudio.Style.MUSE, reference)
+        val ok = AvatarStudio.generateCandidates(context, description, AvatarStudio.Style.MUSE, reference, sessionId) // nanoMuse
         _stage.value = if (ok) Stage.Choosing(sessionId, description) else Stage.Idle
         return ok
     }

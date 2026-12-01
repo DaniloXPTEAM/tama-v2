@@ -24,6 +24,7 @@ import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
 import type { SessionCreateRequest } from '@deepseek-ai/dsh-api-session-controller/types'
 import { HubError, type Caller, type IncomingCall } from './hub.ts'
+import type { BeginDispatch } from './persistent-task-endpoint.ts'
 
 /** The runtime's TASK_TIMEOUT_S: a task may run this long before the hub gives up on it. */
 export const TASK_TIMEOUT_MS = 15 * 60_000
@@ -48,6 +49,7 @@ interface Run {
   /** Persistent callers distinguish cancellation from a completed answer. */
   readonly persistent: boolean
   stopped: boolean
+  ended: boolean
   /** The text of the model attempt being written, and the timer that sends it. */
   streamed: string
   streamTimer?: ReturnType<typeof setTimeout> | undefined
@@ -171,7 +173,7 @@ export class TaskRunner {
   }
 
   /** `task {text, from?, conversation?, stream?}` → `{text, conversation, thread, device}`. */
-  async task(args: Record<string, unknown>, call: IncomingCall, boundSession?: SessionId): Promise<Record<string, unknown>> {
+  async task(args: Record<string, unknown>, call: IncomingCall, boundSession?: SessionId, beforeDispatch?: BeginDispatch): Promise<Record<string, unknown>> {
     if (this.options.closed?.()) throw new HubError('busy', 'this computer is ending its work; ask again in a moment')
     const text = String(args.text ?? '').trim()
     if (!text) throw new HubError('usage', 'text is required')
@@ -183,6 +185,7 @@ export class TaskRunner {
     if (boundSession) await this.restore(boundSession)
     const agent = resolved.agent
     if (agent.status !== 'idle' || this.bySession.has(sessionId)) throw new HubError('busy', 'this conversation is already busy')
+    if (this.byCall.has(call.id)) throw new HubError('busy', 'a task with this call id is still running')
 
     let resolve!: (text: string) => void
     let reject!: (error: HubError) => void
@@ -191,18 +194,27 @@ export class TaskRunner {
       reject = rej
     })
     const stream = args.stream === true || args.stream === 'true'
-    const run: Run = { callId: call.id, call, sessionId, agent, tools: new Map(), approvals: new Set(), stream, persistent: boundSession !== undefined, stopped: false, streamed: '', final: '', resolve, reject }
+    const run: Run = {
+      callId: call.id, call, sessionId, agent, tools: new Map(), approvals: new Set(), stream,
+      persistent: boundSession !== undefined, stopped: false, ended: false, streamed: '', final: '',
+      resolve(text) { this.ended = true; resolve(text) },
+      reject(error) { this.ended = true; reject(error) },
+    }
     this.bySession.set(sessionId, run)
     this.byCall.set(call.id, run)
     const timer = setTimeout(() => {
       agent.cancel({ kind: 'hook', reason: 'nanomuse: the task took longer than the hub allows' })
       run.reject(new HubError('timeout', 'the task took longer than the hub allows'))
     }, TASK_TIMEOUT_MS)
-    this.options.log('info', `nanomuse task: ${from.name || from.id} asked: ${text.replace(/\s+/g, ' ').slice(0, 80)}`)
-    this.options.notice?.(from.name || from.id, text.replace(/\s+/g, ' ').slice(0, 120))
     try {
+      const prompt = createUserMessage({ content: [{ type: 'text', text: frame(from.name || from.id, this.options.deviceName(), text) }], source: { kind: 'user' } })
+      // After all awaits. Stop either vetoes the followup or receives this exact run's cancel handle.
+      beforeDispatch?.(() => this.stopRun(run))
+      this.options.log('info', `nanomuse task: ${from.name || from.id} asked: ${text.replace(/\s+/g, ' ').slice(0, 80)}`)
+      this.options.notice?.(from.name || from.id, text.replace(/\s+/g, ' ').slice(0, 120))
       this.options.began?.(String(sessionId))
-      agent.followup(createUserMessage({ content: [{ type: 'text', text: frame(from.name || from.id, this.options.deviceName(), text) }], source: { kind: 'user' } }))
+      if (run.persistent && run.stopped) throw new HubError('cancelled', 'The turn was stopped')
+      agent.followup(prompt)
       const final = await settled
       return { text: final, conversation, thread: sessionId, device: this.options.deviceName() }
     } finally {
@@ -230,10 +242,14 @@ export class TaskRunner {
         run = sessionRun
       }
     }
-    if (!run) return { stopped: false }
+    return { stopped: !!run && this.stopRun(run) }
+  }
+
+  private stopRun(run: Run): boolean {
+    if (run.ended || run.stopped || this.byCall.get(run.callId) !== run) return false
     run.stopped = true
     run.agent.cancel({ kind: 'user' })
-    return { stopped: true }
+    return true
   }
 
   /** `approve {approval_id, allow}` → `{ok}`: the asker's answer to a card relayed from a run here. */

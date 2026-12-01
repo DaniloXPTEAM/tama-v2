@@ -1,5 +1,7 @@
 package com.openminis.app.scheduled
 
+import ai.tama.scheduled.RoutineAlarmIdentity // nanoMuse: validate the Test receiver's full-ID data.
+import ai.tama.scheduled.TestRoutineWrites // nanoMuse: leave the Normal handoff unchanged.
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -8,6 +10,8 @@ import com.openminis.app.logging.AppLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext // nanoMuse: recheck the handoff deadline after the receipt write.
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 
@@ -38,6 +42,11 @@ class ScheduledTaskAlarmReceiver : BroadcastReceiver() {
         // field existed, which the run record then leaves unset.
         val triggerAtMs = intent.getLongExtra(ScheduledTaskManager.EXTRA_TRIGGER_AT_MS, -1L)
             .takeIf { it > 0 }
+        // nanoMuse: versioned Test deliveries must name the same ID in data and extras.
+        val armId = if (TestRoutineWrites.enabled) intent.getStringExtra(ScheduledTaskManager.EXTRA_ARM_ID) else null
+        if (TestRoutineWrites.enabled && (intent.data != null || armId != null) &&
+            intent.data != RoutineAlarmIdentity.testData(taskId)
+        ) return
 
         AppLogger.info(TAG, "fire received: task=$taskId")
 
@@ -54,17 +63,26 @@ class ScheduledTaskAlarmReceiver : BroadcastReceiver() {
                 // instead of holding it until the system ANRs us.
                 withTimeout(HANDOFF_TIMEOUT_MS) {
                     val manager = ScheduledTaskManager(appContext)
-                    val task = manager.get(taskId) ?: run {
-                        AppLogger.warning(TAG, "task $taskId not found in store — skipping")
-                        return@withTimeout
+                    // nanoMuse: admit and advance a Test alarm only once, before the runner.
+                    val task: ScheduledTask
+                    if (TestRoutineWrites.enabled) {
+                        task = manager.claimAlarm(taskId, triggerAtMs, armId) ?: run {
+                            AppLogger.info(TAG, "no live receipt for task $taskId; skipping fire")
+                            return@withTimeout
+                        }
+                        currentCoroutineContext().ensureActive()
+                    } else {
+                        task = manager.get(taskId) ?: run {
+                            AppLogger.warning(TAG, "task $taskId not found in store — skipping")
+                            return@withTimeout
+                        }
+                        if (!task.enabled) {
+                            AppLogger.info(TAG, "task $taskId disabled — skipping fire")
+                            return@withTimeout
+                        }
+                        // Schedule the next occurrence first, before starting the prompt.
+                        manager.rescheduleNext(taskId)
                     }
-                    if (!task.enabled) {
-                        AppLogger.info(TAG, "task $taskId disabled — skipping fire")
-                        return@withTimeout
-                    }
-                    // Schedule the next occurrence FIRST so a long-running
-                    // prompt doesn't block tomorrow's fire even if we crash.
-                    manager.rescheduleNext(taskId)
 
                     // [GH#197] waitForCompletion=false is load-bearing, not a
                     // tweak. With the default (true) this call suspends until
@@ -93,6 +111,7 @@ class ScheduledTaskAlarmReceiver : BroadcastReceiver() {
                         task,
                         waitForCompletion = false,
                         firedTriggerAtMs = triggerAtMs,
+                        fromAlarm = true, // nanoMuse: old alarms can have no timestamp, but are still unattended.
                     )
                 }
             } catch (t: Throwable) {

@@ -1,5 +1,7 @@
 package io.github.nanomuse.avatar
 
+import ai.tama.media.ImageUploadApproval // nanoMuse
+
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.annotation.StringRes
@@ -96,11 +98,13 @@ object AvatarStudio {
         !parallelTest && attempt < 2 && !ai.tama.pricing.ModelCostGuard.causedByBlock(e) && looksRateLimited(e)
 
     /** Runs [block] in a lane; only the normal app retries rate-limited calls. */
-    private suspend fun <T> throttled(block: suspend () -> T): T {
+    private val agnesLane = Semaphore(1)
+    private suspend fun <T> throttled(ep: ImageGen.Endpoint, block: suspend () -> T): T {
         var attempt = 0
         while (true) {
             try {
-                return lane.withPermit { block() }
+                val selectedLane = if (ai.tama.media.AgnesImages.route(ep.instance)) agnesLane else lane
+                return selectedLane.withPermit { block() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -150,18 +154,22 @@ object AvatarStudio {
      * keeps what the user showed — "make it look like my cat".
      * @return false when no image model is configured (the error flow says which).
      */
-    fun generateCandidates(context: Context, desc: String, chosen: Style, referenceImage: Bitmap? = null): Boolean {
+    fun generateCandidates(
+        context: Context, desc: String, chosen: Style, referenceImage: Bitmap? = null,
+        referenceSessionId: String = ImageUploadApproval.AVATAR_SESSION,
+    ): Boolean {
         // nanoMuse: this route has no per-model automatic-image consent yet.
         try { requireManualAvatarMode(context) } catch (_: ai.tama.media.AutomaticAvatarGuard.Blocked) {
             _error.value = context.getString(R.string.nm_avatar_auto_unavailable)
             return false
         }
-        // nanoMuse: stop before resolving a key or starting four unverified-cost requests.
+        // Four deliberate candidates, never four unverified-cost requests.
+        val ep = ImageGen.endpoint(context)
         if (!ai.tama.pricing.ModelCostGuard.permits()) {
             _error.value = context.getString(R.string.nm_model_cost_blocked)
             return false
         }
-        val ep = ImageGen.endpoint(context) ?: run {
+        if (ep == null) {
             _error.value = context.getString(R.string.nm_avatar_no_provider); return false
         }
         if (ep.model.isBlank()) { _error.value = context.getString(R.string.nm_avatar_no_model); return false }
@@ -170,12 +178,17 @@ object AvatarStudio {
         style.value = chosen
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString("avatar.description", text).putString("avatar.style", chosen.id).apply()
-        startCandidates(context, ep, text, chosen, referenceImage)
+        startCandidates(context, ep, text, chosen, referenceImage, referenceSessionId)
         return true
     }
 
     /** The run itself, once the endpoint and the words are settled; tests enter here with a fake [drawer]. */
-    internal fun startCandidates(context: Context, ep: ImageGen.Endpoint, text: String, chosen: Style, referenceImage: Bitmap?) {
+    private var referenceSession = ImageUploadApproval.AVATAR_SESSION
+
+    internal fun startCandidates(
+        context: Context, ep: ImageGen.Endpoint, text: String, chosen: Style, referenceImage: Bitmap?,
+        sessionId: String = ImageUploadApproval.AVATAR_SESSION,
+    ) {
         synchronized(candidateLock) {
             candidateJob?.cancel()
             val gen = ++generation
@@ -184,6 +197,7 @@ object AvatarStudio {
             _slots.value = List(CANDIDATES) { Slot.Loading }
             lastRequest = Triple(text, chosen, ep)
             reference = referenceImage
+            referenceSession = sessionId // nanoMuse: the originating screen owns any photo approval.
             candidateJob = scope.launch {
                 (0 until CANDIDATES).map { i -> async { drawCandidate(context, ep, text, chosen, i, gen) } }.awaitAll()
                 synchronized(candidateLock) {
@@ -196,18 +210,38 @@ object AvatarStudio {
     }
 
     /** Draws one picture: from [reference] through the edit endpoint, else from the prompt alone. Tests swap it. */
-    internal var drawer: suspend (Context, ImageGen.Endpoint, Bitmap?, String) -> Bitmap = { context, ep, ref, prompt ->
-        // nanoMuse: do not replay a candidate, and recheck mode at the provider POST.
-        val beforeSend: (() -> Unit)? = if (parallelTest) { { requireManualAvatarMode(context) } } else null
-        if (ref != null) ImageGen.edit(context, ep, ref, REFERENCE_PREFIX + prompt,
-            allowFormatRetry = !parallelTest, beforeRequest = beforeSend)
-        else ImageGen.generate(context, ep, prompt, allowFormatRetry = !parallelTest, beforeRequest = beforeSend)
+    internal var drawer: suspend (Context, ImageGen.Endpoint, Bitmap?, String, String) -> Bitmap = { context, ep, ref, prompt, sid ->
+        drawWithApproval(context, ep, ref, if (ref == null) prompt else REFERENCE_PREFIX + prompt, sid)
+    }
+
+    // nanoMuse: a batch action is not permission for four separate paid POSTs.
+    private suspend fun drawWithApproval(context: Context, selected: ImageGen.Endpoint, photo: Bitmap?, prompt: String, sid: String): Bitmap {
+        suspend fun draw(ep: ImageGen.Endpoint, beforeSend: (() -> Unit)? = null): Bitmap =
+            if (photo == null) ImageGen.generate(context, ep, prompt, allowFormatRetry = !parallelTest, beforeRequest = beforeSend)
+            else ImageGen.edit(context, ep, photo, prompt, allowFormatRetry = !parallelTest, beforeRequest = beforeSend)
+        if (!parallelTest) return draw(selected)
+        val endpoint = selected.copy(instance = selected.instance.copy())
+        val choice = ImageGen.imageChoiceRevision()
+        val account = ai.tama.router.AutoModelRuntime.accountRevision()
+        val mode = ai.tama.router.AutoModelStore.automaticPolicyRevision()
+        val cost = ai.tama.pricing.ModelCostGuard.observe()
+        val host = runCatching { java.net.URI(endpoint.baseUrl).host }.getOrNull() ?: endpoint.label
+        val target = io.github.nanomuse.net.ProviderReach.redactedText("${endpoint.model} ($host)", listOf(endpoint.apiKey), 180)
+        val title = if (photo != null) context.getString(R.string.nm_image_upload_once, target)
+            else "${context.getString(R.string.nm_models_image_title)} · $target"
+        return ImageUploadApproval.request(sid, title, listOfNotNull(photo)) {
+            requireManualAvatarMode(context)
+            choice == ImageGen.imageChoiceRevision() && account == ai.tama.router.AutoModelRuntime.accountRevision() &&
+                mode == ai.tama.router.AutoModelStore.automaticPolicyRevision() && cost.isCurrent() && ImageGen.endpoint(context) == endpoint
+        }.use { approval ->
+            draw(endpoint, approval::requireCurrent)
+        }
     }
 
     /** The same sentence again — a fresh set of four. */
     fun regenerate(context: Context): Boolean {
         val (text, chosen, _) = lastRequest ?: return false
-        return generateCandidates(context, text, chosen, reference)
+        return generateCandidates(context, text, chosen, reference, referenceSession)
     }
 
     /** One tile again, after a failure. */
@@ -229,9 +263,16 @@ object AvatarStudio {
     private suspend fun drawCandidate(context: Context, ep: ImageGen.Endpoint, text: String, chosen: Style, i: Int, gen: Int) {
         val dir = AvatarStore.candidatesDir()
         val prompt = buildPrompt(text, chosen, i)
-        val ref = reference
+        val (ref, sid) = synchronized(candidateLock) {
+            if (gen != generation) return
+            reference to referenceSession
+        }
         // nanoMuse: waiting for a lane must not retain a stale manual-mode decision.
-        val result = runCatching { throttled { requireManualAvatarMode(context); drawer(context, ep, ref, prompt) } }
+        val result = runCatching { throttled(ep) {
+            if (parallelTest && gen != generation) throw CancellationException("Avatar candidate replaced")
+            requireManualAvatarMode(context)
+            drawer(context, ep, ref, prompt, sid)
+        } }
         // Cancelled, or a new set was asked for meanwhile: nothing to say about this tile any more.
         if (result.exceptionOrNull() is CancellationException || !currentCoroutineContext().isActive || gen != generation) return
         val jobContext = currentCoroutineContext()
@@ -257,8 +298,10 @@ object AvatarStudio {
                     if (parallelTest) {
                         AppLogger.warning(TAG, "candidate failed")
                         Slot.Failed(context.getString(when {
+                            e is ai.tama.media.AgnesImageApi.Failure -> ai.tama.media.CustomImageRoute.problem(e).message
                             e is ai.tama.media.AutomaticAvatarGuard.Blocked -> R.string.nm_avatar_auto_unavailable
                             e is ai.tama.media.MediaModelChangeGuard.Blocked -> R.string.nm_media_model_change_blocked
+                            e is ImageUploadApproval.Blocked -> R.string.nm_image_permission_needed
                             ai.tama.pricing.ModelCostGuard.causedByBlock(e) -> R.string.nm_model_cost_blocked
                             looksRateLimited(e) -> R.string.nm_avatar_provider_busy
                             else -> R.string.nm_error_private_generic
@@ -304,14 +347,15 @@ object AvatarStudio {
             _error.value = context.getString(R.string.nm_avatar_auto_unavailable)
             return
         }
-        // nanoMuse: the background edits are separate billable requests, not part of a free preview.
+        // Each explicitly requested mood is still a separate image call.
+        val ep = ImageGen.endpoint(context)
         if (!ai.tama.pricing.ModelCostGuard.permits()) {
             moodJob?.cancel()
             _moodProgress.value = MoodProgress(0, todo.size, todo, running = false)
             _error.value = context.getString(R.string.nm_model_cost_blocked)
             return
         }
-        val ep = ImageGen.endpoint(context) ?: return
+        if (ep == null) return
         moodJob?.cancel()
         _moodProgress.value = MoodProgress(0, todo.size, emptyList(), running = true)
         moodJob = scope.launch {
@@ -321,11 +365,9 @@ object AvatarStudio {
                 async {
                     val result = runCatching {
                         // nanoMuse: recheck after waiting for an image lane.
-                        throttled {
+                        throttled(ep) {
                             requireManualAvatarMode(context)
-                            val beforeSend: (() -> Unit)? = if (parallelTest) { { requireManualAvatarMode(context) } } else null
-                            ImageGen.edit(context, ep, base, moodInstruction(mood),
-                                allowFormatRetry = !parallelTest, beforeRequest = beforeSend)
+                            drawWithApproval(context, ep, base, moodInstruction(mood), ImageUploadApproval.AVATAR_SESSION)
                         }
                     }
                     // nanoMuse: do not publish a result from a cancelled batch into a new face.
@@ -337,8 +379,10 @@ object AvatarStudio {
                                 if (it is CancellationException) throw it
                                 AppLogger.warning(TAG, "mood request failed")
                                 val message = when {
+                                    it is ai.tama.media.AgnesImageApi.Failure -> ai.tama.media.CustomImageRoute.problem(it).message
                                     it is ai.tama.media.AutomaticAvatarGuard.Blocked -> R.string.nm_avatar_auto_unavailable
                                     it is ai.tama.media.MediaModelChangeGuard.Blocked -> R.string.nm_media_model_change_blocked
+                                    it is ImageUploadApproval.Blocked -> R.string.nm_image_permission_needed
                                     ai.tama.pricing.ModelCostGuard.causedByBlock(it) -> R.string.nm_model_cost_blocked
                                     else -> null
                                 }

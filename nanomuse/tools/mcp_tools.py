@@ -24,12 +24,13 @@ import json
 import re
 from collections.abc import Callable
 from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from typing import Any
 
 from nanomuse.config import MCPServerSettings
 from nanomuse.logger import logger
 from nanomuse.schema import ToolResult
-from nanomuse.tools.base import BaseTool, CallAssessment
+from nanomuse.tools.base import BaseTool, CallAssessment, ToolCollection
 
 _NAME_RE = re.compile(r"[^a-zA-Z0-9_-]")
 #: ``?key=value`` and ``&token=value`` inside a URL quoted in an error message
@@ -96,15 +97,25 @@ class MCPTool(BaseTool):
         return base
 
     async def execute(self, **kwargs: Any) -> ToolResult:
+        # nanoMuse: a turn can hold this exact tool while waiting for approval. A removal
+        # revokes that handle too; it must not dispatch to the removed session or its successor.
+        session = self.session
+        if session is None:
+            return ToolResult.fail(f"the MCP server '{self.server}' is not connected")
         # Always send an object, even an empty one: servers built on zod (12306-mcp's
         # `get-current-date`, for one) reject a call with no `arguments` at all.
         try:
             async with asyncio.timeout(self.call_timeout_s):
-                result = await self.session.call_tool(self.original_name, dict(kwargs))
+                result = await session.call_tool(self.original_name, dict(kwargs))
         except TimeoutError:
-            return ToolResult.fail(
-                f"the MCP server '{self.server}' did not answer within {self.call_timeout_s:g} s"
-            )
+            return self._unconfirmed(f"did not answer within {self.call_timeout_s:g} s")
+        except Exception as exc:
+            if self.session is None:
+                return self._unconfirmed("disconnected during the call")
+            # The SDK can raise even with the handle still registered, for example when a
+            # Streamable HTTP response is cut after the server already ran the tool.
+            detail = _QUERY_VALUE.sub(r"\1\2=***", _reason(exc))[:240]
+            return self._unconfirmed(f"did not return a usable tool result ({detail})")
         parts: list[str] = []
         for item in getattr(result, "content", None) or []:
             itype = getattr(item, "type", "")
@@ -125,6 +136,19 @@ class MCPTool(BaseTool):
             return ToolResult.fail(text)
         return ToolResult(output=text)
 
+    def _unconfirmed(self, reason: str) -> ToolResult:
+        return ToolResult.fail(
+            f"the MCP server '{self.server}' {reason}. The call's outcome is unknown. "
+            "Check whether it already took effect before issuing another call."
+        )
+
+
+@dataclass
+class _SessionOwner:
+    ready: asyncio.Event
+    stop: asyncio.Event
+    task: asyncio.Task[None]
+
 
 class MCPManager:
     """Connects to configured MCP servers and keeps the sessions alive.
@@ -139,11 +163,16 @@ class MCPManager:
         servers: list[MCPServerSettings],
         resolve: Callable[[Any], Any] | None = None,
         redact: Callable[[str], str] | None = None,
+        *,
+        registry: ToolCollection | None = None,
     ):
         self.servers = servers
         self._resolve = resolve
         self._redact = redact
-        self._stack = AsyncExitStack()
+        self._registry = registry
+        self._owners: dict[str, _SessionOwner] = {}
+        self._removed: set[str] = set()
+        self._closed = False
         self.tools: list[MCPTool] = []
 
     def _resolved(self, cfg: MCPServerSettings) -> MCPServerSettings:
@@ -165,43 +194,76 @@ class MCPManager:
         return self._redact(text) if self._redact else text
 
     async def connect(self) -> list[MCPTool]:
-        """Connect every server; one that is down is logged and skipped.
+        """Try each configured server once. The caller waits for discovery, not the session.
 
-        Each attempt lives on its own exit stack, closed in this task when it fails. The
-        HTTP transports connect in a background task of their own task group, so a wrong
-        URL or a refused key surfaces as a *cancellation* of ``initialize()`` here rather
-        than an exception; swallowing that only when this task itself was not cancelled
-        is what keeps a bad server from taking the whole request down with it."""
-        for cfg in self.servers:
-            resolved = self._resolved(cfg)
-            attempts = ["streamable", "sse"] if resolved.url else ["stdio"]
-            for transport in attempts:
-                stack = AsyncExitStack()
+        nanoMuse: SDK transports and ClientSession enter AnyIO scopes. One task per
+        server must own both enter and exit, independent of requests, agent turns and
+        the app's startup/shutdown tasks. A failed server cannot unwind its neighbour.
+        """
+        try:
+            for cfg in self.servers:
+                if self._closed:
+                    break
+                if cfg.name in self._removed or cfg.name in self._owners:
+                    continue
+                ready, stop = asyncio.Event(), asyncio.Event()
+                task = asyncio.create_task(self._serve(cfg, ready, stop), name=f"mcp:{cfg.name}")
+                self._owners[cfg.name] = _SessionOwner(ready, stop, task)
+                await ready.wait()
+        except asyncio.CancelledError:
+            await self.close()
+            raise
+        return list(self.tools)
+
+    async def _serve(
+        self, cfg: MCPServerSettings, ready: asyncio.Event, stop: asyncio.Event
+    ) -> None:
+        try:
+            try:
+                resolved = self._resolved(cfg)
+            except Exception as exc:  # noqa: BLE001 — a bad configuration must not stop the others
+                logger.warning(
+                    "MCP server '{}' unavailable: {}", cfg.name, self._scrub(_reason(exc))
+                )
+                return
+            for transport in ["streamable", "sse"] if resolved.url else ["stdio"]:
+                opened = False
+                failure: BaseException | None = None
                 try:
-                    session, listed = await self._open(resolved, transport, stack)
-                except BaseException as exc:  # noqa: BLE001 — see the docstring
-                    unwound = await _close_quietly(stack)
-                    if unwound is not None:
-                        logger.debug("MCP transport shutdown: {}", self._scrub(_reason(unwound)))
+                    async with AsyncExitStack() as stack:
+                        session, listed = await self._open(resolved, transport, stack)
+                        opened = True
+                        if not listed.tools or not self._add_tools(cfg, session, listed):
+                            return
+                        logger.info(
+                            "MCP server '{}' connected with {} tools", cfg.name, len(listed.tools)
+                        )
+                        ready.set()
+                        try:
+                            await stop.wait()
+                        finally:
+                            self._drop_tools(cfg.name)
+                except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001
+                    # An AnyIO scope may cancel its *own* host task on transport failure.
+                    # Only interpret that after the scopes have unwound in this task.
                     if _this_task_is_cancelled():
                         raise
-                    # a cancellation says nothing by itself; the transport's own error
-                    # comes out when its task group is closed
-                    reason = _reason(unwound if isinstance(exc, asyncio.CancelledError) else exc)
-                    logger.warning(
-                        "MCP server '{}' unavailable over {}: {}",
-                        cfg.name,
-                        transport,
-                        self._scrub(reason),
-                    )
-                    continue
-                await self._stack.enter_async_context(stack)
-                if self._add_tools(cfg, session, listed):
-                    logger.info(
-                        "MCP server '{}' connected with {} tools", cfg.name, len(listed.tools)
-                    )
-                break
-        return self.tools
+                    failure = exc
+                if stop.is_set():
+                    if failure is not None:
+                        logger.debug("MCP shutdown: {}", self._scrub(_reason(failure)))
+                    return
+                logger.warning(
+                    "MCP server '{}' {} over {}: {}",
+                    cfg.name,
+                    "disconnected" if opened else "unavailable",
+                    transport,
+                    self._scrub(_reason(failure)),
+                )
+                if opened:
+                    return  # only handshake failures may select another transport
+        finally:
+            ready.set()
 
     def _add_tools(self, cfg: MCPServerSettings, session: Any, listed: Any) -> bool:
         """The server's tools under their model-facing names. Two tools whose names become
@@ -211,6 +273,9 @@ class MCPManager:
         renames the server or the tool, and the rest of the runtime starts as usual.
         Returns whether the tools were added."""
         existing = {tool.name: f"{tool.server}.{tool.original_name}" for tool in self.tools}
+        if self._registry is not None:
+            for registered in self._registry:
+                existing.setdefault(registered.name, registered.name)
         names: dict[str, str] = {}
         for remote in listed.tools:
             safe = _safe_name(cfg.name, remote.name)
@@ -227,6 +292,7 @@ class MCPManager:
                 )
                 return False
             names[safe] = original
+        tools: list[MCPTool] = []
         for t in listed.tools:
             schema = _attr(t, "input_schema", "inputSchema") or {
                 "type": "object",
@@ -250,8 +316,19 @@ class MCPManager:
                 remote_host=cfg.remote_host,
                 call_timeout_s=cfg.call_timeout_s,
             )
-            self.tools.append(tool)
+            tools.append(tool)
+        self.tools.extend(tools)
+        if self._registry is not None:
+            self._registry.add(*tools)
         return True
+
+    def _drop_tools(self, name: str) -> None:
+        for tool in self.tools:
+            if tool.server == name:
+                tool.session = None
+                if self._registry is not None and self._registry.get(tool.name) is tool:
+                    self._registry.remove(tool.name)
+        self.tools[:] = [tool for tool in self.tools if tool.server != name]
 
     async def _open(
         self, cfg: MCPServerSettings, transport: str, stack: AsyncExitStack
@@ -300,29 +377,41 @@ class MCPManager:
         streams = await stack.enter_async_context(stdio_client(params))
         return streams[0], streams[1]
 
+    def _stop(self, name: str, owner: _SessionOwner) -> None:
+        self._drop_tools(name)
+        if owner.stop.is_set():
+            return
+        owner.stop.set()
+        if not owner.ready.is_set():
+            # No live session to retire gracefully. Interrupt its handshake in the owner.
+            owner.ready.set()
+            owner.task.cancel()
+
+    async def close_server(self, name: str) -> None:
+        """Retire this server, including one the startup loop has not reached yet."""
+        if not any(cfg.name == name for cfg in self.servers):
+            return
+        self._removed.add(name)
+        if owner := self._owners.get(name):
+            self._stop(name, owner)
+            await asyncio.shield(asyncio.gather(owner.task, return_exceptions=True))
+
     async def close(self) -> None:
-        try:
-            await self._stack.aclose()
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("MCP shutdown: {}", self._scrub(_reason(exc)))
+        self._closed = True
+        for name, owner in self._owners.items():
+            self._stop(name, owner)
+        if self._owners:
+            tasks = [owner.task for owner in self._owners.values()]
+            # A cancelled HTTP waiter must not cancel the owner's transport cleanup again.
+            await asyncio.shield(asyncio.gather(*tasks, return_exceptions=True))
 
 
 def _this_task_is_cancelled() -> bool:
     """Whether the running task still has a cancellation pending once a failed transport's
-    scope has been exited: anyio takes back the cancellation its own scope delivered, so
-    what is left is the caller's (a request being torn down, the runtime stopping)."""
+    scope has been exited: AnyIO takes back the cancellation its own scope delivered, so
+    what is left is an explicit cancellation of this owner (discovery being stopped)."""
     task = asyncio.current_task()
     return task is not None and task.cancelling() > 0
-
-
-async def _close_quietly(stack: AsyncExitStack) -> BaseException | None:
-    """Close a failed attempt's stack; what it raised while unwinding (the transport's
-    real error, usually) is returned rather than thrown, for the caller to log scrubbed."""
-    try:
-        await stack.aclose()
-    except BaseException as exc:  # noqa: BLE001 — a failed transport may unwind noisily
-        return exc
-    return None
 
 
 def _reason(exc: BaseException | None) -> str:

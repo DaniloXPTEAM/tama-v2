@@ -16,7 +16,11 @@ def test_agent_video_checks_mode_before_endpoint_and_rechecks_transport() -> Non
     video = handler.split("    private fun video(\n", 1)[1].split("    // ── helpers", 1)[0]
     assert "VideoAttemptTracker.begin(sessionId, peer)" in video
     assert video.index("requireVideoRoute()") < video.index("videos.endpoint()")
-    assert "beforeRequest = ::requireCurrentVideo" in video
+    assert "submit(::requireCurrentVideo)" in video
+    assert "submit(approval::requireCurrent)" in video
+    assert video.index("ImageUploadApproval.request(") < video.index(
+        "submit(approval::requireCurrent)"
+    )
     assert "videos.endpoint() == ep" in video
     assert "AutoModelRuntime.accountVersion(ep.instanceId)" in video
     assert "costObservation.isCurrent()" in video
@@ -118,7 +122,11 @@ def test_parallel_avatar_does_not_replay_edit_or_expose_exception() -> None:
         .split("    suspend fun editImage(", 1)[1]
     )
     assert "!parallelTest && attempt < 2" in studio
-    assert studio.count("allowFormatRetry = !parallelTest") >= 3
+    assert studio.count("allowFormatRetry = !parallelTest") == 2
+    assert studio.index("ImageUploadApproval.request(") < studio.index(
+        "draw(endpoint, approval::requireCurrent)"
+    )
+    assert studio.count("drawWithApproval(context,") == 2
     assert 'AppLogger.warning(TAG, "candidate failed")' in studio
     assert 'AppLogger.warning(TAG, "mood request failed")' in studio
     assert "val retryAllowed = allowFormatRetry && !singleUseDirectRequest" in edits
@@ -133,6 +141,9 @@ def test_automatic_video_and_avatar_explanations_exist_in_all_locales() -> None:
     for path in files:
         names = {node.get("name") for node in ET.parse(path).getroot().findall("string")}
         assert {
+            "nm_image_upload_once",
+            "nm_image_upload_cost",
+            "nm_browser_artifact_write_failed",
             "nm_auto_video_blocked",
             "nm_avatar_auto_unavailable",
             "nm_avatar_background_paused",
@@ -158,7 +169,8 @@ def test_avatar_selection_does_not_start_implicit_batches_in_parallel() -> None:
     assert "AutomaticAvatarGuard.permitsImplicitBatches(" in flow
     assert studio.count("requireManualAvatarMode(context)") >= 5
     assert "beforeRequest = beforeSend" in studio
-    assert "beforeRequest = { requireManualVideoMode(context) }" in motion
+    assert "render { requireManualVideoMode(context) }" in motion
+    assert "render(approval::requireCurrent)" in motion
 
 
 def test_media_substitutions_are_blocked_before_upload_or_submission() -> None:
@@ -213,10 +225,78 @@ def test_model_use_wires_one_shot_and_rechecks_mode_in_supported_transports() ->
     store = (JAVA / "ai/tama/router/AutoModelStore.kt").read_text(encoding="utf-8")
     assert "@Synchronized\n    internal fun directModelMode(" in store
     assert "DirectModelUseGuard.Mode(enabled(context), automaticPolicyRevision)" in store
-    assert "val streamClient = if (singleUseDirectRequest) client.singleUseImageClient()" in openai
-    assert "val rawClient = if (singleUseDirectRequest) client.singleUseImageClient()" in openai
+
+    # Streaming has the same direct-call fence plus the per-chat ticket/consent.
+    # Check body and client in each transport; counting the callbacks alone
+    # would miss a recheck that moved to after the network call.
+    def assert_order(source: str, *steps: str) -> None:
+        # All preparation and checks must precede the first network call.
+        before_call, call, _ = source.partition(steps[-1])
+        assert call, steps[-1]
+        for step in steps[:-1]:
+            _, found, before_call = before_call.partition(step)
+            assert found, step
+
+    openai_stream, openai_raw = openai.split("suspend fun rawPassthroughRequest(", 1)
+    openai_stream = openai_stream.split("override fun streamMessageClamped(", 1)[1]
+    assert_order(
+        openai_stream,
+        "val oneShot = singleUseDirectRequest || ticket != null ||",
+        "coroutineContext[ai.tama.pricing.ModelCostGuard.ChatReplayConsent] != null",
+        "if (oneShot && builtRequest.body != null)",
+        "builtRequest.body!!.singleUseImageBody()",
+        "val streamClient = if (oneShot) client.singleUseImageClient() else client",
+        "beforeDirectRequest?.invoke()",
+        "ModelCostGuard.requireCurrentChatReplay(coroutineContext)",
+        "call.execute()",
+    )
+    assert_order(
+        openai_raw,
+        "if (singleUseDirectRequest) requestBody.singleUseImageBody() else requestBody",
+        "beforeDirectRequest?.invoke()",
+        "ModelCostGuard.requireAllowed()",
+        "val rawClient = if (singleUseDirectRequest) client.singleUseImageClient() else client",
+        "rawClient.newCall(builder.build()).execute()",
+    )
     assert openai.count("beforeDirectRequest?.invoke()") >= 4
-    assert gemini.count("beforeDirectRequest?.invoke()") >= 2
-    assert anthropic.count("protectDirectRequest(buildRequest(") == 2
-    assert anthropic.count("beforeDirectRequest?.invoke()") == 2
-    assert anthropic.count("if (singleUseDirectRequest) client.singleUseImageClient()") == 2
+
+    gemini_send, gemini_stream = gemini.split("override fun streamMessageClamped(", 1)
+    assert_order(
+        gemini_send,
+        "if (singleUseImageRequest) requestBody.singleUseImageBody() else requestBody",
+        "if (singleUseImageRequest) client.singleUseImageClient() else client",
+        "beforeDirectRequest?.invoke()",
+        "requestClient.newCall(request).execute()",
+    )
+    assert_order(
+        gemini_stream,
+        "val oneShot = singleUseImageRequest || costTicket != null ||",
+        "coroutineContext[ai.tama.pricing.ModelCostGuard.ChatReplayConsent] != null",
+        "if (oneShot) requestBody.singleUseImageBody() else requestBody",
+        "if (oneShot) client.singleUseImageClient() else client",
+        "beforeDirectRequest?.invoke()",
+        "ModelCostGuard.requireCurrentChatReplay(currentCoroutineContext())",
+        "execute().use { response ->",
+    )
+
+    anthropic_send, anthropic_stream = anthropic.split("override fun streamMessageClamped(", 1)
+    assert "oneShot: Boolean = singleUseDirectRequest" in anthropic_send
+    assert "return if (oneShot && body != null)" in anthropic_send
+    assert "method(request.method, body.singleUseImageBody())" in anthropic_send
+    assert_order(
+        anthropic_send,
+        "protectDirectRequest(buildRequest(body.toString(), body))",
+        "beforeDirectRequest?.invoke()",
+        "if (singleUseDirectRequest) client.singleUseImageClient() else client",
+        "requestClient.newCall(request).execute()",
+    )
+    assert_order(
+        anthropic_stream,
+        "val oneShot = singleUseDirectRequest ||",
+        "coroutineContext[ai.tama.pricing.ModelCostGuard.ChatReplayConsent] != null",
+        "protectDirectRequest(buildRequest(bodyStr, body), oneShot)",
+        "beforeDirectRequest?.invoke()",
+        "if (oneShot) client.singleUseImageClient() else client",
+        "ModelCostGuard.requireCurrentChatReplay(coroutineContext)",
+        "requestClient.newCall(request).execute()",
+    )

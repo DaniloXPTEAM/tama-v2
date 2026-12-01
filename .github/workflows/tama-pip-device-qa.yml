@@ -1,0 +1,95 @@
+name: Assemble Pip arm64 QA without install or upload
+
+on:
+  push:
+    branches: ['arena/a4704b56-tama-v2']
+    paths:
+      - '.github/workflows/tama-pip-device-qa.yml'
+      - 'android/src/android/app/build.gradle.kts'
+      - 'android/src/android/app/src/tamaHabitatCarePreview/**'
+      - 'scripts/android/audit-pip-f1.py'
+      - 'scripts/android/pip-f1-catalog.json'
+
+permissions:
+  contents: read
+
+jobs:
+  verify-device-qa:
+    if: github.repository == 'DaniloXPTEAM/tama-v2' && contains(github.event.head_commit.message, '[tama-pip-device-qa]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      NDK_VERSION: 27.2.12479018
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache-jdk: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26'
+          cache: false
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platforms;android-36 build-tools;35.0.0 cmake;3.22.1 ndk;${{ env.NDK_VERSION }}
+      - name: Prepare native libraries
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          bash scripts/android/build-natives.sh
+      - name: Assemble the exact arm64 QA variant with a temporary debug signer
+        working-directory: android/src/android
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "${TAMA_TEST_KEYSTORE_FILE:-}"
+          test ! -f ../../keystore.properties
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          log=$(mktemp "$RUNNER_TEMP/pip-device-qa.XXXXXX.log")
+          trap 'rm -f -- "$log"' EXIT
+          if ./gradlew --max-workers=1 --console=plain --no-daemon \
+            '-Dorg.gradle.jvmargs=-Xmx4608m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8' \
+            -Pkotlin.compiler.execution.strategy=in-process -Pkotlin.incremental=false \
+            -Pnm.abi=arm64-v8a -PtamaHabitatCareDeviceQa=true :app:assembleTamaTest >"$log" 2>&1; then
+            exit 0
+          else
+            status=$?
+            python3 ../../../scripts/android/summarize-build-failure.py "$log" || true
+            exit "$status"
+          fi
+      - name: Check Test identity, arm64, pack, signature and fixture isolation
+        run: |
+          set -euo pipefail
+          a=android/src/android/app
+          p="$a/build/outputs/apk/tamaTest/app-tamaTest.apk"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          preflight=$(mktemp -d "$RUNNER_TEMP/pip-device-preflight.XXXXXX")
+          trap 'rm -rf -- "$preflight"' EXIT
+          "$bt/aapt" dump badging "$p" > "$preflight/badging"
+          grep -Eq "^package: name='ai[.]tama[.]assistant[.]tamav2test' " "$preflight/badging"
+          grep -Eq "^native-code: 'arm64-v8a'[[:space:]]*$" "$preflight/badging"
+          grep -Fxq 'application-debuggable' "$preflight/badging"
+          "$bt/apksigner" verify "$p"
+          grep -Fq 'TAMA_HABITAT_CARE_PREVIEW = true;' \
+            "$a/build/generated/source/buildConfig/tamaTest/com/openminis/app/BuildConfig.java"
+          python3 -m pip install --disable-pip-version-check --quiet --target "$preflight/py" 'pillow==11.3.0'
+          PYTHONPATH="$preflight/py" python3 scripts/android/audit-pip-f1.py --apk "$p" > "$preflight/pack.json"
+          jq -e '.apk_payload_only == "matches_baseline"' "$preflight/pack.json" >/dev/null
+          python3 - "$p" <<'PY'
+          import sys
+          from zipfile import ZipFile
+
+          with ZipFile(sys.argv[1]) as apk:
+              assert not any(name.startswith(("assets/pip-approved/", "assets/pet/clips/")) for name in apk.namelist())
+          PY
+          printf '::notice title=tama-pip-device-qa::source=%s package=ai.tama.assistant.tamav2test abi=arm64-v8a pack=8/8_exact_sha256 fixtures=absent debug_signature=verified assembled_only=true\n' "$GITHUB_SHA"
+      - name: Discard QA APKs without publishing them
+        if: ${{ always() }}
+        run: rm -f -- android/src/android/app/build/outputs/apk/tamaTest/*.apk

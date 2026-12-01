@@ -1,5 +1,8 @@
 package io.github.nanomuse.avatar
 
+import ai.tama.media.ImageUploadApproval // nanoMuse
+import com.openminis.app.R
+
 import android.content.Context
 import com.openminis.app.logging.AppLogger
 import io.github.nanomuse.media.MediaModels
@@ -100,8 +103,12 @@ object AvatarMotion {
         }
         val selectedEndpoint = MediaModels.videoEndpoint(context) ?: return false
         // nanoMuse: the parallel package does not follow later in-place route edits.
-        val ep = if (com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test")
-            selectedEndpoint.copy(instance = selectedEndpoint.instance.copy()) else selectedEndpoint
+        val parallel = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test"
+        val ep = if (parallel) selectedEndpoint.copy(instance = selectedEndpoint.instance.copy()) else selectedEndpoint
+        val choice = MediaModels.videoChoiceRevision()
+        val account = ai.tama.router.AutoModelRuntime.accountRevision()
+        val policy = ai.tama.router.AutoModelStore.automaticPolicyRevision()
+        val cost = ai.tama.pricing.ModelCostGuard.observe()
         job?.cancel()
         _progress.value = Progress(0, todo.size, emptyList(), running = true)
         job = scope.launch {
@@ -112,10 +119,21 @@ object AvatarMotion {
                 val frame = AvatarStore.decodeBitmap(AvatarStore.moodFile(mood).takeIf { it.exists() } ?: AvatarStore.baseFile())
                 if (frame == null) { failed += mood; return@forEachIndexed }
                 val result = runCatching {
-                    // nanoMuse: mode is rechecked at every upload, task, poll and download.
-                    VideoGen.imageToVideo(ep, frame, motionPrompt(mood), SECONDS,
-                        beforeRequest = { requireManualVideoMode(context) }) { stage ->
+                    suspend fun render(before: () -> Unit) = VideoGen.imageToVideo(ep, frame, motionPrompt(mood), SECONDS,
+                        beforeRequest = before) { stage ->
                         _progress.value = Progress(i, todo.size, failed.toList(), running = true, current = mood, stage = stage)
+                    }
+                    if (!parallel) render { requireManualVideoMode(context) }
+                    else {
+                        // nanoMuse: each selected clip sends a frame. Show it and recheck the route at every network step.
+                        val host = runCatching { java.net.URI(ep.host).host }.getOrNull() ?: ep.label
+                        val target = io.github.nanomuse.net.ProviderReach.redactedText("${ep.model} ($host)", listOf(ep.apiKey), 128)
+                        ImageUploadApproval.request(ImageUploadApproval.AVATAR_SESSION,
+                            context.getString(R.string.nm_image_upload_once, target), listOf(frame)) {
+                            requireManualVideoMode(context)
+                            choice == MediaModels.videoChoiceRevision() && account == ai.tama.router.AutoModelRuntime.accountRevision() &&
+                                policy == ai.tama.router.AutoModelStore.automaticPolicyRevision() && cost.isCurrent() && MediaModels.videoEndpoint(context) == ep
+                        }.use { approval -> render(approval::requireCurrent) }
                     }
                 }
                 result.onSuccess { bytes ->
@@ -131,6 +149,7 @@ object AvatarMotion {
                     val localRefusal = when (e) {
                         is ai.tama.media.AutomaticVideoGuard.Blocked -> com.openminis.app.R.string.nm_avatar_auto_unavailable
                         is ai.tama.media.MediaModelChangeGuard.Blocked -> com.openminis.app.R.string.nm_media_model_change_blocked
+                        is ImageUploadApproval.Blocked -> R.string.nm_image_permission_needed
                         else -> null
                     }
                     if (localRefusal != null) {

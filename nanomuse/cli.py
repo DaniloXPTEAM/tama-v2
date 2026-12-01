@@ -9,6 +9,7 @@ import re
 import shutil
 import tomllib
 from collections.abc import Coroutine
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any
@@ -339,23 +340,28 @@ def daemon(
     async def _loop() -> None:
         from nanomuse.app import NanoMuseApp
         from nanomuse.console import ConsoleUI
+        from nanomuse.server.outbox import DeliveryOutbox
 
         ui = ConsoleUI(console, quiet=True, unattended=True)
         _banner(settings)
-        while True:
-            async with NanoMuseApp(settings, ui) as muse:
-                active = muse.goals.list("active")
-                console.print(f"[dim]{len(active)} active goal(s)[/dim]")
-                for goal in active:
-                    console.print(f"[bold]▶ {goal.id}: {goal.title}[/bold]")
-                    try:
-                        summary = await muse.advance_goal(goal.id)
-                        console.print(summary)
-                    except Exception as exc:  # noqa: BLE001
-                        console.print(f"[red]{goal.id} failed: {exc}[/red]")
-            if once:
-                return
-            await asyncio.sleep(interval)
+        with closing(DeliveryOutbox(settings.data_dir / "scheduled-deliveries.db")) as deliveries:
+            # Hold it between passes too. A second daemon/server must not schedule alternately.
+            deliveries.acquire_writer()
+            deliveries.recover_interrupted()
+            while True:
+                async with NanoMuseApp(settings, ui) as muse:
+                    active = muse.goals.list("active")
+                    console.print(f"[dim]{len(active)} active goal(s)[/dim]")
+                    for goal in active:
+                        console.print(f"[bold]▶ {goal.id}: {goal.title}[/bold]")
+                        try:
+                            summary = await muse.advance_goal(goal.id, deliveries=deliveries)
+                            console.print(summary)
+                        except Exception as exc:  # noqa: BLE001
+                            console.print(f"[red]{goal.id} failed: {exc}[/red]")
+                if once:
+                    return
+                await asyncio.sleep(interval)
 
     _run_async(_loop())
 
@@ -496,11 +502,15 @@ def goals_run(
     async def _run() -> None:
         from nanomuse.app import NanoMuseApp
         from nanomuse.console import ConsoleUI
+        from nanomuse.server.outbox import DeliveryOutbox
 
         ui = ConsoleUI(console, show_thinking=show_thinking, name=settings.agent.name)
         _banner(settings)
-        async with NanoMuseApp(settings, ui) as muse:
-            await muse.advance_goal(goal_id)
+        with closing(DeliveryOutbox(settings.data_dir / "scheduled-deliveries.db")) as deliveries:
+            deliveries.acquire_writer()
+            deliveries.recover_interrupted()
+            async with NanoMuseApp(settings, ui) as muse:
+                await muse.advance_goal(goal_id, deliveries=deliveries)
 
     _run_async(_run())
 

@@ -89,7 +89,8 @@ packages = ["nanomuse"]
 "config/config.example.toml" = "nanomuse/config.example.toml"
 
 [tool.hatch.build.targets.sdist]
-include = ["nanomuse", "config/config.example.toml", "README.md", "docs/readme", "LICENSE", "LICENSE-TAMA-MIT", "LICENCIAMENTO_TAMA.md", "NOTICE", "THIRD_PARTY_NOTICES.md"]
+# Paths are rooted in this project, not glob matches inside unrelated source or node_modules.
+only-include = ["nanomuse", "config/config.example.toml", "README.md", "docs/readme", "LICENSE", "LICENSE-TAMA-MIT", "LICENCIAMENTO_TAMA.md", "NOTICE", "THIRD_PARTY_NOTICES.md", "pyproject.toml"]
 
 [tool.ruff]
 line-length = 100

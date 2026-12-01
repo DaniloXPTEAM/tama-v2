@@ -1,0 +1,441 @@
+name: TAMA V2 Test private POCO evaluation
+run-name: 'TAMA Test .8 POCO, arm64 smoke with a unique visible chat editor'
+
+on:
+  push:
+    branches: ["arena/a4704b56-tama-v2"]
+    paths: [".github/workflows/tama-poco-evaluation.yml"]
+
+permissions:
+  contents: read
+  pull-requests: read # Only read the one encrypted, authenticated intake envelope.
+  checks: write       # The runner's disposable public transport certificate.
+
+jobs:
+  tama-test-apk:
+    if: >-
+      ${{ github.event_name == 'push' && github.event.repository.private
+          && github.repository == 'DaniloXPTEAM/tama-v2'
+          && github.ref == 'refs/heads/arena/a4704b56-tama-v2'
+          && contains(github.event.head_commit.message, '[tama-poco-evaluation]')
+          && github.run_attempt == '1' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env:
+      TAMA_TEST_SOURCE_SHA: ${{ github.sha }}
+      TAMA_TEST_APK_NAME: Tama-V2-Test-teste.8-poco.apk
+      TAMA_INTAKE_AUTH_PUBLIC_DER: 'MCowBQYDK2VwAyEAWjsdBPQB1BCuwr/Fparr1EpF6my0DSrzkvhgKS+kFM0='
+      EXPECTED_CERT_SHA256: 'E5:9C:BA:96:EF:A4:EB:21:9E:D5:A1:90:3F:D6:8F:87:AA:BB:6C:D2:75:07:CD:6F:88:D1:04:E2:5E:0F:93:4F'
+      NDK_VERSION: 27.2.12479018
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 12 # The reviewed asset baseline is a recent ancestor on this branch.
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify the pinned source and unchanged approved assets
+        run: |
+          test "$(git rev-parse HEAD)" = "$TAMA_TEST_SOURCE_SHA"
+          test -z "$(git status --porcelain)"
+          test ! -e android/src/android/app/provider-customization.properties
+          test ! -e android/keystore.properties
+          git diff --exit-code 5512505abed82d95476822ed8037d4dd13273432 -- \
+            android/src/android/app/src/tamaHabitatCarePreview android/src/android/app/src/main/assets \
+            android/src/android/app/src/main/res android/src/android/app/src/main/AndroidManifest.xml \
+            android/src/android/app/src/tamaTest/AndroidManifest.xml
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache-jdk: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26'
+          cache: false
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platforms;android-36 build-tools;35.0.0 cmake;3.22.1 ndk;${{ env.NDK_VERSION }} emulator system-images;android-35;google_apis;x86_64
+      - name: Build the full Android native dependencies
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          export GOROOT="$(go env GOROOT)" GOPATH="$(go env GOPATH)"
+          export PATH="$GOPATH/bin:$PATH"
+          bash scripts/android/build-natives.sh
+      - name: Assemble the stable-signed arm64 APK and its separate smoke APK
+        shell: bash
+        timeout-minutes: 28
+        working-directory: android/src/android
+        env:
+          TAMA_TEST_KEYSTORE_BASE64: ${{ secrets.TAMA_TEST_KEYSTORE_BASE64 }}
+          TAMA_TEST_STORE_PASSWORD: ${{ secrets.TAMA_TEST_STORE_PASSWORD }}
+          TAMA_TEST_KEY_ALIAS: ${{ secrets.TAMA_TEST_KEY_ALIAS }}
+          TAMA_TEST_KEY_PASSWORD: ${{ secrets.TAMA_TEST_KEY_PASSWORD }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          for name in TAMA_TEST_KEYSTORE_BASE64 TAMA_TEST_STORE_PASSWORD TAMA_TEST_KEY_ALIAS TAMA_TEST_KEY_PASSWORD; do
+            if [[ -z "${!name:-}" ]]; then
+              printf '::error::Required signing setting %s missing; no debug fallback.\n' "$name"
+              exit 1
+            fi
+          done
+          export TAMA_TEST_KEYSTORE_FILE
+          TAMA_TEST_KEYSTORE_FILE=$(mktemp --suffix=.p12 "$RUNNER_TEMP/tama-poco-signing.XXXXXX")
+          log=$(mktemp "$RUNNER_TEMP/tama-poco-build.XXXXXX")
+          trap 'rm -f -- "$TAMA_TEST_KEYSTORE_FILE" "$log"' EXIT
+          printf '%s' "$TAMA_TEST_KEYSTORE_BASE64" | base64 --decode > "$TAMA_TEST_KEYSTORE_FILE"
+          unset TAMA_TEST_KEYSTORE_BASE64
+          if [[ "$TAMA_TEST_STORE_PASSWORD" != "$TAMA_TEST_KEY_PASSWORD" ]]; then
+            echo '::error::Mismatched password settings for the historical PKCS12 signer.'
+            exit 1
+          fi
+          ks_fp=$(LC_ALL=C keytool -list -v -keystore "$TAMA_TEST_KEYSTORE_FILE" -storetype PKCS12 \
+            -storepass:env TAMA_TEST_STORE_PASSWORD -alias "$TAMA_TEST_KEY_ALIAS" 2> /dev/null | sed -nE 's/^[[:space:]]*SHA256: (.*)$/\1/p')
+          if [[ "$ks_fp" != "$EXPECTED_CERT_SHA256" ]]; then
+            echo '::error::The keystore does not match the single historical TAMA Test signer.'
+            exit 1
+          fi
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          for attempt in 1 2; do
+            if ./gradlew :app:assembleTamaTest :app:assembleTamaTestAndroidTest \
+                -Pnm.abi=arm64-v8a -PtamaPocoEvaluation=true \
+                --max-workers=1 --console=plain --no-daemon --no-build-cache --no-configuration-cache \
+                '-Dorg.gradle.jvmargs=-Xmx4608m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8' \
+                -Pkotlin.compiler.execution.strategy=in-process -Pkotlin.incremental=false > "$log" 2>&1; then
+              echo 'Full stable-signed Test APK and separate smoke APK assembled.'
+              exit 0
+            else
+              status=$?
+            fi
+            if [[ $attempt == 1 ]] && ! grep -Eq '^e: .*app/src/.*[.]kt:' "$log" &&
+                grep -Eqi 'Could not (download|GET|HEAD|resolve[[:space:]])|Connection timed out|UnknownHostException' "$log"; then
+              echo '::warning::Dependency transport failed; retrying assembly once.'
+              sleep 15
+              continue
+            fi
+            python3 ../../../scripts/android/summarize-build-failure.py "$log" "$status" || true
+            exit "$status"
+          done
+      - name: Verify the signed APK and its exact accepted payload
+        id: verified
+        shell: bash
+        run: |
+          set -euo pipefail
+          out=android/src/android/app/build/outputs/apk
+          stage="$RUNNER_TEMP/tama-poco-sealed"
+          mkdir -m 0700 -- "$stage"
+          apk="$stage/$TAMA_TEST_APK_NAME"
+          probe="$stage/guest-androidTest.apk"
+          install -m 0600 "$out/tamaTest/app-tamaTest.apk" "$apk"
+          source_test=("$out"/androidTest/tamaTest/*.apk)
+          [[ ${#source_test[@]} == 1 && -s ${source_test[0]} ]]
+          install -m 0600 "${source_test[0]}" "$probe"
+          report="$stage/receipt.log"
+          python3 scripts/android/verify-poco-evaluation.py --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --source "$TAMA_TEST_SOURCE_SHA" "$apk" "$probe" | tee "$report"
+          grep -E '^(apk_sha256|size)=' "$report" >> "$GITHUB_OUTPUT"
+          {
+            printf 'TAMA_EVAL_APK=%s\nTAMA_EVAL_PROBE=%s\n' "$apk" "$probe"
+            sed -n 's/^apk_sha256=/TAMA_EVAL_SHA256=/p' "$report"
+          } >> "$GITHUB_ENV"
+      - name: Reserve space and KVM for the disposable guest
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          app=android/src/android/app/build
+          rm -rf -- "$app/intermediates" "$app/tmp"
+          available() { df -PB1 "$RUNNER_TEMP" | awk 'NR == 2 {print $4}'; }
+          floor=$((10 * 1024 ** 3))
+          if (( $(available) < floor )); then
+            test "$(realpath "$ANDROID_HOME")" = /usr/local/lib/android/sdk
+            rm -rf -- "$HOME/.gradle/caches" "$HOME/.gradle/wrapper/dists"
+            go clean -cache -modcache
+            sudo rm -rf -- "$ANDROID_HOME/ndk"
+          fi
+          free=$(available)
+          printf '::notice title=POCO guest storage::available_bytes=%s required_bytes=%s\n' "$free" "$floor"
+          (( free >= floor ))
+      - name: Smoke the exact arm64 APK on a fresh, fenced Android 15 guest
+        uses: ReactiveCircus/android-emulator-runner@1dcd0090116d15e7c562f8db72807de5e036a4ed # v2.34.0
+        timeout-minutes: 13
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          avd-name: tama-poco-disposable
+          ram-size: 4096M
+          heap-size: 512M
+          disk-size: 4G
+          emulator-boot-timeout: 240
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader -feature -Vulkan -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
+          script: bash scripts/android/tama-poco-smoke.sh
+      - name: Publish a disposable transport public key
+        shell: bash
+        env:
+          CHECK_TOKEN: ${{ github.token }}
+          APK_SHA256: ${{ steps.verified.outputs.apk_sha256 }}
+          APK_SIZE: ${{ steps.verified.outputs.size }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          # GitHub can defer job annotations until completion; the separate check must
+          # carry the exact readback and smoke receipts while the intake step is waiting.
+          mapfile -t smoke < "$RUNNER_TEMP/tama-poco-sealed/smoke-receipt.txt"
+          [[ ${#smoke[@]} == 2 ]]
+          [[ ${smoke[0]} == "sha256=$APK_SHA256 bytes=$APK_SIZE primaryCpuAbi=arm64-v8a matches_seal=true" ]]
+          [[ ${smoke[1]} == "launch=pass; junit=1/1; checkpoints=10/10; screen_samples=pass; app_crash_anr_markers=0; guest_egress=loopback-only; sha256=$APK_SHA256" ]]
+          transport="$RUNNER_TEMP/tama-apk-transport"
+          mkdir -- "$transport"
+          openssl req -x509 -newkey rsa:3072 -nodes -days 1 -sha256 \
+            -subj '/CN=Tama one-time runner transport' -keyout "$transport/runner.key" \
+            -out "$transport/runner.pem" >/dev/null 2>&1
+          cert=$(openssl x509 -in "$transport/runner.pem" -outform DER | base64 -w0)
+          printf '::notice title=Tama private transfer public key::%s\n' "$cert"
+          printf -v sealed 'source=%s; package=ai.tama.assistant.tamav2test; versionCode=531; versionName=1.0.9-tama.1-teste.8-poco; size=%s; APK SHA-256=%s; stable-signature=pass'             "$TAMA_TEST_SOURCE_SHA" "$APK_SIZE" "$APK_SHA256"
+          jq -nc --arg sealed "$sealed" --arg installed "${smoke[0]}" --arg complete "${smoke[1]}" \
+            --arg sha "$GITHUB_SHA" --arg id "$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" \
+            --arg cert "$cert" --arg details "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            '{name: ("Tama private APK transport " + $id), head_sha: $sha, external_id: $id,
+              status: "completed", conclusion: "neutral", details_url: $details,
+              output: {title: "One-time transport public certificate", summary: $cert,
+                       text: ([$sealed, $installed, $complete] | join("\n"))}}' > "$transport/check.json"
+          if ! curl --proto '=https' -fsS --max-time 15 -o /dev/null \
+            -H "Authorization: Bearer $CHECK_TOKEN" -H 'Accept: application/vnd.github+json' \
+            -H 'Content-Type: application/json' --data-binary @"$transport/check.json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/check-runs"; then
+            echo 'Public certificate was published as a job annotation instead.'
+          fi
+      - name: Authorize the one-file restricted Drive upload
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APK_SHA256: ${{ steps.verified.outputs.apk_sha256 }}
+          APK_SIZE: ${{ steps.verified.outputs.size }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          transport="$RUNNER_TEMP/tama-apk-transport"
+          export transport
+          # The URI is scoped to one new file in the owner's restricted Drive folder.
+          # It travels only encrypted to this run's public certificate.
+          cat > "$transport/intake.py" <<'PY'
+          import base64, json, os, re, subprocess, sys, time, urllib.request
+          from urllib.parse import urlsplit
+          from pathlib import Path
+
+          d = Path(os.environ['transport'])
+          phase = sys.argv[1]
+          if phase != 'intake':
+              raise SystemExit('Unknown delivery phase.')
+          tag = 'TAMA-' + phase.upper() + ' ' + os.environ['GITHUB_RUN_ID'] + '.' + os.environ['GITHUB_RUN_ATTEMPT'] + ' '
+          source = os.environ['TAMA_TEST_SOURCE_SHA']
+          api = os.environ['GITHUB_API_URL'] + '/repos/' + os.environ['GITHUB_REPOSITORY']
+          (d/'author.der').write_bytes(base64.b64decode(os.environ['TAMA_INTAKE_AUTH_PUBLIC_DER'], validate=True))
+          subprocess.run(['openssl', 'pkey', '-pubin', '-inform', 'DER', '-in', d/'author.der', '-out', d/'author.pem'], check=True)
+
+          def check(body):
+              lines = [line[len(tag):] for line in body.splitlines() if line.startswith(tag)]
+              if len(lines) != 1 or len(lines[0]) > 14_000:
+                  return False
+              try:
+                  wrapped = base64.b64decode(lines[0], validate=True)
+                  dec = subprocess.run(['openssl', 'cms', '-decrypt', '-binary', '-inform', 'DER',
+                      '-inkey', d/'runner.key', '-recip', d/'runner.pem'], input=wrapped, capture_output=True)
+                  if dec.returncode or len(dec.stdout) > 10_000:
+                      return False
+                  envelope = json.loads(dec.stdout)
+                  payload = base64.b64decode(envelope['payload'], validate=True)
+                  (d/'descriptor.json').write_bytes(payload)
+                  (d/'descriptor.sig').write_bytes(base64.b64decode(envelope['signature'], validate=True))
+                  sig = subprocess.run(['openssl', 'pkeyutl', '-verify', '-rawin', '-pubin', '-inkey', d/'author.pem',
+                      '-in', d/'descriptor.json', '-sigfile', d/'descriptor.sig'], capture_output=True)
+                  if sig.returncode:
+                      return False
+                  desc = json.loads(payload)
+                  if (desc['source'] != source or desc['run'] != tag.split()[1] or desc['phase'] != phase
+                      or desc['sha256'] != os.environ['APK_SHA256'] or desc['size'] != int(os.environ['APK_SIZE'])):
+                      return False
+                  u = urlsplit(desc['url'])
+                  if (u.scheme, u.netloc, u.path) != ('https', 'www.googleapis.com', '/upload/drive/v3/files') or u.fragment:
+                      return False
+                  (d/'drive-session').write_text(desc['url'], encoding='ascii')
+                  return True
+              except (OSError, TypeError, ValueError, KeyError):
+                  return False
+
+          deadline = time.monotonic() + 960
+          while time.monotonic() < deadline:
+              try:
+                  req = urllib.request.Request(api + '/issues/7/comments?per_page=50',
+                      headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'tama-private-apk-transfer',
+                               'Authorization': 'Bearer ' + os.environ['GH_TOKEN']})
+                  with urllib.request.urlopen(req, timeout=12) as response:
+                      comments = json.loads(response.read(1_000_000))
+                  if isinstance(comments, list) and any(check(c['body']) for c in reversed(comments) if c.get('body')):
+                      print('Signed and encrypted one-file transfer message verified.')
+                      break
+              except (OSError, TypeError, ValueError, KeyError):
+                  pass
+              time.sleep(10)
+          else:
+              raise SystemExit('::error::The authorized Drive transfer message did not arrive.')
+          PY
+          cat > "$transport/drive-upload.py" <<'PY'
+          from contextlib import closing
+          import hashlib, http.client, re, sys
+          from pathlib import Path
+          from urllib.parse import parse_qs, urlsplit
+
+          MIME = 'application/vnd.android.package-archive'
+
+
+          class UploadStopped(Exception):
+              pass
+
+
+          def endpoint(url):
+              u = urlsplit(url)
+              if (u.scheme != 'https' or u.netloc != 'www.googleapis.com'
+                  or u.path != '/upload/drive/v3/files' or u.fragment or not u.query.isascii()):
+                  raise UploadStopped('The one-time upload session is not a Google Drive file upload.')
+              fields = parse_qs(u.query, strict_parsing=True)
+              if (fields.get('uploadType') != ['resumable'] or len(fields.get('upload_id', [])) != 1
+                  or not re.fullmatch(r'[A-Za-z0-9_-]{16,512}', fields['upload_id'][0])):
+                  raise UploadStopped('The Google Drive upload reservation is invalid.')
+              return f'{u.path}?{u.query}'
+
+
+          def send(conn, path, data, offset, size, mode):
+              query = data is None
+              final = not query and offset + len(data) == size
+              total = '*' if size is None else str(size)
+              headers = {'Content-Length': str(0 if query else len(data))}
+              if mode != 'command':
+                  headers['Content-Range'] = f'bytes */{total}' if query else f'bytes {offset}-{offset+len(data)-1}/{total}'
+              if mode != 'range':
+                  headers['X-Goog-Upload-Command'] = 'query' if query else ('finalize' if final and not data else ('upload, finalize' if final else 'upload'))
+                  if size is not None:
+                      headers['X-Goog-Upload-Total-Size'] = total
+                  if not query:
+                      headers['X-Goog-Upload-Offset'] = str(offset)
+              if not query:
+                  headers['Content-Type'] = MIME
+              conn.request('PUT', path, body=b'' if query else data, headers=headers)
+              with conn.getresponse() as reply:
+                  status = reply.status
+                  hdr = {k.lower(): v for k, v in reply.getheaders()}
+                  reply.read()
+              if not query:
+                  observed = hdr.get('x-goog-upload-status', '').lower()
+                  print(f'Drive response: HTTP {status}; state={observed if observed in ("active", "final") else "not supplied"}.', flush=True)
+              return state(status, hdr, final)
+
+
+          def state(status, headers, final=False):
+              if 'location' in headers or status in (401, 403, 404, 410):
+                  raise UploadStopped(f'Drive upload session not available (HTTP {status}).')
+              server_state = headers.get('x-goog-upload-status', '').lower()
+              if status in (200, 201, 204) and server_state == 'final':
+                  return 'complete', None, 'command'
+              if status == 308 or (status in (200, 201, 204) and server_state == 'active'):
+                  accepted = headers.get('x-goog-upload-size-received', '')
+                  span = headers.get('range', '')
+                  if span:
+                      match = re.fullmatch(r'bytes=0-([0-9]+)', span)
+                      if not match:
+                          raise UploadStopped('Drive returned an invalid byte range.')
+                      end = int(match.group(1)) + 1
+                      if accepted and (not accepted.isdecimal() or int(accepted) != end):
+                          raise UploadStopped('Drive returned inconsistent offsets.')
+                      received = end
+                  elif accepted.isdecimal():
+                      received = int(accepted)
+                  else:
+                      received = 0
+                  return 'active', received, ('range' if status == 308 else 'command')
+              if final and not server_state and status in (200, 201):
+                  return 'complete', None, 'range'
+              raise UploadStopped(f'Drive did not acknowledge the upload (HTTP {status}).')
+
+
+          def main():
+              operation, uri, *args = sys.argv[1:]
+              p = endpoint(Path(uri).read_text(encoding='ascii').strip())
+              with closing(http.client.HTTPSConnection('www.googleapis.com', timeout=180)) as conn:
+                  if operation == 'check':
+                      result, offset, mode = send(conn, p, None, 0, None, 'auto')
+                      if result != 'active' or offset != 0:
+                          raise UploadStopped('Expected an empty, active one-file Drive session.')
+                      Path(uri+'.mode').write_text(mode, encoding='ascii')
+                      print('Restricted Drive upload session verified. No APK bytes sent.')
+                      return
+                  if operation != 'upload':
+                      raise UploadStopped('Unexpected upload operation.')
+                  apk, size, sha = Path(args[0]), int(args[1]), args[2]
+                  if not 0 < size < 104_857_600 or apk.stat().st_size != size:
+                      raise UploadStopped('Unexpected APK size.')
+                  # One final request needs no intermediate offset acknowledgment.
+                  data = apk.read_bytes()
+                  if len(data) != size or hashlib.sha256(data).hexdigest() != sha:
+                      raise UploadStopped('APK SHA-256 mismatch before upload.')
+                  mode = Path(uri+'.mode').read_text('ascii')
+                  if mode not in ('range', 'command'):
+                      raise UploadStopped('Unknown resumable upload protocol.')
+                  result, _, _ = send(conn, p, data, 0, size, mode)
+                  if result != 'complete':
+                      # An incomplete acknowledgment is not proof of persistence. Read the
+                      # server's committed offset; only continue if it reports progress.
+                      result, got, mode = send(conn, p, None, 0, size, 'auto')
+                      if result == 'active' and 0 < got < size:
+                          print(f'Drive persisted {got}/{size} bytes; sending only the remainder.', flush=True)
+                          result, _, _ = send(conn, p, data[got:], got, size, mode)
+                      elif result == 'active' and got == size and mode == 'command':
+                          result, _, _ = send(conn, p, b'', size, size, 'command')
+                  if result == 'complete':
+                      print('Drive finalized the upload; awaiting independent hash and access checks.')
+                      return
+              raise UploadStopped('Upload ended without a final Drive receipt.')
+
+
+          if __name__ == '__main__':
+              try:
+                  main()
+              except UploadStopped as ex:
+                  print('::error::' + str(ex), file=sys.stderr)
+                  raise SystemExit(1)
+              except (OSError, http.client.HTTPException, ValueError):
+                  # Some HTTP errors can include the request target. Never log raw exceptions.
+                  print('::error::Drive upload interrupted. The one-time URI was not logged.', file=sys.stderr)
+                  raise SystemExit(1)
+          PY
+          python3 "$transport/intake.py" intake
+          python3 "$transport/drive-upload.py" check "$transport/drive-session"
+      - name: Upload the verified APK to the restricted Drive session
+        shell: bash
+        env:
+          APK_SHA256: ${{ steps.verified.outputs.apk_sha256 }}
+          APK_SIZE: ${{ steps.verified.outputs.size }}
+        run: |
+          set +x
+          set -euo pipefail
+          transport="$RUNNER_TEMP/tama-apk-transport"
+          apk="$RUNNER_TEMP/tama-poco-sealed/$TAMA_TEST_APK_NAME"
+          python3 "$transport/drive-upload.py" upload "$transport/drive-session" "$apk" "$APK_SIZE" "$APK_SHA256"
+          rm -f -- "$transport/drive-session" "$transport/descriptor.json" "$transport/descriptor.sig"
+          echo '::notice title=Tama Drive upload finalized::Only the verified APK was sent; verify the owner-only access and stored checksum independently.'
+      - name: Remove the runner's local delivery files
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          rm -f -- android/src/android/app/build/outputs/apk/tamaTest/app-tamaTest.apk \
+            "$RUNNER_TEMP/tama-poco-sealed/$TAMA_TEST_APK_NAME"
+          rm -rf -- "$RUNNER_TEMP/tama-apk-transport" "$RUNNER_TEMP/tama-poco-sealed"
+          rm -f -- android/src/android/app/build/outputs/apk/androidTest/tamaTest/*.apk

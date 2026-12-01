@@ -41,7 +41,13 @@ One task, then exit. Non-zero exit if the agent fails.
 nanomuse daemon [--interval 3600] [--once]
 ```
 
-Advance every active goal in its own one-off session, sleep, repeat; what each pass did is printed here. Runs in Sentinel `auto` mode, so pair it with deny rules and a tight `egress_allowlist`. It is the plain, unattended cousin of the app's *Background work* switch inside `nanomuse serve`: that one picks one goal per interval, runs it in the chat's own context with the chat's Sentinel, posts the progress to the chat and remembers across restarts what it owes ([app.md](app.md#background-work)); the daemon has no chat and no memory of passes, it just runs.
+Advance every active goal in its own one-off session, sleep, repeat. The terminal prints each
+pass. It uses Sentinel `auto` mode, so pair it with deny rules and a tight `egress_allowlist`.
+The app's [Background work](app.md#background-work) instead picks one goal per interval and
+updates the main chat. Both commands use the same local scheduled-work lock and recovery log.
+Stop `nanomuse serve` before using `daemon` or `goals run` against its data directory. If the last
+attempt on a goal ended without a confirmed result, the goal is paused instead of being run
+again. Check for effects before making the goal active again.
 
 ## Goals
 

@@ -324,6 +324,7 @@ object HubActions {
         // running. Refuse a collision before "thinking", the service, or another model run;
         // the persistent journal may already have emitted its provisional "accepted" event.
         val parallel = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test"
+        if (parallel && live?.dispatchPrevented == true) throw Refused("cancelled", "This task was stopped before dispatch")
         val owner = live ?: call
         if (parallel && !running.tryStart(call.id, senderId, conversation, sessionId, owner)) {
             throw Refused("busy", "A task with this call id is still running")
@@ -341,11 +342,22 @@ object HubActions {
             // nanoMuse: preserve the normal package's original setup boundary; the
             // parallel package cleans its reservation and relay even if arm fails.
             if (!parallel) Provenance.arm(sessionId, Provenance.RUN_HUB)
+            val persistentTurn = call.args.optString("turn_id").takeIf { call.args.has("turn_id") }
+            val beforeDispatch = live?.takeIf { parallel && persistentTurn != null }?.let { invocation ->
+                {
+                    if (!invocation.beginDispatch()) throw Refused("cancelled", "This task was stopped before dispatch")
+                    Provenance.arm(sessionId, Provenance.RUN_HUB) // don't pin a turn vetoed during setup
+                }
+            }
             val stopped: Boolean
             val result = try {
-                if (parallel) Provenance.arm(sessionId, Provenance.RUN_HUB) // another device's turn, for the record
+                if (parallel && beforeDispatch == null) Provenance.arm(sessionId, Provenance.RUN_HUB)
                 runBlocking {
-                    HeadlessChatRunner.prompt(context = context, sessionId = sessionId, text = prompt, attachments = emptyList(), thinkingLevel = null, wait = true, timeoutMs = TASK_TIMEOUT_MS, persistentTurn = call.args.optString("turn_id").takeIf { call.args.has("turn_id") })
+                    HeadlessChatRunner.prompt(
+                        context = context, sessionId = sessionId, text = prompt, attachments = emptyList(),
+                        thinkingLevel = null, wait = true, timeoutMs = TASK_TIMEOUT_MS,
+                        persistentTurn = persistentTurn, beforeDispatch = beforeDispatch,
+                    )
                 }
             } finally {
                 relay.cancel()
@@ -413,24 +425,22 @@ object HubActions {
     private fun stop(context: Context, call: IncomingCall): Boolean {
         val persistentTurn = call.args.optString("turn_id").takeIf { call.args.has("turn_id") }
         val parallel = com.openminis.app.BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test"
-        // nanoMuse: retain the invocation object, not only its reusable call id.
-        val live = if (persistentTurn != null && parallel) {
-            PersistentTaskEndpoint.get(context).active(PersistentTaskEndpoint.owner(context, call), persistentTurn)
-                ?: return false
-        } else null
-        val id = if (persistentTurn != null) {
-            if (parallel) checkNotNull(live).callId
-            else PersistentTaskEndpoint.get(context).callId(PersistentTaskEndpoint.owner(context, call), persistentTurn)
-                ?: return false
-        } else call.args.optString("call")
+        val sender = call.from.optString("id")
         val cancel: (String) -> Boolean = { sessionId ->
             runBlocking { runCatching { HeadlessChatRunner.cancel(context, sessionId, persistentTurn) }.getOrDefault(false) }
         }
-        // nanoMuse: on the parallel app, a verified persistent stop marks only
-        // this live invocation, even if another call has reused the id meanwhile.
-        if (live != null) return running.stopExact(call.from.optString("id"), id, live, cancel)
-        val conversation = call.args.optString("conversation").takeUnless { call.args.has("turn_id") }
-        return running.stop(call.from.optString("id"), id, conversation, cancel)
+        if (persistentTurn != null) {
+            val endpoint = PersistentTaskEndpoint.get(context)
+            val owner = PersistentTaskEndpoint.owner(context, call)
+            // nanoMuse: before dispatch, Stop is a journal transition; afterward it
+            // must still match the invocation, even if another call reused the id.
+            if (parallel) return endpoint.stop(owner, persistentTurn) { live ->
+                running.stopExact(sender, live.callId, live, cancel)
+            }
+            val id = endpoint.callId(owner, persistentTurn) ?: return false
+            return running.stop(sender, id, null, cancel)
+        }
+        return running.stop(sender, call.args.optString("call"), call.args.optString("conversation"), cancel)
     }
 
     /**

@@ -935,7 +935,7 @@ class HubService:
             return
         conversation = str(call.args.get("conversation") or call.sender_id or "device")
         thread = self._incoming_thread(call, conversation)
-        if thread.busy or thread.device:
+        if thread.busy or thread.device or not thread.inbox.empty():
             await call.fail("busy", "this conversation is already busy")
             return
         queue = self.svc.bus.subscribe()
@@ -967,6 +967,9 @@ class HubService:
         finally:
             self.svc.bus.unsubscribe(queue)
             self._incoming.pop(call.id, None)
+        if not final:
+            await call.fail("no_answer", "The task ended without a final answer")
+            return
         await call.result(
             {
                 "text": final,
@@ -1003,6 +1006,7 @@ class HubService:
         started = False
         stopped = False
         final = ""
+        run_events: set[str] = set()
         while True:
             msg = await queue.get()
             kind = msg.get("kind")
@@ -1012,8 +1016,21 @@ class HubService:
                 ev = msg.get("event") or {}
                 if ev.get("thread") != thread.id:
                     continue
-                if ev.get("type") == "assistant" and ev.get("text") and not ev.get("quiet"):
-                    final = str(ev["text"])
+                event_id = ev.get("id")
+                if kind == "event" and isinstance(event_id, str):
+                    run_events.add(event_id)
+                elif kind == "update" and (
+                    not isinstance(event_id, str) or event_id not in run_events
+                ):
+                    # An update to a prior bubble (e.g. feedback) is not an answer.
+                    continue
+                if (
+                    started
+                    and ev.get("type") == "assistant"
+                    and ev.get("final")
+                    and not ev.get("quiet")
+                ):
+                    final = str(ev.get("text") or "").strip()
                 elif ev.get("type") == "notice" and ev.get("text") == STOPPED_NOTICE:
                     stopped = True
                 await self._forward_event(call, ev, fresh=kind == "event")
@@ -1023,11 +1040,13 @@ class HubService:
                     continue
                 if meta.get("busy"):
                     started = True
-                elif started and not meta.get("queued"):
+                elif started:
+                    # The first idle boundary closes this turn, even with another turn
+                    # in the inbox. Its later answer is not a reply to this call.
                     break
         if stopped:
             raise _RunStopped
-        return final or self.svc.ui.last_assistant_text.get(thread.id, "")
+        return final
 
     async def _forward_event(
         self, call: IncomingCall, ev: dict[str, Any], *, fresh: bool = True

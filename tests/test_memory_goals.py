@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import multiprocessing
+from multiprocessing.synchronize import Barrier
 from pathlib import Path
 
 import pytest
 
-from nanomuse.goals import GoalStore
+from nanomuse.goals import Goal, GoalStore
 from nanomuse.memory import MemoryStore
 from nanomuse.memory.store import tokenize
 
@@ -194,6 +196,96 @@ def test_goals_lifecycle(tmp_path: Path):
     rendered = goal.render()
     assert "[x] 1. Take photos" in rendered and "buyer asked" in rendered
     assert store.delete(goal.id) and store.get(goal.id) is None
+
+
+def _write_goal_from_process(
+    path: Path, goal_id: str, action: str, text: str, barrier: Barrier
+) -> None:
+    class SynchronizedGoalStore(GoalStore):
+        # Synchronize the first get in each process. With a read-before-write, both
+        # see the old state; with a single statement, the get is after the commit.
+        first_read = True
+
+        def get(self, goal_id: str) -> Goal | None:
+            goal = super().get(goal_id)
+            if self.first_read:
+                self.first_read = False
+                barrier.wait(timeout=10)
+            return goal
+
+    store = SynchronizedGoalStore(path)
+    try:
+        barrier.wait(timeout=10)
+        if action == "append_note":
+            assert store.append_note(goal_id, text) is not None
+        else:
+            assert action == "add_step"
+            assert store.add_step(goal_id, text) is not None
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("action", ["append_note", "add_step"])
+def test_goal_writes_from_two_processes_survive_reopen(tmp_path: Path, action: str):
+    path = tmp_path / "shared.db"
+    store = GoalStore(path)
+    goal = store.create("Goal", steps=["Existing step"])
+    store.append_note(goal.id, "Existing note")
+    store.close()
+
+    ctx = multiprocessing.get_context("spawn")
+    barrier = ctx.Barrier(2)
+    workers = []
+    try:
+        for text in ("From process A", "From process B"):
+            worker = ctx.Process(
+                target=_write_goal_from_process, args=(path, goal.id, action, text, barrier)
+            )
+            worker.start()
+            workers.append(worker)
+        for worker in workers:
+            worker.join(timeout=15)
+        assert [worker.exitcode for worker in workers] == [0, 0]
+    finally:
+        for worker in workers:
+            if worker.is_alive():
+                worker.kill()
+            worker.join()
+            worker.close()
+
+    reopened = GoalStore(path)
+    try:
+        saved = reopened.get(goal.id)
+        assert saved is not None
+        if action == "append_note":
+            notes = [line.split("] ", 1)[1] for line in saved.notes.splitlines()]
+            assert notes[0] == "Existing note"
+            assert sorted(notes[1:]) == ["From process A", "From process B"]
+        else:
+            assert [step.idx for step in saved.steps] == [1, 2, 3]
+            assert saved.steps[0].title == "Existing step"
+            assert sorted(step.title for step in saved.steps[1:]) == [
+                "From process A",
+                "From process B",
+            ]
+    finally:
+        reopened.close()
+
+
+def test_goal_add_step_and_note_do_not_recreate_deleted_goal(tmp_path: Path):
+    path = tmp_path / "shared.db"
+    writer, reader = GoalStore(path), GoalStore(path)
+    try:
+        goal = writer.create("To remove", steps=["Existing step"])
+        assert reader.get(goal.id) is not None
+        assert writer.delete(goal.id)
+        assert reader.append_note(goal.id, "Not saved") is None
+        assert reader.add_step(goal.id, "Not saved") is None
+        assert reader.get(goal.id) is None
+        assert reader._conn.execute("SELECT COUNT(*) FROM steps").fetchone()[0] == 0
+    finally:
+        reader.close()
+        writer.close()
 
 
 def test_goals_tool_rates_creating_a_goal_as_a_change(tmp_path: Path):

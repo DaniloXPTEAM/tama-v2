@@ -479,6 +479,17 @@ See Alibaba's [Paraformer protocol](https://help.aliyun.com/en/model-studio/webs
 [CosyVoice protocol](https://help.aliyun.com/en/model-studio/cosyvoice-websocket-api) and
 [Qwen TTS HTTP API](https://help.aliyun.com/en/model-studio/qwen-tts-api).
 
+### Gemini Live in TAMA Test
+
+The source for the parallel Test app adds **Chat → + → Gemini Live** as a separate voice session.
+It does not change the chat model, speech recognition or Read Aloud settings. Choose an enabled
+Gemini account with your own API key and Google's official address. **Start session** sends
+microphone audio to Google and may incur charges. Audio capture starts only after microphone
+permission and the service's setup acknowledgement. A session runs for up to four minutes.
+**Stop**, leaving the foreground or closing the dialog ends the session. The app does not save
+its audio or add it to chat history, and does not reconnect, switch models or run tools from Live.
+See the [Live validation status](TAMA_WORLD_GEMINI_LIVE.md) before trying it on Android.
+
 On Android 13 and later, continuous system dictation keeps feeding audio when the recognizer
 starts its next segment. A write that fails on the previous segment's closed pipe cannot
 disable the new segment's audio stream.

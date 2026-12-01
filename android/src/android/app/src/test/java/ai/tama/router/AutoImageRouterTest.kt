@@ -36,6 +36,13 @@ class AutoImageRouterTest {
         assertTrue(AutoImageRouter.pick(candidates.dropLast(1)) is AutoImageRouter.Choice.None)
     }
 
+    @Test fun `an available transport with a payment refusal cannot win even when approved`() {
+        val editor = image("editor").copy(accessBlock = AutoImageRouter.AccessBlock.PAYMENT)
+        val none = AutoImageRouter.pick(listOf(editor), editor.providerId, editor.modelId) as AutoImageRouter.Choice.None
+        assertEquals(AutoImageRouter.Reason.PAYMENT_REQUIRED, none.rejected.single().reason)
+        assertTrue(editor.supportedTransport && editor.confirmedImageGeneration && editor.imageApproved)
+    }
+
     @Test fun `preferred eligible image stays sticky and duplicates are never used`() {
         val a = image("a")
         val b = image("b")

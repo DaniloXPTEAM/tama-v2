@@ -44,10 +44,16 @@ sequenceDiagram
 | The phone | `nanomuse/phone/link.py`, `screen.py`, `operator.py`, `trace.py`, `nanomuse/tools/phone.py` | connected devices and request/response over the app's WebSocket; the screen as a screenshot plus a caption; the operator loop (MemGUI `mobile_use` dialect, coordinates on a 999 grid) with its own model; JSONL traces and their HTML rendering; `phone_screen` / `phone_act` / `phone_task` and their Sentinel assessment ([gui.md](gui.md)) |
 | LLM | `nanomuse/llm/base.py`, `openai_chat.py`, `openai_responses.py`, `prompt_tools.py`, `factory.py`, `mock.py`; `catalogue.py` + `providers.json`, `chatgpt.py`, `codex.py`, `chatgpt_proxy.py` | `BaseLLM`, streaming with `<think>` filter, retries, prompt-based tool calling, `MockLLM` for tests; the provider catalogue (who covers chat, vision, image, video); the ChatGPT sign-in (PKCE, the token store) and the Chat Completions ↔ Codex Responses translation behind `provider = "chatgpt"` and `nanomuse chatgpt proxy` |
 | Memory, goals | `nanomuse/memory/store.py`, `nanomuse/memory/consolidate.py`, `nanomuse/goals/store.py` | SQLite; keyword and meaning-based retrieval read the whole store, not the listing's 1,000-row default, and the keyword postings are reused until the database changes (edits, forgets, restores, writes from another connection); rare-word (IDF) ranking for memory injection, words in any alphabetic script plus CJK bigrams; the tidy-up planner and its checks, which refuse a merge they cannot judge; a change log with undo |
-| App server | `nanomuse/server/service.py`, `outbox.py`, `api.py`, `webui.py`, `events.py` | threads and workers, durable at-least-once hand-off for scheduled work, REST + WebSocket, `UI` implementation that turns callbacks into events, timeline persistence |
+| App server | `nanomuse/server/service.py`, `outbox.py`, `api.py`, `webui.py`, `events.py` | threads and workers, durable admission and recovery for scheduled work, REST + WebSocket, `UI` implementation that turns callbacks into events, timeline persistence |
 | Front-end | `web/src/` | React + TypeScript + Tailwind; `store.tsx` (state, WebSocket), `screens/` (tabs), `components/` (cards, avatar, markdown) |
 | Terminal | `nanomuse/console.py`, `nanomuse/cli.py` | Rich console UI with inline approvals; Typer commands |
 | Config, schema | `nanomuse/config.py`, `nanomuse/schema.py` | Pydantic settings, message and tool-call models |
+
+Memory tidy-up calls the model outside SQLite's write transaction. Each proposed change is
+applied only if all source rows still match the ones the model saw. The check, mutation and
+Undo entry share one write transaction. Semantic recall reads the current rows after awaiting
+embeddings and only uses vectors whose text hash still matches. Forget removes active memory
+and its cached vectors, not the Undo history or text already copied to a chat or a backup.
 
 Before sending a Responses API request, the runtime (`openai_responses` and the Codex
 Responses translation in `codex.py`), Android and iOS serializers make
@@ -60,7 +66,25 @@ Anything that can show the agent to a person implements `nanomuse/ui.py::UI`: te
 
 ## Threads in the app
 
-`MuseService` keeps one `MuseAgent` per thread, each with its own conversation and worker task, all sharing the memory and goals stores, the vault and the audit log. The main thread is the long conversation; side chats are separate threads; background goal passes run in their own thread and post a summary to the main one. A `contextvar` tells `WebUI` which thread a callback belongs to.
+`MuseService` keeps one `MuseAgent` per thread, each with its own conversation and worker task, all sharing the memory and goals stores, the vault and the audit log. The main thread is the long conversation; side chats are separate threads; background goal passes run as separate turns in the main chat. A `contextvar` tells `WebUI` which thread a callback belongs to.
+
+Appending a goal note and assigning the index of a new step each use one SQLite write statement.
+Concurrent connections to the same goal database do not overwrite a note or choose the same next
+index in these operations. This is not a lease for the whole agent or a replay guarantee for tools.
+
+Scheduled work is recorded in SQLite before queueing, with a unique key for its source occurrence.
+The local worker must commit `pending` → `running` before it can call the agent. The terminal's
+one-off goal pass reserves `running` in the same transaction that creates it. These paths share an
+OS lock on `scheduled-deliveries.db.writer` and only the lock holder can claim, admit or settle
+deliveries. The lock is not a PID file and must not be unlinked while in use.
+
+Recovery requeues only unstarted work in the original local chat. A started attempt without a
+confirmed result becomes `indeterminate`; older `pending` rows that could already have run are
+treated the same way on migration. `done` records a normally terminated run, not proof of a
+particular external effect. `cancelled` consumes a skipped occurrence without reporting a firing.
+After a terminal state the runtime can resume source acknowledgement separately, by comparing the
+same occurrence rather than advancing a cadence again. An interrupted goal is paused for review.
+This is neither fencing across hosts or old binaries nor exactly-once execution in external tools.
 
 Timeline writes are coalesced but versioned: shutdown flushes the newest snapshot, and an
 older worker write cannot replace it afterwards. The model conversation history is written

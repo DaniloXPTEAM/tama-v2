@@ -22,6 +22,79 @@ val appCustomization = Properties().apply {
 fun customizationValue(key: String): String =
     (appCustomization.getProperty(key) ?: "").replace("\"", "\\\"")
 
+// nanoMuse: opt-in artwork candidate, kept out of default builds and private delivery.
+val tamaHabitatCarePreview = providers.gradleProperty("tamaHabitatCarePreview").orNull == "true"
+check(!tamaHabitatCarePreview || (providers.gradleProperty("tamaTestInstrumentation").orNull == "true" &&
+    providers.gradleProperty("nm.abi").orNull == "x86_64" && System.getenv("TAMA_TEST_KEYSTORE_FILE").isNullOrBlank())) {
+    "Habitat artwork review needs an unsigned-for-delivery x86_64 Test guest with instrumentation"
+}
+// nanoMuse: assembly only. The one dedicated CI job discards its APK and never receives a
+// delivery signer. Neither the regular Android verification nor the delivery job can opt in.
+val tamaHabitatCareDeviceQa = providers.gradleProperty("tamaHabitatCareDeviceQa").orNull == "true"
+val localPipDeviceQa = System.getenv("CI").isNullOrBlank() && System.getenv("GITHUB_ACTIONS").isNullOrBlank()
+val pipDeviceQaBuildCheck = System.getenv("CI") == "true" && System.getenv("GITHUB_ACTIONS") == "true" &&
+    System.getenv("GITHUB_EVENT_NAME") == "push" && System.getenv("GITHUB_REPOSITORY") == "DaniloXPTEAM/tama-v2" &&
+    System.getenv("GITHUB_REF") == "refs/heads/arena/a4704b56-tama-v2" &&
+    System.getenv("GITHUB_WORKFLOW_REF") ==
+        "DaniloXPTEAM/tama-v2/.github/workflows/tama-pip-device-qa.yml@refs/heads/arena/a4704b56-tama-v2"
+check(!tamaHabitatCareDeviceQa || (!tamaHabitatCarePreview &&
+    providers.gradleProperty("tamaTestInstrumentation").orNull != "true" &&
+    providers.gradleProperty("nm.abi").orNull == "arm64-v8a" && (localPipDeviceQa || pipDeviceQaBuildCheck) &&
+    System.getenv("TAMA_TEST_KEYSTORE_FILE").isNullOrBlank() &&
+    gradle.startParameter.taskNames == listOf(":app:assembleTamaTest"))) {
+    "Pip device QA needs the local or isolated build check, debug-signed arm64-v8a :app:assembleTamaTest only"
+}
+// nanoMuse: the .9 opt-in is for private qualification. Keep the .8 workflow and default Test/Normal distinct.
+val tamaSignedPocoEvaluation = providers.gradleProperty("tamaPocoEvaluation").orNull == "true"
+// nanoMuse: disposable-signature QA, distinct from signed POCO integration and upgrades.
+val tamaLocalIntegrationQa = providers.gradleProperty("tamaLocalIntegrationQa").orNull == "true"
+val tamaPocoEvaluation = tamaSignedPocoEvaluation || tamaLocalIntegrationQa
+val tamaPocoEdition = providers.gradleProperty("tamaPocoEdition").orNull ?: if (tamaLocalIntegrationQa) "9" else "8"
+check(tamaPocoEdition == "8" || (tamaPocoEdition == "9" && tamaPocoEvaluation)) {
+    "Select an approved POCO edition only in the isolated arm64 evaluation"
+}
+val integrationWorkflow = "tama-android-integration.yml"
+val tamaPocoIntegration = tamaSignedPocoEvaluation && System.getenv("GITHUB_WORKFLOW_REF") ==
+    "DaniloXPTEAM/tama-v2/.github/workflows/$integrationWorkflow@refs/heads/arena/a4704b56-tama-v2"
+val tamaPocoWorkflows = if (tamaPocoEdition == "9") listOf("tama-poco-upgrade.yml", "tama-poco-final.yml", integrationWorkflow)
+    else listOf("tama-poco-evaluation.yml")
+val isolatedPocoTasks = listOf(":app:assembleTamaTest", ":app:assembleTamaTestAndroidTest")
+check(!tamaSignedPocoEvaluation || (!tamaHabitatCarePreview && !tamaHabitatCareDeviceQa &&
+    providers.gradleProperty("tamaTestInstrumentation").orNull != "true" &&
+    providers.gradleProperty("nm.abi").orNull == "arm64-v8a" &&
+    System.getenv("GITHUB_ACTIONS") == "true" && System.getenv("GITHUB_EVENT_NAME") == "push" &&
+    System.getenv("GITHUB_REPOSITORY") == "DaniloXPTEAM/tama-v2" &&
+    System.getenv("GITHUB_REF") == "refs/heads/arena/a4704b56-tama-v2" &&
+    tamaPocoWorkflows.any { System.getenv("GITHUB_WORKFLOW_REF") ==
+        "DaniloXPTEAM/tama-v2/.github/workflows/$it@refs/heads/arena/a4704b56-tama-v2" } &&
+    !System.getenv("TAMA_TEST_KEYSTORE_FILE").isNullOrBlank() &&
+    gradle.startParameter.taskNames == isolatedPocoTasks)) {
+    "POCO evaluation requires the isolated signed arm64 Test build and its separate smoke APK"
+}
+val localQaStore = System.getenv("TAMA_LOCAL_QA_STORE")?.takeIf { it.isNotBlank() }?.let { File(it) }
+// nanoMuse: the hosted opt-in is for one private QA job only. Keep CI visible and never pass the POCO key.
+val localIntegrationQaHost = listOf("CI", "GITHUB_ACTIONS", "GITHUB_WORKFLOW_REF", "RUNNER_ENVIRONMENT",
+    "TAMA_HOSTED_INTEGRATION_QA").all { System.getenv(it).isNullOrBlank() }
+val hostedIntegrationQaHost = System.getenv("TAMA_HOSTED_INTEGRATION_QA") == "true" &&
+    System.getenv("CI") == "true" && System.getenv("GITHUB_ACTIONS") == "true" &&
+    System.getenv("RUNNER_ENVIRONMENT") == "github-hosted" && System.getenv("GITHUB_EVENT_NAME") == "push" &&
+    System.getenv("GITHUB_JOB") == "android-guest" && System.getenv("GITHUB_REPOSITORY") == "DaniloXPTEAM/tama-v2" &&
+    System.getenv("GITHUB_REF") == "refs/heads/arena/a4704b56-tama-v2" && System.getenv("GITHUB_WORKFLOW_REF") ==
+        "DaniloXPTEAM/tama-v2/.github/workflows/tama-android-real-qa.yml@refs/heads/arena/a4704b56-tama-v2" &&
+    System.getenv("GITHUB_SHA")?.matches(Regex("[a-f0-9]{40}")) == true &&
+    System.getenv("GITHUB_WORKFLOW_SHA") == System.getenv("GITHUB_SHA")
+check(!tamaLocalIntegrationQa || (!tamaSignedPocoEvaluation && tamaPocoEdition == "9" &&
+    !tamaHabitatCarePreview && !tamaHabitatCareDeviceQa && (localIntegrationQaHost || hostedIntegrationQaHost) &&
+    listOf("TAMA_TEST_KEYSTORE_FILE", "TAMA_TEST_KEYSTORE_BASE64", "TAMA_TEST_STORE_PASSWORD",
+        "TAMA_TEST_KEY_ALIAS", "TAMA_TEST_KEY_PASSWORD").all { System.getenv(it).isNullOrBlank() } &&
+    localQaStore?.isFile == true && !rootProject.file("app/provider-customization.properties").exists() &&
+    !rootProject.file("keystore.properties").exists() && !rootProject.file("../../keystore.properties").exists() &&
+    providers.gradleProperty("tamaTestInstrumentation").orNull != "true" &&
+    providers.gradleProperty("nm.abi").orNull == "arm64-v8a" && gradle.startParameter.taskNames == isolatedPocoTasks)) {
+    "Integration QA needs the disposable arm64 Test build in an approved guest lane with no private signing configuration"
+}
+val includePipCarePreview = tamaHabitatCarePreview || tamaHabitatCareDeviceQa
+
 android {
     namespace = "com.openminis.app"
     // [T-android-dynamic-island] Bumped 35→36 so the Android 16 (Baklava)
@@ -40,6 +113,25 @@ android {
     // keyPassword; git-ignored) and fall back to the debug key otherwise, so a
     // release APK can be built by anyone. One key for every version.
     signingConfigs {
+        // nanoMuse: the app and separate AndroidTest use the same throwaway debug identity.
+        if (tamaLocalIntegrationQa) getByName("debug") {
+            storeFile = checkNotNull(localQaStore)
+            storeType = "JKS"
+        }
+        // TAMA V2: an optional private signer is supplied from the environment,
+        // never committed. Without it the test build still uses the debug key;
+        // that fallback does not guarantee updates across machines or CI runs.
+        val tamaStore = System.getenv("TAMA_TEST_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
+        if (tamaStore != null) {
+            fun required(name: String): String = System.getenv(name)?.takeIf { it.isNotBlank() }
+                ?: error("Missing private test signing setting: $name")
+            create("tamaPrivateTest") {
+                storeFile = file(tamaStore)
+                storePassword = required("TAMA_TEST_STORE_PASSWORD")
+                keyAlias = required("TAMA_TEST_KEY_ALIAS")
+                keyPassword = required("TAMA_TEST_KEY_PASSWORD")
+            }
+        }
         val keystoreProperties = rootProject.file("../../keystore.properties")
         if (keystoreProperties.isFile) {
             val props = Properties()
@@ -60,6 +152,8 @@ android {
         versionCode = 530
         versionName = "1.0.9-tama.1"
 
+        buildConfigField("boolean", "TAMA_HABITAT_CARE_PREVIEW", "false")
+        buildConfigField("boolean", "TAMA_POCO_EVALUATION", "false")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // System prompt prefix required by Anthropic for Claude Code OAuth
@@ -98,8 +192,16 @@ android {
         create("tamaTest") {
             initWith(getByName("debug"))
             applicationIdSuffix = ".tamav2test"
-            signingConfig = signingConfigs.getByName("debug")
+            versionNameSuffix = when {
+                tamaLocalIntegrationQa -> "-teste.9-poco-qa-local"
+                tamaPocoIntegration -> "-teste.$tamaPocoEdition-poco-qa"
+                tamaPocoEvaluation -> "-teste.$tamaPocoEdition-poco"
+                else -> "-teste.7"
+            }
+            signingConfig = signingConfigs.findByName("tamaPrivateTest") ?: signingConfigs.getByName("debug")
             matchingFallbacks += listOf("debug")
+            buildConfigField("boolean", "TAMA_HABITAT_CARE_PREVIEW", includePipCarePreview.toString())
+            buildConfigField("boolean", "TAMA_POCO_EVALUATION", tamaPocoEvaluation.toString())
         }
         release {
             isMinifyEnabled = true
@@ -136,6 +238,11 @@ android {
         }
     }
 
+    // The smoke assembles a separate instrumentation APK; it never becomes part of the app.
+    if (tamaPocoEvaluation || providers.gradleProperty("tamaTestInstrumentation").orNull == "true") {
+        testBuildType = "tamaTest"
+    }
+
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
@@ -145,6 +252,9 @@ android {
     // without this it fails with "Cannot find the schema file in the assets
     // folder" no matter that the files exist on disk.
     sourceSets {
+        if (includePipCarePreview || tamaPocoEvaluation) {
+            getByName("tamaTest").assets.srcDir("src/tamaHabitatCarePreview/assets")
+        }
         getByName("androidTest") {
             assets.srcDirs("$projectDir/schemas")
         }
@@ -162,6 +272,13 @@ android {
         // a fixed detector (tracked at issuetracker.google.com/388538014).
         checkReleaseBuilds = false
         disable += "NonNullableMutableLiveData"
+    }
+}
+
+// nanoMuse: evaluation version codes do not change Android Normal or default Test.
+androidComponents {
+    onVariants(selector().withBuildType("tamaTest")) { variant ->
+        if (tamaPocoEvaluation) variant.outputs.forEach { it.versionCode.set(if (tamaPocoEdition == "9") 532 else 531) }
     }
 }
 
@@ -364,6 +481,11 @@ dependencies {
     androidTestImplementation(composeBom)
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+    if (providers.gradleProperty("tamaTestInstrumentation").orNull == "true") {
+        add("tamaTestImplementation", "androidx.compose.ui:ui-test-manifest")
+    }
     androidTestImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+    // nanoMuse: loopback WebSocket for the isolated Test routine/Hub Stop probe.
+    androidTestImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     androidTestImplementation("junit:junit:4.13.2")
 }

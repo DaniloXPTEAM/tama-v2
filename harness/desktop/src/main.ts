@@ -12,6 +12,7 @@ import { defaultHelperPath, HELPER_NAME, MacHelper } from "./mac-helper";
 import * as macPermissions from "./mac-permissions";
 import { Operator, SCREEN_PERMISSION_TEXT, type Marker } from "./operator";
 import { startOperatorServer, type OperatorServer } from "./operator-server";
+import { tamaRuntimeMenu } from "./tama-runtime-menu";
 import { EXTERNAL_URL, navigationVerdict, sameOrigin } from "./navigation";
 import { editContextMenu, installWindowPermissions } from "./window-permissions";
 import { readPrivateJson, writePrivateJson } from "./private-json";
@@ -1957,6 +1958,7 @@ function buildMenu(): void {
         { role: "togglefullscreen" },
       ],
     },
+    tamaRuntimeMenu(),
     { label: T.window, role: "windowMenu" },
     { label: T.help, submenu: help },
   ];

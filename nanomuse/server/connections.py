@@ -470,8 +470,14 @@ class Connections:
     def __init__(self, svc: MuseService):
         self.svc = svc
         self.data = load_app_settings(svc.data_dir)
-        # MCP servers added from the app, connected on demand: name -> manager
+        # MCP servers added from the app, connected on demand: name -> manager.
+        # nanoMuse: one add/delete at a time, including discovery and transport cleanup.
         self._mcp: dict[str, MCPManager] = {}
+        self._mcp_lock = asyncio.Lock()
+        self._mcp_closed = False
+        app_mcp = {m["name"] for m in (self.data.get("mcp") or {}).get("servers") or []}
+        startup = svc.app.mcp
+        self._mcp_read_only = {cfg.name for cfg in startup.servers} - app_mcp if startup else set()
         # calendar feeds that come from config.toml (the app cannot delete those, only its own)
         app_feeds = {f.get("name") for f in (self.data.get("calendar") or {}).get("feeds") or []}
         self._toml_feeds = [
@@ -949,7 +955,7 @@ class Connections:
         if vectors is None:
             return {"ok": False, "error": emb.reason[:400]}
         indexed = 0
-        if app_.memory.index is not None and await app_.memory.index.ensure(app_.memory.all()):
+        if app_.memory.index is not None and await app_.memory.index.ensure():
             indexed = app_.memory.index.status()["indexed"]
         self._publish()
         return {
@@ -1686,18 +1692,27 @@ class Connections:
             raise ValueError("the server needs a name")
         if not (cfg.command or cfg.url):
             raise ValueError("give either a command to run or a URL to connect to")
+        if any(not key.strip() for key in cfg.env):
+            raise ValueError("an environment variable needs a name")
+        async with self._mcp_lock:
+            if self._mcp_closed:
+                raise RuntimeError("the runtime is shutting down")
+            return await self._put_mcp(cfg)
+
+    async def _put_mcp(self, cfg: MCPServerSettings) -> dict[str, Any]:
+        stored = (self.data.get("mcp") or {}).get("servers") or []
+        # nanoMuse: config.toml and the built-in device aren't editable in Connections.
+        if cfg.name in self._mcp_read_only:
+            raise ValueError("this server is not managed by the app")
         env: dict[str, str] = {}
         for key, value in cfg.env.items():
-            if not key.strip():
-                raise ValueError("an environment variable needs a name")
             if value and not self.vault.has_placeholders(value):
                 secret = mcp_env_vault_name(cfg.name, key)
                 self.vault.set(secret, value)
                 value = "{{vault:" + secret + "}}"
             env[key] = value
         cfg = cfg.model_copy(update={"env": env})
-        await self.remove_mcp(cfg.name, save=False)
-        stored = (self.data.get("mcp") or {}).get("servers") or []
+        await self._disconnect_mcp(cfg.name)
         servers = [m for m in stored if m.get("name") != cfg.name]
         # a server replaced under the same name: the vault entries its old `env` made
         # and the new one does not name go with it
@@ -1713,7 +1728,10 @@ class Connections:
         apply_app_settings(self.settings, {"mcp": {"servers": [cfg.model_dump(mode="json")]}})
         # placeholders typed in the app resolve like the file's; a refused key is logged masked
         manager = MCPManager(
-            [cfg], resolve=lambda v: self.vault.resolve(v, strict=False), redact=self.vault.redact
+            [cfg],
+            resolve=lambda v: self.vault.resolve(v, strict=False),
+            redact=self.vault.redact,
+            registry=self.svc.app.tools,
         )
         tools = await manager.connect()
         if not tools:
@@ -1726,35 +1744,38 @@ class Connections:
                 "be tried again when the runtime starts"
             )
         self._mcp[cfg.name] = manager
-        self.svc.app.tools.add(*tools)
         self._publish()
         if cfg.url:
             self._share_connectors()
         return self.view()
 
-    async def remove_mcp(self, name: str, save: bool = True) -> bool:
-        servers = (self.data.get("mcp") or {}).get("servers") or []
-        known = any(m.get("name") == name for m in servers)
-        if save and not known:
-            return False
-        for t in [t for t in self.svc.app.tools if getattr(t, "server", None) == name]:
-            self.svc.app.tools.remove(t.name)
-        manager = self._mcp.pop(name, None)
+    async def _disconnect_mcp(self, name: str) -> None:
+        # nanoMuse: after a restart, an app-managed server may belong to the startup manager.
+        manager = self._mcp.get(name)
         if manager is not None:
             await manager.close()
-        self.settings.mcp.servers = [m for m in self.settings.mcp.servers if m.name != name]
-        if save:
+            self._mcp.pop(name)
+        if self.svc.app.mcp is not None:
+            await self.svc.app.mcp.close_server(name)
+
+    async def remove_mcp(self, name: str) -> bool:
+        async with self._mcp_lock:
+            servers = (self.data.get("mcp") or {}).get("servers") or []
+            matches = [m for m in servers if m.get("name") == name]
+            if not matches:
+                return False
+            await self._disconnect_mcp(name)
+            self.settings.mcp.servers = [m for m in self.settings.mcp.servers if m.name != name]
             # the vault entries `add_mcp` made for this server's env go with it; one the
             # person set themselves (any other name) stays
-            for m in servers:
-                if m.get("name") == name:
-                    for secret in self._mcp_env_secrets(name, m.get("env") or {}):
-                        self.vault.delete(secret)
+            for m in matches:
+                for secret in self._mcp_env_secrets(name, m.get("env") or {}):
+                    self.vault.delete(secret)
             self.data["mcp"] = {"servers": [m for m in servers if m.get("name") != name]}
             self._save()
             self._publish()
             self._share_connectors()
-        return True
+            return True
 
     @staticmethod
     def _mcp_env_secrets(server: str, env: dict[str, Any]) -> list[str]:
@@ -1769,8 +1790,11 @@ class Connections:
         return out
 
     async def close(self) -> None:
-        for manager in self._mcp.values():
-            await manager.close()
+        async with self._mcp_lock:
+            self._mcp_closed = True
+            for manager in self._mcp.values():
+                await manager.close()
+            self._mcp.clear()
 
     # ------------------------------------------------------------------ vault / onboarding
     def set_secret(self, name: str, value: str) -> list[str]:

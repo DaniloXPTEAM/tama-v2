@@ -73,6 +73,22 @@ in-app updater must first be upgraded with the downloaded installer. Development
 builds do not run an installer. This uses the existing installation behaviour;
 mixed copies or stale installation registration need to be sorted out separately.
 
+## Reading a local TAMA Runtime
+
+The **TAMA Runtime** menu is separate from the relay and the nanoMuse Python app. It reads the
+compatible Java Runtime on `127.0.0.1:17755`. Choose **Sync events** and select `runtime.token`
+from that Runtime's data directory. The native process remembers the path only while the app is
+open; it rereads the file for each operation. Connect only to a Runtime you control on this
+computer. Neither the renderer nor the browser receives the credential.
+
+The menu shows recent event references and saves a checkpoint, without the events' text. Select
+**Sync events** again to read more pages. When the log generation changes, it starts from the
+beginning. An empty log discards the old cursor; a legacy log is only shown if it fits in one
+page, and is never resumed by cursor. To consult a receipt, copy the request ID and select
+**Check receipt using copied ID**. That looks up the existing state, without retrying the request,
+issuing a command or applying an approval. If the result is uncertain, check for effects before
+trying again. Browser pairing is not enabled by this menu.
+
 ## Using your own relay on Windows
 
 If you run a relay, Desktop can use its address. Follow [Running your own](cloud.md#running-your-own)

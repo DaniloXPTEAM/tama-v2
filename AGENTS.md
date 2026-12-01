@@ -8,6 +8,9 @@ herdadas abaixo sobre manter um espelho puxável, sincronizar, distribuir releas
 não autorizam nenhuma dessas ações. Não use provedores pagos sem autorização, não desinstale ou
 limpe dados de aplicativos e não inicie Gabi V2 antes de concluir o motor. A presença de uma
 instrução de release legada não é autorização para executá-la. Preserve licenças e atribuições.
+Antes de qualquer teste físico, conclua a preparação e as provas sem aparelho do Planner Mestre
+P01–P38. Siga o [portão pré-aparelho](docs/TAMA_V2_MATRIZ_ANDROID_QA.md#portao-pre-aparelho).
+Enquanto houver pendência nessa fase, não solicite diagnóstico do POCO nem altere a instalação.
 
 nanoMuse is an open-source personal agent for every device a person owns: a phone app (Android and iOS, built on OpenMinis), a desktop app (a DeepSeek Harness plugin in an Electron shell), a Python runtime for the hands, a web console, and the relay that signs people in and lets their devices talk. Everything is GPL-3.0-or-later; read [CONTRIBUTING.md](CONTRIBUTING.md) first and [docs/architecture.md](docs/architecture.md) before touching the runtime.
 

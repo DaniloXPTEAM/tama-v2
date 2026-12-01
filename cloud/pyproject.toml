@@ -27,6 +27,11 @@ nanomuse-cloud = "nanomuse_cloud.__main__:main"
 [tool.hatch.build.targets.wheel]
 packages = ["nanomuse_cloud"]
 
+[tool.hatch.build.targets.sdist]
+# Keep the console source and deploy templates, but not workstation dependencies or state.
+only-include = ["nanomuse_cloud", "console", "deploy", "tests", "README.md", "pyproject.toml", ".env.example", ".dockerignore", "Dockerfile", "Caddyfile", "docker-compose.yml", "docker-compose.local.yml"]
+exclude = ["node_modules", "dist", "build", "__pycache__", ".pytest_cache", ".ruff_cache", ".env", ".env.*", "!/.env.example", "*.py[cod]"]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
