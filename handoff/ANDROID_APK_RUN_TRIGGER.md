@@ -1,6 +1,15 @@
 # Solicitação one-shot de APK Android privado
 
-`request_id: coder-handoff-2026-11-18-01`
+`request_id: coder-handoff-2026-11-18-02`
+
+## Reexecução após correção de compilação
+
+O pedido `coder-handoff-2026-11-18-01` acionou o run `47516733610`, que falhou na etapa
+`Assemble parallel test locally`, com erro Kotlin em `ChatScreen.kt:6439`. Nenhum APK válido foi
+produzido ou enviado; as etapas de entrega e QA ficaram sem execução, e nenhum aparelho foi alterado.
+A correção move a
+leitura do estado de nomeação para o escopo de composição da tela e adiciona uma regressão estática.
+Este pedido `-02` autoriza uma única nova tentativa inicial; não repetir nem fazer rerun automático.
 
 ## Fonte fixada
 

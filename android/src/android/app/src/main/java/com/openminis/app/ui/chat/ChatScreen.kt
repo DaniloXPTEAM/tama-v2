@@ -579,6 +579,8 @@ fun ChatScreen(
     // continue to read viewModel.messages directly inside the VM.
     val messages by viewModel.uiMessages.collectAsState()
     val nmTestChat = BuildConfig.APPLICATION_ID == "ai.tama.assistant.tamav2test" // nanoMuse
+    val nmNamingCard by viewModel.nmNamingCard.collectAsState()
+    val nmChoosingName = nmNamingCard != null && nmNamingCard?.chosen == null
     val hasOlderMessages by viewModel.hasOlderMessages.collectAsState()
     val isStreaming by viewModel.isStreaming.collectAsState()
     // nanoMuse: a local diagnostic preview is not a chat message or a model request.
@@ -6340,8 +6342,6 @@ fun ChatScreen(
                                         // nanoMuse: while the name chooser is
                                         // up, the composer asks for a name
                                         // (Muse: "Write a name here").
-                                        val nmNamingCard by viewModel.nmNamingCard.collectAsState()
-                                        val nmChoosingName = nmNamingCard != null && nmNamingCard?.chosen == null
                                         Crossfade(
                                             targetState = placeholderIndex,
                                             animationSpec = tween(durationMillis = fadeMs),

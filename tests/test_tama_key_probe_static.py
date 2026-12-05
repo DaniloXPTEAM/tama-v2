@@ -65,6 +65,19 @@ class KeyProbeIntegration(unittest.TestCase):
             r'testBuildType = "tamaTest"\s*\}',
         )
 
+    def test_live_dialog_gate_reads_naming_state_in_chat_composition_scope(self):
+        chat = (MAIN / "com/openminis/app/ui/chat/ChatScreen.kt").read_text()
+        composition = chat.index("val messages by viewModel.uiMessages.collectAsState()")
+        naming_gate = chat.index("val nmChoosingName = nmNamingCard != null", composition)
+        text_field = chat.index("val nmTextField: @Composable", composition)
+        live_gate = chat.index("val nmCanStartLive =", text_field)
+        self.assertLess(naming_gate, text_field)
+        self.assertLess(text_field, live_gate)
+        self.assertNotIn(
+            "val nmNamingCard by viewModel.nmNamingCard.collectAsState()",
+            chat[text_field:live_gate],
+        )
+
     def test_portuguese_success_does_not_claim_the_key_is_valid(self):
         resources = MAIN.parent / "res/values-pt-rBR/nm_strings.xml"
         root = ElementTree.parse(resources)
