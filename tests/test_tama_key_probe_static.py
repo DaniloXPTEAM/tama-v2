@@ -51,7 +51,7 @@ class KeyProbeIntegration(unittest.TestCase):
         step = workflow.split("- name: Compile parallel Compose instrumentation locally", 1)[
             1
         ].split("- name:", 1)[0]
-        self.assertIn("if: ${{ !inputs.deliver_to_drive }}", step)
+        self.assertIn("if: ${{ steps.signer.outputs.private_delivery != 'true' }}", step)
         self.assertIn("-PtamaTestInstrumentation=true :app:compileTamaTestAndroidTestKotlin", step)
         self.assertNotIn("secrets.", step)
         for forbidden in ("connectedTamaTestAndroidTest", "adb ", "assemble", "upload-artifact"):
