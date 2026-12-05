@@ -66,18 +66,18 @@ class FailureSummary(unittest.TestCase):
             workflow.index("- name: Verify separate APK identities locally"),
             workflow.index("- name: Run parallel routing, key probe and history tests"),
         )
+        delivery = workflow.index("- name: Deliver the fully checked APK to a new restricted Drive folder")
+        self.assertIn("if: ${{ success() && steps.signer.outputs.private_delivery == 'true' }}", workflow)
         self.assertLess(
             workflow.index("- name: Verify APK version and record build identity before QA"),
-            workflow.index("- name: Deliver only to a new restricted Drive folder"),
+            delivery,
         )
         self.assertLess(
-            workflow.index("- name: Deliver only to a new restricted Drive folder"),
             workflow.index("- name: Run parallel routing, key probe and history tests"),
+            delivery,
         )
-        self.assertLess(
-            workflow.index("- name: Deliver only to a new restricted Drive folder"),
-            workflow.index("- name: Run normal debug isolation tests"),
-        )
+        self.assertLess(workflow.index("- name: Run normal debug isolation tests"), delivery)
+        self.assertLess(workflow.index("- name: Compile parallel Compose instrumentation locally"), delivery)
 
     def test_compiler_locations_include_only_checkout_kotlin_file_and_line(self):
         with tempfile.TemporaryDirectory() as tmp:

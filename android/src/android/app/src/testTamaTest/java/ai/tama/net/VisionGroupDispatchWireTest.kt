@@ -1,5 +1,9 @@
 package ai.tama.net
 
+import android.content.ContextWrapper
+import android.content.res.Resources
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import ai.tama.pricing.ModelCostGuard
 import ai.tama.router.AutoModelStore
 import com.openminis.app.data.model.LLMModel
@@ -9,10 +13,18 @@ import com.openminis.app.data.model.ProviderCredential
 import com.openminis.app.data.model.ProviderInstance
 import com.openminis.app.data.model.ProviderType
 import com.openminis.app.data.repository.ProviderRepository
+import com.openminis.app.offload.OffloadPermissionManager
 import com.openminis.app.tools.VisionGroupResolver
 import io.github.nanomuse.pet.PetPrefsContext
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.QueueDispatcher
@@ -21,22 +33,94 @@ import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
+import org.mockito.ArgumentMatchers.any
+import org.mockito.ArgumentMatchers.anyInt
+import org.mockito.MockedStatic
+import org.mockito.Mockito
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.`when`
 import org.mockito.Mockito.verifyNoInteractions
-import java.util.concurrent.TimeUnit
 
-/** Actual fresh provider clients, loopback only. No Android bitmap decode, provider account or billing. */
+/** Real provider clients and one-time approval flow; network stays on loopback. */
 class VisionGroupDispatchWireTest {
-    @Before fun allowFixtureCost() { ModelCostGuard.setAllowedForCurrentProcess(true) }
-    @After fun resetFixtureCost() { ModelCostGuard.setAllowedForCurrentProcess(false) }
+    private lateinit var context: FixtureContext
+    private var bitmapFactory: MockedStatic<BitmapFactory>? = null
 
-    private class Fixture(server: MockWebServer, key: String? = "fixture-key") {
-        val context = PetPrefsContext()
+    @Before
+    fun setUp() {
+        context = FixtureContext()
+        AutoModelStore.setEnabled(context, false)
+        ModelCostGuard.setAllowedForCurrentProcess(true)
+        OffloadPermissionManager.init(context)
+        OffloadPermissionManager.setLevel(
+            "image_generation",
+            OffloadPermissionManager.PermissionLevel.ASK_ONCE,
+        )
+
+        // The JVM unit-test Android stubs cannot decode a bitmap. Keep the actual
+        // fresh-approval path, but supply a harmless thumbnail sentinel so this
+        // wire test does not claim to test Android's image decoder or UI rendering.
+        bitmapFactory = Mockito.mockStatic(BitmapFactory::class.java).also { mocked ->
+            val preview = mock(Bitmap::class.java)
+            mocked.`when`<Bitmap?> {
+                BitmapFactory.decodeByteArray(
+                    any(ByteArray::class.java),
+                    anyInt(),
+                    anyInt(),
+                    any(BitmapFactory.Options::class.java),
+                )
+            }.thenAnswer { invocation ->
+                invocation.getArgument<BitmapFactory.Options>(3).apply {
+                    outWidth = 1
+                    outHeight = 1
+                }
+                preview
+            }
+        }
+    }
+
+    @After
+    fun resetFixtureState() {
+        try {
+            bitmapFactory?.close()
+        } finally {
+            AutoModelStore.setEnabled(context, false)
+            OffloadPermissionManager.setLevel(
+                "image_generation",
+                OffloadPermissionManager.PermissionLevel.ASK_ONCE,
+            )
+            ModelCostGuard.setAllowedForCurrentProcess(false)
+        }
+    }
+
+    private class FixtureContext : ContextWrapper(PetPrefsContext()) {
+        private val resources = Mockito.mock(Resources::class.java) { invocation ->
+            if (invocation.method.name == "getString") "Allow this fixture image upload" else null
+        }
+
+        override fun getResources(): Resources = resources
+    }
+
+    private class Fixture(
+        val server: MockWebServer,
+        val context: FixtureContext,
+        key: String? = "fixture-key",
+    ) {
+        val sessionId = "vision-group-${UUID.randomUUID()}"
         val config = ProviderConfig(visionGroupId = "fixture-group")
-        private val model = LLMModel("fixture-vision", "Fixture vision", "fixture", inputModalities = listOf("text", "image"))
-        val primary = ProviderInstance("one", "Primary", ProviderType.openAI, ProviderCredential.apiKey,
-            customBaseURL = server.url("/v1").toString())
+        private val model = LLMModel(
+            "fixture-vision",
+            "Fixture vision",
+            "fixture",
+            inputModalities = listOf("text", "image"),
+        )
+        val primary = ProviderInstance(
+            "one",
+            "Primary",
+            ProviderType.openAI,
+            ProviderCredential.apiKey,
+            customBaseURL = server.url("/v1").toString(),
+        )
         val second = primary.copy(id = "two", label = "Second")
         val repo: ProviderRepository = mock(ProviderRepository::class.java)
 
@@ -51,24 +135,59 @@ class VisionGroupDispatchWireTest {
             `when`(repo.resolveVisionCandidates(0)).thenReturn(candidates)
         }
 
-        suspend fun describe(freeOnly: Boolean = false, onAttempt: (() -> Unit)? = null) = VisionGroupResolver.describe(
-            repo, context, byteArrayOf(1, 2, 3, 4), "image/png", customPrompt = "What shape is shown?",
-            onAttempt = { onAttempt?.invoke() }, nmFreeOnly = { freeOnly },
+        suspend fun describe(
+            freeOnly: Boolean = false,
+            onAttempt: (() -> Unit)? = null,
+        ) = VisionGroupResolver.describe(
+            repo,
+            context,
+            byteArrayOf(1, 2, 3, 4),
+            "image/png",
+            customPrompt = "What shape is shown?",
+            onAttempt = { onAttempt?.invoke() },
+            nmFreeOnly = { freeOnly },
+            nmSessionId = sessionId,
         )
     }
 
-    private fun server() = MockWebServer().apply { dispatcher = QueueDispatcher().apply { setFailFast(true) }; start() }
+    private fun server() = MockWebServer().apply {
+        dispatcher = QueueDispatcher().apply { setFailFast(true) }
+        start()
+    }
 
-    @Test fun eligibleManualGroupSendsOneDescriptionRequestWithAnImagePart() = runBlocking {
+    private suspend fun describeAfterFreshResponse(
+        fixture: Fixture,
+        response: OffloadPermissionManager.Response = OffloadPermissionManager.Response.ALLOW_ONCE,
+    ): VisionGroupResolver.VisionResult = coroutineScope {
+        val result = async(start = CoroutineStart.UNDISPATCHED) { fixture.describe() }
+        val request = withTimeout(2_000) {
+            OffloadPermissionManager.pendingRequest.first { it?.sessionId == fixture.sessionId }
+        } ?: error("The vision request did not ask for fresh, session-owned approval")
+        assertEquals("image_generation", request.toolName)
+        assertTrue(request.oneTimeOnly)
+        assertTrue(request.ownerOnly)
+        assertEquals(1, request.referencePreviews.size)
+        assertEquals(0, fixture.server.requestCount)
+        OffloadPermissionManager.respondToRequest(request.requestId, response)
+        result.await()
+    }
+
+    @Test
+    fun eligibleManualGroupSendsOneDescriptionRequestWithAnImagePart() = runBlocking {
         server().use { server ->
-            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
-                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"A blue square.\"}}]}\n\n" +
-                    "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
-                    "data: [DONE]\n\n",
-            ))
-            val fixture = Fixture(server)
-            assertEquals(VisionGroupResolver.Access.READY, VisionGroupResolver.attachmentAccess(fixture.repo, fixture.context, false))
-            val result = fixture.describe() as VisionGroupResolver.VisionResult.Success
+            server.enqueue(
+                MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                    "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"A blue square.\"}}]}\n\n" +
+                        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+                        "data: [DONE]\n\n",
+                ),
+            )
+            val fixture = Fixture(server, context)
+            assertEquals(
+                VisionGroupResolver.Access.READY,
+                VisionGroupResolver.attachmentAccess(fixture.repo, fixture.context, false),
+            )
+            val result = describeAfterFreshResponse(fixture) as VisionGroupResolver.VisionResult.Success
             assertEquals("A blue square.", result.description)
             assertTrue(result.modelName.contains("Primary"))
             assertEquals(1, server.requestCount)
@@ -82,58 +201,118 @@ class VisionGroupDispatchWireTest {
         }
     }
 
-    @Test fun automaticFreeOnlyAndNoCostStopBeforeResolvingProviders() = runBlocking {
-        val context = PetPrefsContext()
+    @Test
+    fun automaticFreeOnlyAndNoCostStopBeforeResolvingProviders() = runBlocking {
         val repo = mock(ProviderRepository::class.java)
         AutoModelStore.setEnabled(context, true)
-        assertEquals(VisionGroupResolver.Access.AUTOMATIC_BLOCKED, VisionGroupResolver.attachmentAccess(repo, context, false))
-        assertTrue(VisionGroupResolver.describe(repo, context, byteArrayOf(1), "image/png") is VisionGroupResolver.VisionResult.Failure)
+        assertEquals(
+            VisionGroupResolver.Access.AUTOMATIC_BLOCKED,
+            VisionGroupResolver.attachmentAccess(repo, context, false),
+        )
+        assertTrue(
+            VisionGroupResolver.describe(repo, context, byteArrayOf(1), "image/png") is
+                VisionGroupResolver.VisionResult.Failure,
+        )
         AutoModelStore.setEnabled(context, false)
-        assertEquals(VisionGroupResolver.Access.COST_BLOCKED, VisionGroupResolver.attachmentAccess(repo, context, true))
-        assertTrue(VisionGroupResolver.describe(repo, context, byteArrayOf(1), "image/png", nmFreeOnly = { true }) is VisionGroupResolver.VisionResult.Failure)
+        assertEquals(
+            VisionGroupResolver.Access.COST_BLOCKED,
+            VisionGroupResolver.attachmentAccess(repo, context, true),
+        )
+        assertTrue(
+            VisionGroupResolver.describe(repo, context, byteArrayOf(1), "image/png", nmFreeOnly = { true }) is
+                VisionGroupResolver.VisionResult.Failure,
+        )
         ModelCostGuard.setAllowedForCurrentProcess(false)
-        assertEquals(VisionGroupResolver.Access.COST_BLOCKED, VisionGroupResolver.attachmentAccess(repo, context, false))
-        assertTrue(VisionGroupResolver.describe(repo, context, byteArrayOf(1), "image/png") is VisionGroupResolver.VisionResult.Failure)
+        assertEquals(
+            VisionGroupResolver.Access.COST_BLOCKED,
+            VisionGroupResolver.attachmentAccess(repo, context, false),
+        )
+        assertTrue(
+            VisionGroupResolver.describe(repo, context, byteArrayOf(1), "image/png") is
+                VisionGroupResolver.VisionResult.Failure,
+        )
         verifyNoInteractions(repo)
     }
 
-    @Test fun missingCredentialAndUnreviewedRecipientSendNothing() = runBlocking {
+    @Test
+    fun missingCredentialAndUnreviewedRecipientSendNothing() = runBlocking {
         server().use { server ->
             for (key in listOf(null, "gsk_fixture_not_a_real_credential")) {
-                val fixture = Fixture(server, key)
-                assertEquals(VisionGroupResolver.Access.NO_ELIGIBLE_MODEL, VisionGroupResolver.attachmentAccess(fixture.repo, fixture.context, false))
+                val fixture = Fixture(server, context, key)
+                assertEquals(
+                    VisionGroupResolver.Access.NO_ELIGIBLE_MODEL,
+                    VisionGroupResolver.attachmentAccess(fixture.repo, fixture.context, false),
+                )
                 assertTrue(fixture.describe() is VisionGroupResolver.VisionResult.Failure)
             }
             assertEquals(0, server.requestCount)
         }
     }
 
-    @Test fun modeCostGroupAndSessionAreRecheckedBeforeSendingPixels() = runBlocking {
+    @Test
+    fun modeCostGroupAndSessionAreRecheckedBeforeSendingPixels() = runBlocking {
         server().use { server ->
-            val mode = Fixture(server)
-            assertTrue(mode.describe { AutoModelStore.setEnabled(mode.context, true); AutoModelStore.setEnabled(mode.context, false) }
-                is VisionGroupResolver.VisionResult.Failure)
-            val cost = Fixture(server)
-            assertTrue(cost.describe { ModelCostGuard.setAllowedForCurrentProcess(false); ModelCostGuard.setAllowedForCurrentProcess(true) }
-                is VisionGroupResolver.VisionResult.Failure)
-            val group = Fixture(server)
-            assertTrue(group.describe { group.config.visionGroupId = "replacement" }
-                is VisionGroupResolver.VisionResult.Failure)
-            val session = Fixture(server)
-            assertTrue(VisionGroupResolver.describe(session.repo, session.context, byteArrayOf(1), "image/png",
-                nmStillOwned = { false }) is VisionGroupResolver.VisionResult.Failure)
+            val mode = Fixture(server, context)
+            assertTrue(
+                mode.describe {
+                    AutoModelStore.setEnabled(mode.context, true)
+                    AutoModelStore.setEnabled(mode.context, false)
+                } is VisionGroupResolver.VisionResult.Failure,
+            )
+            val cost = Fixture(server, context)
+            assertTrue(
+                cost.describe {
+                    ModelCostGuard.setAllowedForCurrentProcess(false)
+                    ModelCostGuard.setAllowedForCurrentProcess(true)
+                } is VisionGroupResolver.VisionResult.Failure,
+            )
+            val group = Fixture(server, context)
+            assertTrue(
+                group.describe { group.config.visionGroupId = "replacement" } is
+                    VisionGroupResolver.VisionResult.Failure,
+            )
+            val session = Fixture(server, context)
+            assertTrue(
+                VisionGroupResolver.describe(
+                    session.repo,
+                    session.context,
+                    byteArrayOf(1, 2, 3, 4),
+                    "image/png",
+                    nmSessionId = session.sessionId,
+                    nmStillOwned = { false },
+                ) is VisionGroupResolver.VisionResult.Failure,
+            )
+            assertNull(OffloadPermissionManager.pendingRequest.value)
             assertEquals(0, server.requestCount)
         }
     }
 
-    @Test fun unavailableOrRedirectingProviderDoesNotReplayOrWalkGroup() = runBlocking {
+    @Test
+    fun oneTimeApprovalDenialSendsNoImageRequest() = runBlocking {
         server().use { server ->
-            val fixture = Fixture(server)
-            server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "0").setBody("unavailable"))
-            assertTrue(fixture.describe() is VisionGroupResolver.VisionResult.Failure)
+            val fixture = Fixture(server, context)
+            val result = describeAfterFreshResponse(
+                fixture,
+                OffloadPermissionManager.Response.DENY_SESSION,
+            )
+            assertTrue(result is VisionGroupResolver.VisionResult.Failure)
+            assertEquals(0, server.requestCount)
+        }
+    }
+
+    @Test
+    fun unavailableOrRedirectingProviderDoesNotReplayOrWalkGroup() = runBlocking {
+        server().use { server ->
+            val fixture = Fixture(server, context)
+            server.enqueue(
+                MockResponse().setResponseCode(503).setHeader("Retry-After", "0").setBody("unavailable"),
+            )
+            assertTrue(describeAfterFreshResponse(fixture) is VisionGroupResolver.VisionResult.Failure)
             assertEquals(1, server.requestCount)
-            server.enqueue(MockResponse().setResponseCode(307).setHeader("Location", server.url("/other")))
-            assertTrue(fixture.describe() is VisionGroupResolver.VisionResult.Failure)
+            server.enqueue(
+                MockResponse().setResponseCode(307).setHeader("Location", server.url("/other")),
+            )
+            assertTrue(describeAfterFreshResponse(fixture) is VisionGroupResolver.VisionResult.Failure)
             assertEquals(2, server.requestCount)
         }
     }

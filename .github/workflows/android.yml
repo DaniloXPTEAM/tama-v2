@@ -272,13 +272,7 @@ jobs:
             echo '### Public Test APK artifact'
             echo "- Download (expires after seven days): $ARTIFACT_URL"
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Deliver only to a new restricted Drive folder
-        if: ${{ steps.signer.outputs.private_delivery == 'true' }}
-        env:
-          TAMA_TEST_DRIVE_OAUTH_JSON: ${{ secrets.TAMA_TEST_DRIVE_OAUTH_JSON }}
-        run: |
-          python3 scripts/android/deliver-private-drive.py android/src/android/app/build/outputs/apk/tamaTest/app-tamaTest.apk
-      - name: Check Android wiring and local SQLite fixture after APK delivery
+      - name: Check Android wiring and local SQLite fixture
         run: |
           PYTHONPATH=tests python3 -m unittest \
             test_tama_usage_order test_tama_larger_context_static \
@@ -394,6 +388,12 @@ jobs:
             rm -f "$RUNNER_TEMP/tama-compose-compile.log"
             exit "$status"
           fi
+      - name: Deliver the fully checked APK to a new restricted Drive folder
+        if: ${{ success() && steps.signer.outputs.private_delivery == 'true' }}
+        env:
+          TAMA_TEST_DRIVE_OAUTH_JSON: ${{ secrets.TAMA_TEST_DRIVE_OAUTH_JSON }}
+        run: |
+          python3 scripts/android/deliver-private-drive.py android/src/android/app/build/outputs/apk/tamaTest/app-tamaTest.apk
       - name: Remove private test signer
         if: ${{ always() }}
         run: |

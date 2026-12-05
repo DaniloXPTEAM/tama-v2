@@ -1,6 +1,16 @@
-# One-shot request: public GitHub artifact for the Android Test APK
+# Consumed one-shot request: public GitHub artifact for the Android Test APK
 
 `request_id: coder-handoff-2026-11-18-04`
+
+## Status
+
+The one public-artifact authorization was consumed by run `47528627349` for source
+`3d6cd461638e0af9696df7bef548a03f3c2b2cee`. Artifact `15936258238` was created with SHA-256
+`f1f2dadc8b932f4ea1b3cdd2c5b01e711fdaf6e52f22cb8b454e581d3817a967`, but the run failed in
+`Run parallel routing, key probe and history tests`; logs could not be recovered. This artifact is
+not a verified delivery and must not be used as the final APK. The authorization is consumed: do not
+rerun it or create another public artifact. The exact scope assertion required by the workflow's
+public-artifact gate is intentionally no longer present below.
 
 ## Previous request result
 
@@ -14,15 +24,16 @@ but that ephemeral file is not available for download now. No device was changed
 Request `coder-handoff-2026-11-18-03` created run `47528542557`, which stopped at the source-pin
 gate before toolchain setup or secret use: the workflow expected the prior Portuguese base label,
 while the request recorded the same pinned SHA under its English label. No build, artifact, Drive
-write or QA ran. This request `-04` aligns the gate with the documented English label and authorizes
-one initial attempt.
+write or QA ran. Request `-04` corrected the base-label gate and authorized one initial attempt,
+which is recorded as consumed above.
 
-The user explicitly approved a GitHub Actions artifact after being told that this repository is
-public and anyone with repository access may download the artifact.
+The user approved that single GitHub Actions artifact after being told that this repository is
+public and anyone with repository access may download it. That authorization does not cover a second
+public artifact.
 
-## Public artifact scope
+## Public artifact scope, consumed
 
-- Public artifact mode: only the Test APK; seven-day retention; repository is public and artifact may be downloaded by anyone with repository access.
+- This public scope was one-time only and is now consumed. Do not use it to trigger another artifact.
 - Upload only `android/src/android/app/build/outputs/apk/tamaTest/app-tamaTest.apk`, after package/version/ABI/hash checks and verification with the stable Test signing certificate.
 - Name the artifact `Tama-V2-Test-<full commit SHA>`. Do not upload the normal debug APK, keystore, OAuth data, or other files.
 - Skip the Drive transfer in this mode. The artifact is uploaded before post-build QA; later QA failure must not erase a verified artifact.
@@ -37,6 +48,12 @@ public and anyone with repository access may download the artifact.
 
 ## One-shot integrity gate
 
-The push must carry the marker `[tama-public-apk-artifact]`, change this request file, and be the first run attempt. Before toolchain setup or secret use, the workflow verifies the request ID and artifact scope above, the selected base, the pinned `ish` and `proot` submodule commits, and exact checkout identity. The stable Test signer is required; Drive OAuth is not used in this mode. Do not rerun or automatically retry this request.
+The original push carried `[tama-public-apk-artifact]` and passed the first-attempt check, but its
+authorization is consumed. This file intentionally no longer contains the exact scope assertion
+required by the public-artifact gate, so a repeat of that public request fails before toolchain setup
+or secret use. A validation-only `workflow_dispatch` with `deliver_to_drive=false` creates no public
+artifact and does not call Drive. It still verifies the selected base, pinned `ish` and `proot`
+submodule commits, and exact checkout identity. Do not rerun the public request or automatically
+retry it.
 
 Never add a keystore, secret, token, OAuth JSON, or credential to this file, the repository, or public Actions output.

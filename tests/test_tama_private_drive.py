@@ -125,10 +125,17 @@ class PrivateDrive(unittest.TestCase):
         self.assertIn("`request_id: coder-handoff-2026-11-18-04`", text)
         self.assertIn("- Selected remote base: `45c3a4f13b7d778ab9ad41280cf64639cffc3f52`", text)
         self.assertIn("seven-day retention; repository is public", text)
+        trigger = (ROOT / "handoff/ANDROID_APK_RUN_TRIGGER.md").read_text()
+        self.assertIn("authorization is consumed", trigger)
+        self.assertNotIn(
+            "- Public artifact mode: only the Test APK; seven-day retention; repository is public "
+            "and artifact may be downloaded by anyone with repository access.",
+            trigger,
+        )
         self.assertNotIn("github.event.head_commit.added", text)
         self.assertNotIn("github.event.head_commit.modified", text)
         self.assertEqual(
-            1, text.count("if: ${{ steps.signer.outputs.private_delivery == 'true' }}")
+            1, text.count("if: ${{ success() && steps.signer.outputs.private_delivery == 'true' }}")
         )
         self.assertIn("if: ${{ steps.signer.outputs.private_delivery != 'true' }}", text)
         self.assertIn("if: ${{ steps.signer.outputs.stable_signer_required == 'true' }}", text)
@@ -150,21 +157,22 @@ class PrivateDrive(unittest.TestCase):
             text.index("Verify separate APK identities"), text.index("Check stable signature")
         )
         self.assertLess(text.index("Check stable signature"), text.index("Upload only the verified Test APK"))
-        self.assertLess(
-            text.index("Upload only the verified Test APK"), text.index("Deliver only to a new restricted")
-        )
+        delivery = text.index("Deliver the fully checked APK to a new restricted Drive folder")
+        self.assertIn("if: ${{ success() && steps.signer.outputs.private_delivery == 'true' }}", text)
+        self.assertLess(text.index("Upload only the verified Test APK"), delivery)
         self.assertLess(
             text.index("Upload only the verified Test APK"),
-            text.index("Check Android wiring and local SQLite fixture after APK delivery"),
+            text.index("Check Android wiring and local SQLite fixture"),
         )
-        self.assertLess(
-            text.index("Deliver only to a new restricted"),
-            text.index("Check Android wiring and local SQLite fixture after APK delivery"),
-        )
-        self.assertLess(
-            text.index("Check Android wiring and local SQLite fixture after APK delivery"),
-            text.index("Run parallel routing, key probe and history tests"),
-        )
+        wiring = text.index("Check Android wiring and local SQLite fixture")
+        junit = text.index("Run parallel routing, key probe and history tests")
+        debug = text.index("Run normal debug isolation tests")
+        compose = text.index("Compile parallel Compose instrumentation locally")
+        self.assertLess(text.index("Upload only the verified Test APK"), wiring)
+        self.assertLess(wiring, junit)
+        self.assertLess(junit, delivery)
+        self.assertLess(debug, delivery)
+        self.assertLess(compose, delivery)
         self.assertLess(
             text.index("Verify APK version and record build identity before QA"),
             text.index("Check stable signature"),
