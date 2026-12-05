@@ -12,7 +12,12 @@ not a verified delivery and must not be used as the final APK. The authorization
 rerun it or create another public artifact. The exact scope assertion required by the workflow's
 public-artifact gate is intentionally no longer present below. A validation-only dispatch was
 attempted with `deliver_to_drive=false`, but GitHub returned HTTP 403 `Resource not accessible by
-integration`; no Actions run, artifact upload, or Drive write started.
+integration`; no Actions run, artifact upload, or Drive write started. The subsequent private-mode
+push created run `47547261386` for source `c7f6ec65a5ced6788a9477c654c73122ba1edd02`. Native
+build, APK identity, version and stable-signature checks passed; Python/Node checks passed. The
+TAMA Test unit step failed at `VisionGroupDispatchWireTest.kt:52`; the private Drive step was skipped
+by the new post-QA gate, and no artifact or Drive write occurred. `gh run view --log-failed` again
+returned EOF, so the exact exception remains unconfirmed; do not treat this APK as a delivery.
 
 ## Previous request result
 

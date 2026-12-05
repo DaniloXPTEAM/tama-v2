@@ -1,5 +1,6 @@
 package ai.tama.net
 
+import android.content.Context
 import android.content.ContextWrapper
 import android.content.res.Resources
 import android.graphics.Bitmap
@@ -49,7 +50,6 @@ class VisionGroupDispatchWireTest {
     @Before
     fun setUp() {
         context = FixtureContext()
-        AutoModelStore.setEnabled(context, false)
         ModelCostGuard.setAllowedForCurrentProcess(true)
         OffloadPermissionManager.init(context)
         OffloadPermissionManager.setLevel(
@@ -84,7 +84,6 @@ class VisionGroupDispatchWireTest {
         try {
             bitmapFactory?.close()
         } finally {
-            AutoModelStore.setEnabled(context, false)
             OffloadPermissionManager.setLevel(
                 "image_generation",
                 OffloadPermissionManager.PermissionLevel.ASK_ONCE,
@@ -93,10 +92,17 @@ class VisionGroupDispatchWireTest {
         }
     }
 
-    private class FixtureContext : ContextWrapper(PetPrefsContext()) {
+    private class FixtureContext(
+        private val preferences: PetPrefsContext = PetPrefsContext(),
+    ) : ContextWrapper(preferences) {
         private val resources = Mockito.mock(Resources::class.java) { invocation ->
             if (invocation.method.name == "getString") "Allow this fixture image upload" else null
         }
+
+        override fun getApplicationContext(): Context = this
+
+        override fun getSharedPreferences(name: String, mode: Int) =
+            preferences.getSharedPreferences(name, mode)
 
         override fun getResources(): Resources = resources
     }
