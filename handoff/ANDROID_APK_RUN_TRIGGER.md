@@ -24,6 +24,12 @@ Android disponíveis são executados após a geração e a entrega privada inici
 o APK no POCO, limpa dados ou altera o aparelho. Um run verde, sozinho, não equivale a QA física ou
 homologação.
 
+## Integridade do gatilho
+
+O primeiro step verifica que este arquivo foi adicionado ou modificado no commit executado e que o
+run é a primeira tentativa; essa validação ocorre antes da configuração da toolchain e do uso de
+secrets. Se qualquer condição falhar, o job para sem montar ou enviar APK.
+
 Não adicionar keystore, segredo, token, ID de pasta ou credencial a este arquivo, ao repositório ou
 à saída pública do Actions. Se a assinatura ou a privacidade do Drive não puderem ser comprovadas,
 a entrega falha fechada e o APK permanece `NOT_DELIVERED`.

@@ -31,10 +31,7 @@ jobs:
                  || contains(github.event.head_commit.message, '[tama-poco-final]')))
           && (!(github.event_name == 'push' && github.ref == 'refs/heads/arena/cfeb18b9-tama-v2')
               || (github.repository == 'DaniloXPTEAM/tama-v2'
-                  && github.run_attempt == '1'
-                  && contains(github.event.head_commit.message, '[tama-private-apk-delivery]')
-                  && (contains(github.event.head_commit.added, 'handoff/ANDROID_APK_RUN_TRIGGER.md')
-                      || contains(github.event.head_commit.modified, 'handoff/ANDROID_APK_RUN_TRIGGER.md'))))
+                  && contains(github.event.head_commit.message, '[tama-private-apk-delivery]')))
           && (!inputs.deliver_to_drive || (github.event_name == 'workflow_dispatch'
               && github.repository == 'DaniloXPTEAM/tama-v2' && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-24.04
@@ -50,6 +47,14 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test -z "$(git status --porcelain)"
+          if [ "$GITHUB_REF" = 'refs/heads/arena/cfeb18b9-tama-v2' ]; then
+            test "$GITHUB_RUN_ATTEMPT" = '1'
+            test -f handoff/ANDROID_APK_RUN_TRIGGER.md
+            git diff-tree --no-commit-id --name-only --diff-filter=AM -r "$GITHUB_SHA" | \
+              grep -Fxq 'handoff/ANDROID_APK_RUN_TRIGGER.md'
+            grep -Fxq -- '- HEAD remoto-base selecionado: `45c3a4f13b7d778ab9ad41280cf64639cffc3f52`' \
+              handoff/ANDROID_APK_RUN_TRIGGER.md
+          fi
           {
             echo '### Android build source'
             echo "- Repository: $GITHUB_REPOSITORY"
@@ -85,7 +90,7 @@ jobs:
           TEST_STORE_PASSWORD: ${{ secrets.TAMA_TEST_STORE_PASSWORD }}
           TEST_KEY_ALIAS: ${{ secrets.TAMA_TEST_KEY_ALIAS }}
           TEST_KEY_PASSWORD: ${{ secrets.TAMA_TEST_KEY_PASSWORD }}
-          PRIVATE_DELIVERY: ${{ (github.event_name == 'workflow_dispatch' && inputs.deliver_to_drive) || (github.event_name == 'push' && github.repository == 'DaniloXPTEAM/tama-v2' && github.ref == 'refs/heads/arena/cfeb18b9-tama-v2' && github.run_attempt == '1' && contains(github.event.head_commit.message, '[tama-private-apk-delivery]') && (contains(github.event.head_commit.added, 'handoff/ANDROID_APK_RUN_TRIGGER.md') || contains(github.event.head_commit.modified, 'handoff/ANDROID_APK_RUN_TRIGGER.md'))) }}
+          PRIVATE_DELIVERY: ${{ (github.event_name == 'workflow_dispatch' && inputs.deliver_to_drive) || (github.event_name == 'push' && github.repository == 'DaniloXPTEAM/tama-v2' && github.ref == 'refs/heads/arena/cfeb18b9-tama-v2' && contains(github.event.head_commit.message, '[tama-private-apk-delivery]')) }}
         run: |
           set -euo pipefail
           printf 'private_delivery=%s\n' "$PRIVATE_DELIVERY" >> "$GITHUB_OUTPUT"
