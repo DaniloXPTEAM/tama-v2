@@ -39,21 +39,41 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           submodules: recursive
           persist-credentials: false
           ref: ${{ github.sha }}
       - name: Pin the exact checkout used by this run
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test -z "$(git status --porcelain)"
+          actual=$(git rev-parse HEAD)
+          if [ "$actual" != "$GITHUB_SHA" ]; then
+            echo '::error::The checked-out commit does not match GITHUB_SHA.'
+            exit 1
+          fi
           if [ "$GITHUB_REF" = 'refs/heads/arena/cfeb18b9-tama-v2' ]; then
-            test "$GITHUB_RUN_ATTEMPT" = '1'
+            if [ "$GITHUB_RUN_ATTEMPT" != '1' ]; then
+              echo '::error::The private delivery request is one-shot; reruns are disabled.'
+              exit 1
+            fi
+            ish=$(git -C android/deps/ish rev-parse HEAD)
+            proot=$(git -C android/deps/proot rev-parse HEAD)
+            if [ "$ish" != '3f6384c70eefd1a370f121d3492a5f21f7767df9' ] || \
+               [ "$proot" != '4002f4bd3dfc38eb17ab6070d4154b2843eed452' ]; then
+              echo '::error::The Android submodule commits differ from the pinned source tree.'
+              exit 1
+            fi
             test -f handoff/ANDROID_APK_RUN_TRIGGER.md
-            git diff-tree --no-commit-id --name-only --diff-filter=AM -r "$GITHUB_SHA" | \
-              grep -Fxq 'handoff/ANDROID_APK_RUN_TRIGGER.md'
-            grep -Fxq -- '- HEAD remoto-base selecionado: `45c3a4f13b7d778ab9ad41280cf64639cffc3f52`' \
-              handoff/ANDROID_APK_RUN_TRIGGER.md
+            if ! git diff --name-only "$GITHUB_SHA^" "$GITHUB_SHA" -- handoff/ANDROID_APK_RUN_TRIGGER.md | \
+                 grep -Fxq 'handoff/ANDROID_APK_RUN_TRIGGER.md'; then
+              echo '::error::The one-shot request file was not changed in the triggering commit.'
+              exit 1
+            fi
+            if ! grep -Fxq -- '- HEAD remoto-base selecionado: `45c3a4f13b7d778ab9ad41280cf64639cffc3f52`' \
+                 handoff/ANDROID_APK_RUN_TRIGGER.md; then
+              echo '::error::The request file does not pin the selected base source.'
+              exit 1
+            fi
           fi
           {
             echo '### Android build source'

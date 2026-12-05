@@ -116,8 +116,11 @@ class PrivateDrive(unittest.TestCase):
         self.assertIn("[tama-private-apk-delivery]", text)
         self.assertIn("handoff/ANDROID_APK_RUN_TRIGGER.md", text)
         self.assertIn("github.repository == 'DaniloXPTEAM/tama-v2'", text)
-        self.assertIn("test \"$GITHUB_RUN_ATTEMPT\" = '1'", text)
-        self.assertIn("git diff-tree --no-commit-id --name-only --diff-filter=AM -r", text)
+        self.assertIn('fetch-depth: 2', text)
+        self.assertIn("if [ \"$GITHUB_RUN_ATTEMPT\" != '1' ]", text)
+        self.assertIn('git diff --name-only "$GITHUB_SHA^" "$GITHUB_SHA" -- handoff/ANDROID_APK_RUN_TRIGGER.md', text)
+        self.assertIn('3f6384c70eefd1a370f121d3492a5f21f7767df9', text)
+        self.assertIn('4002f4bd3dfc38eb17ab6070d4154b2843eed452', text)
         self.assertNotIn("github.event.head_commit.added", text)
         self.assertNotIn("github.event.head_commit.modified", text)
         self.assertEqual(

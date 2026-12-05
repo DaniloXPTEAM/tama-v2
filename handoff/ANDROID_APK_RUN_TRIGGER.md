@@ -26,9 +26,9 @@ homologação.
 
 ## Integridade do gatilho
 
-O primeiro step verifica que este arquivo foi adicionado ou modificado no commit executado e que o
-run é a primeira tentativa; essa validação ocorre antes da configuração da toolchain e do uso de
-secrets. Se qualquer condição falhar, o job para sem montar ou enviar APK.
+O primeiro step compara o commit executado com seu pai, verifica que este arquivo mudou, confere os
+pins dos submódulos `ish` e `proot` e exige a primeira tentativa; isso ocorre antes da configuração
+da toolchain e do uso de secrets. Se qualquer condição falhar, o job para sem montar ou enviar APK.
 
 Não adicionar keystore, segredo, token, ID de pasta ou credencial a este arquivo, ao repositório ou
 à saída pública do Actions. Se a assinatura ou a privacidade do Drive não puderem ser comprovadas,
