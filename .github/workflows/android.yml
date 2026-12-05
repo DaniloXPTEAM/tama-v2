@@ -54,7 +54,7 @@ jobs:
           fi
           if [ "$GITHUB_REF" = 'refs/heads/arena/cfeb18b9-tama-v2' ]; then
             if [ "$GITHUB_RUN_ATTEMPT" != '1' ]; then
-              echo '::error::The private delivery request is one-shot; reruns are disabled.'
+              echo '::error::This delivery request is one-shot; reruns are disabled.'
               exit 1
             fi
             ish=$(git -C android/deps/ish rev-parse HEAD)
@@ -70,14 +70,14 @@ jobs:
               echo '::error::The one-shot request file was not changed in the triggering commit.'
               exit 1
             fi
-            if ! grep -Fxq -- '- HEAD remoto-base selecionado: `45c3a4f13b7d778ab9ad41280cf64639cffc3f52`' \
+            if ! grep -Fxq -- '- Selected remote base: `45c3a4f13b7d778ab9ad41280cf64639cffc3f52`' \
                  handoff/ANDROID_APK_RUN_TRIGGER.md; then
               echo '::error::The request file does not pin the selected base source.'
               exit 1
             fi
             commit_message=$(git log -1 --format=%B "$GITHUB_SHA")
             if [[ "$commit_message" == *"[tama-public-apk-artifact]"* ]]; then
-              if ! grep -Fxq -- '`request_id: coder-handoff-2026-11-18-03`' \
+              if ! grep -Fxq -- '`request_id: coder-handoff-2026-11-18-04`' \
                    handoff/ANDROID_APK_RUN_TRIGGER.md || \
                  ! grep -Fxq -- '- Public artifact mode: only the Test APK; seven-day retention; repository is public and artifact may be downloaded by anyone with repository access.' \
                    handoff/ANDROID_APK_RUN_TRIGGER.md; then

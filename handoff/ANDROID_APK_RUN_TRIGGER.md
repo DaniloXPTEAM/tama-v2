@@ -1,6 +1,6 @@
 # One-shot request: public GitHub artifact for the Android Test APK
 
-`request_id: coder-handoff-2026-11-18-03`
+`request_id: coder-handoff-2026-11-18-04`
 
 ## Previous request result
 
@@ -10,6 +10,12 @@ checks passed. The private Drive delivery step failed, so all later QA steps wer
 has no GitHub artifact, and the Drive connected to this session has no item matching that run. The
 APK digest observed on the runner was `3041ce768c2585654be2ff6264b042801b856aa87304450d8cf3f2f92c696415`,
 but that ephemeral file is not available for download now. No device was changed.
+
+Request `coder-handoff-2026-11-18-03` created run `47528542557`, which stopped at the source-pin
+gate before toolchain setup or secret use: the workflow expected the prior Portuguese base label,
+while the request recorded the same pinned SHA under its English label. No build, artifact, Drive
+write or QA ran. This request `-04` aligns the gate with the documented English label and authorizes
+one initial attempt.
 
 The user explicitly approved a GitHub Actions artifact after being told that this repository is
 public and anyone with repository access may download the artifact.
