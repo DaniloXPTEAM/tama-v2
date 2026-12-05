@@ -1,10 +1,9 @@
 package ai.tama.net
 
 import android.content.Context
-import android.content.ContextWrapper
-import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import ai.tama.media.ImageUploadApproval
 import ai.tama.pricing.ModelCostGuard
 import ai.tama.router.AutoModelStore
 import com.openminis.app.data.model.LLMModel
@@ -25,7 +24,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.QueueDispatcher
@@ -44,12 +43,24 @@ import org.mockito.Mockito.verifyNoInteractions
 
 /** Real provider clients and one-time approval flow; network stays on loopback. */
 class VisionGroupDispatchWireTest {
-    private lateinit var context: FixtureContext
+    private lateinit var context: Context
     private var bitmapFactory: MockedStatic<BitmapFactory>? = null
 
     @Before
     fun setUp() {
-        context = FixtureContext()
+        val preferences = PetPrefsContext()
+        context = Mockito.mock(Context::class.java) { invocation ->
+            when (invocation.method.name) {
+                "getApplicationContext" -> invocation.mock
+                "getSharedPreferences" -> preferences.getSharedPreferences(
+                    invocation.getArgument<String>(0),
+                    invocation.getArgument<Int>(1),
+                )
+                "getString" -> "Allow this fixture image upload"
+                else -> null
+            }
+        }
+        AutoModelStore.setEnabled(context, false)
         ModelCostGuard.setAllowedForCurrentProcess(true)
         OffloadPermissionManager.init(context)
         OffloadPermissionManager.setLevel(
@@ -77,6 +88,7 @@ class VisionGroupDispatchWireTest {
                 preview
             }
         }
+        assertNotNull(ImageUploadApproval.preview(byteArrayOf(1, 2, 3, 4)))
     }
 
     @After
@@ -84,6 +96,7 @@ class VisionGroupDispatchWireTest {
         try {
             bitmapFactory?.close()
         } finally {
+            AutoModelStore.setEnabled(context, false)
             OffloadPermissionManager.setLevel(
                 "image_generation",
                 OffloadPermissionManager.PermissionLevel.ASK_ONCE,
@@ -92,24 +105,9 @@ class VisionGroupDispatchWireTest {
         }
     }
 
-    private class FixtureContext(
-        private val preferences: PetPrefsContext = PetPrefsContext(),
-    ) : ContextWrapper(preferences) {
-        private val resources = Mockito.mock(Resources::class.java) { invocation ->
-            if (invocation.method.name == "getString") "Allow this fixture image upload" else null
-        }
-
-        override fun getApplicationContext(): Context = this
-
-        override fun getSharedPreferences(name: String, mode: Int) =
-            preferences.getSharedPreferences(name, mode)
-
-        override fun getResources(): Resources = resources
-    }
-
     private class Fixture(
         val server: MockWebServer,
-        val context: FixtureContext,
+        val context: Context,
         key: String? = "fixture-key",
     ) {
         val sessionId = "vision-group-${UUID.randomUUID()}"
@@ -166,9 +164,18 @@ class VisionGroupDispatchWireTest {
         response: OffloadPermissionManager.Response = OffloadPermissionManager.Response.ALLOW_ONCE,
     ): VisionGroupResolver.VisionResult = coroutineScope {
         val result = async(start = CoroutineStart.UNDISPATCHED) { fixture.describe() }
-        val request = withTimeout(2_000) {
+        val request = withTimeoutOrNull(2_000) {
             OffloadPermissionManager.pendingRequest.first { it?.sessionId == fixture.sessionId }
-        } ?: error("The vision request did not ask for fresh, session-owned approval")
+        } ?: run {
+            val outcome = if (result.isCompleted) {
+                runCatching { result.await().toString() }
+                    .getOrElse { "failed with ${it::class.java.simpleName}" }
+            } else {
+                "still running without publishing approval"
+            }
+            result.cancel()
+            error("The vision request did not ask for fresh, session-owned approval: $outcome")
+        }
         assertEquals("image_generation", request.toolName)
         assertTrue(request.oneTimeOnly)
         assertTrue(request.ownerOnly)

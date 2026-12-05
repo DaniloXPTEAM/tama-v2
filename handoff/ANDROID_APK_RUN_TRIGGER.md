@@ -19,6 +19,15 @@ TAMA Test unit step failed at `VisionGroupDispatchWireTest.kt:52`; the private D
 by the new post-QA gate, and no artifact or Drive write occurred. `gh run view --log-failed` again
 returned EOF, so the exact exception remains unconfirmed; do not treat this APK as a delivery.
 
+A fixture correction was pushed as `adf3f841b35a215d1688231bba47a8a707bacef2`; run
+`47549074403` then passed native builds, APK identity/signature checks and wiring checks, but the
+routing test timed out waiting for the session-owned approval request at
+`VisionGroupDispatchWireTest.kt:170`. Its test log was also inaccessible (`EOF`); no public artifact
+or Drive write occurred. The next fixture edit restores explicit Manual mode, checks the mocked
+bitmap preview, uses an explicit Mockito `Context` answer for preferences and localized strings,
+and adds failure context if the approval flow still does not publish. It is not yet validated. Continue to use only
+private delivery mode; the public one-shot request remains consumed.
+
 ## Previous request result
 
 Request `coder-handoff-2026-11-18-02` ran as `47517363484` on source `c34fb12e25413f32c12e5c601cd46f11d460acb1`.
