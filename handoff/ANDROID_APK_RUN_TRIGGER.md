@@ -10,7 +10,9 @@ The one public-artifact authorization was consumed by run `47528627349` for sour
 `Run parallel routing, key probe and history tests`; logs could not be recovered. This artifact is
 not a verified delivery and must not be used as the final APK. The authorization is consumed: do not
 rerun it or create another public artifact. The exact scope assertion required by the workflow's
-public-artifact gate is intentionally no longer present below.
+public-artifact gate is intentionally no longer present below. A validation-only dispatch was
+attempted with `deliver_to_drive=false`, but GitHub returned HTTP 403 `Resource not accessible by
+integration`; no Actions run, artifact upload, or Drive write started.
 
 ## Previous request result
 
@@ -55,5 +57,15 @@ or secret use. A validation-only `workflow_dispatch` with `deliver_to_drive=fals
 artifact and does not call Drive. It still verifies the selected base, pinned `ish` and `proot`
 submodule commits, and exact checkout identity. Do not rerun the public request or automatically
 retry it.
+
+## Private-only delivery scope
+
+The private channel does not use a GitHub artifact or release. A push marked `[tama-private-apk-delivery]`
+requires the stable Test signer. The workflow now runs the Python/Node wiring checks, TAMA Test unit
+suite and normal-debug isolation suite before invoking the Drive transfer; a failing gate prevents
+upload. The optional Compose instrumentation compile is skipped in delivery mode. On success, the
+Drive script creates a new owner-only folder, verifies permissions, and reads back the file metadata
+including Drive's SHA-256 and size. It does not alter the existing TAMA Drive folder or its sharing.
+No POCO install, data clearing, or product approval is authorized.
 
 Never add a keystore, secret, token, OAuth JSON, or credential to this file, the repository, or public Actions output.

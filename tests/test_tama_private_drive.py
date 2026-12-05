@@ -23,10 +23,11 @@ class Response(BytesIO):
 
 
 class FakeHTTP:
-    def __init__(self, public=False, upload_url=None):
+    def __init__(self, public=False, upload_url=None, metadata_mismatch=False):
         self.requests = []
         self.contents = b""
         self.public = public
+        self.metadata_mismatch = metadata_mismatch
         self.upload_url = upload_url or DELIVERY.UPLOAD + "?upload_id=fixture"
 
     def open(self, request, timeout):
@@ -52,6 +53,21 @@ class FakeHTTP:
             if self.public:
                 permissions.append({"role": "reader", "type": "anyone"})
             return Response({"permissions": permissions})
+        if verb == "GET" and url.startswith(DELIVERY.DRIVE + "/files/new-file?"):
+            return Response(
+                {
+                    "id": "new-file",
+                    "parents": ["new-folder"],
+                    "size": str(len(self.contents)),
+                    "sha256Checksum": (
+                        "0" * 64
+                        if self.metadata_mismatch
+                        else hashlib.sha256(self.contents).hexdigest()
+                    ),
+                    "mimeType": DELIVERY.APK,
+                    "trashed": False,
+                }
+            )
         if verb == "POST" and url.startswith(DELIVERY.UPLOAD + "?"):
             body = json.loads(request.data)
             assert body["parents"] == ["new-folder"]
@@ -88,7 +104,8 @@ class PrivateDrive(unittest.TestCase):
         self.assertEqual(self.apk.read_bytes(), http.contents)
         self.assertEqual(hashlib.sha256(http.contents).hexdigest(), result)
         self.assertEqual(
-            ["POST", "POST", "GET", "POST", "GET", "PUT", "GET"], [r[0] for r in http.requests]
+            ["POST", "POST", "GET", "POST", "GET", "PUT", "GET", "GET"],
+            [r[0] for r in http.requests],
         )
 
     def test_rejects_public_folder_before_upload(self):
@@ -106,6 +123,13 @@ class PrivateDrive(unittest.TestCase):
             self.run_delivery(http)
         self.assertEqual(b"", http.contents)
         self.assertFalse(any(verb == "PUT" for verb, _ in http.requests))
+
+    def test_rejects_drive_readback_hash_mismatch(self):
+        http = FakeHTTP(metadata_mismatch=True)
+        with self.assertRaises(ValueError):
+            self.run_delivery(http)
+        self.assertEqual(self.apk.read_bytes(), http.contents)
+        self.assertTrue(any(url.startswith(DELIVERY.DRIVE + "/files/new-file?") for _, url in http.requests))
 
     def test_real_workflow_separates_private_delivery_and_public_artifact_modes(self):
         text = (ROOT / ".github/workflows/android.yml").read_text()

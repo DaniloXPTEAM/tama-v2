@@ -130,7 +130,22 @@ class Drive:
             or not ID.fullmatch(output.get("id", ""))
         ):
             raise ValueError("Uploaded file metadata did not match")
-        self.require_owner_only(output["id"])
+        file_id = output["id"]
+        self.require_owner_only(file_id)
+        fields = "id,parents,size,sha256Checksum,mimeType,trashed"
+        with self.call(
+            f"{DRIVE}/files/{file_id}?" + urlencode({"fields": fields})
+        ) as response:
+            stored = _object(response)
+        if (
+            stored.get("id") != file_id
+            or stored.get("parents") != [folder_id]
+            or stored.get("size") != str(size)
+            or stored.get("sha256Checksum") != digest
+            or stored.get("mimeType") != APK
+            or stored.get("trashed") is not False
+        ):
+            raise ValueError("Drive read-back metadata did not match the APK")
 
 
 def deliver(drive, path, sha, run):
