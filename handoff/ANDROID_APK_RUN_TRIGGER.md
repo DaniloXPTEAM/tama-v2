@@ -28,8 +28,17 @@ and bitmap fixtures explicit. Run `47551155813` confirmed the approval request i
 failed at line 183: the helper asserted a zero cumulative MockWebServer request count even when a
 test calls it twice on the same server. The next edit snapshots the request count before each
 approval and verifies it stays unchanged until that specific approval; this correction is not yet
-validated. That run skipped public artifact upload and Drive delivery. Continue using private
-delivery mode only; the public one-shot request remains consumed.
+validated. That run skipped public artifact upload and Drive delivery. Run `47552705317` on
+`392252bb3f62696057be4e9ffb2f2c330a11e476` then passed the wiring, routing/key/history, and
+normal-debug isolation gates, but the private Drive step failed. APK identity was
+`sha256=a9804fb32a2548e4c6cbac1d84bd7f758c5b9059ba6857fe4365f4fc9f5d9f80`, signer
+`e59cba96efa4eb219ed5a1903fd68f87aabb6cd27507cd6f88d104e25e0f934f`, size `72910168`; this is
+not a Drive-verified delivery. Log retrieval returned EOF. Searches in connected Drive for the run
+ID and source-hash prefixes found no matching folder or APK. The follow-up hardening adds a safe
+phase and HTTP-status diagnostic while continuing to suppress credentials, response bodies, upload
+URLs, and Drive IDs; a simulated failure test verifies redaction. Recheck Drive before any later
+private attempt. Continue using private delivery mode only; the public one-shot request remains
+consumed.
 
 ## Previous request result
 

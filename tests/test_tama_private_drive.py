@@ -3,10 +3,14 @@
 import hashlib
 import importlib.util
 import json
+import os
 import tempfile
 import unittest
-from io import BytesIO
+from contextlib import redirect_stderr
+from io import BytesIO, StringIO
 from pathlib import Path
+from unittest.mock import patch
+from urllib.error import HTTPError
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
@@ -97,6 +101,54 @@ class PrivateDrive(unittest.TestCase):
             http, dict(client_id="fixture", client_secret="fixture", refresh_token="fixture")
         )
         return DELIVERY.deliver(DELIVERY.Drive(http, token), self.apk, "c" * 40, "1-1")
+
+    def test_failure_diagnostic_names_safe_stage_without_response_or_credentials(self):
+        class FolderDeniedHTTP:
+            def open(self, request, timeout):
+                if request.full_url == DELIVERY.OAUTH:
+                    return Response(
+                        {"scope": DELIVERY.SCOPE, "access_token": "fixture-access-token"}
+                    )
+                raise HTTPError(
+                    request.full_url,
+                    403,
+                    "Bearer fixture-access-token private-detail",
+                    {},
+                    BytesIO(b"private response body"),
+                )
+
+        env = {
+            "TAMA_TEST_DRIVE_OAUTH_JSON": json.dumps(
+                {
+                    "client_id": "fixture-client-secret",
+                    "client_secret": "fixture-client-secret-value",
+                    "refresh_token": "fixture-refresh-secret",
+                }
+            ),
+            "GITHUB_RUN_ID": "100",
+            "GITHUB_RUN_ATTEMPT": "1",
+            "GITHUB_SHA": "c" * 40,
+        }
+        output = StringIO()
+        with (
+            patch.object(DELIVERY, "build_opener", return_value=FolderDeniedHTTP()),
+            patch.dict(os.environ, env),
+            patch.object(DELIVERY.sys, "argv", ["deliver-private-drive.py", str(self.apk)]),
+            redirect_stderr(output),
+        ):
+            self.assertEqual(1, DELIVERY.main())
+
+        report = output.getvalue()
+        self.assertIn("owner-only folder creation", report)
+        self.assertIn("HTTP 403", report)
+        for secret in (
+            "fixture-access-token",
+            "private-detail",
+            "private response body",
+            "fixture-client-secret-value",
+            "fixture-refresh-secret",
+        ):
+            self.assertNotIn(secret, report)
 
     def test_only_creates_in_a_new_verified_owner_only_folder(self):
         http = FakeHTTP()
