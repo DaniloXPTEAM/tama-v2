@@ -34,11 +34,18 @@ normal-debug isolation gates, but the private Drive step failed. APK identity wa
 `sha256=a9804fb32a2548e4c6cbac1d84bd7f758c5b9059ba6857fe4365f4fc9f5d9f80`, signer
 `e59cba96efa4eb219ed5a1903fd68f87aabb6cd27507cd6f88d104e25e0f934f`, size `72910168`; this is
 not a Drive-verified delivery. Log retrieval returned EOF. Searches in connected Drive for the run
-ID and source-hash prefixes found no matching folder or APK. The follow-up hardening adds a safe
-phase and HTTP-status diagnostic while continuing to suppress credentials, response bodies, upload
-URLs, and Drive IDs; a simulated failure test verifies redaction. Recheck Drive before any later
-private attempt. Continue using private delivery mode only; the public one-shot request remains
-consumed.
+ID and source-hash prefixes found no matching folder or APK. Commit
+`9e1608eb853aa362d6f62566b69b186ff4650d67` adds a safe phase and HTTP-status diagnostic
+while suppressing credentials, response bodies, upload URLs, and Drive IDs; a simulated failure
+test verifies redaction. Run `47554326776` then passed wiring, routing/key/history, and normal-debug
+isolation QA. The gated Drive step failed with the safe diagnostic
+`OAuth credential parsing (JSONDecodeError)`, before token refresh or any Drive API call. No folder
+or APK write was attempted, no public artifact was uploaded, and no delivery is confirmed. The built
+APK SHA-256 was `c69289214dd30563cd1c277b1797b81e9d2321df9b42b4f7a05cb68eaf1a23b4`; it is not a
+Drive-verified deliverable. The Actions secret `TAMA_TEST_DRIVE_OAUTH_JSON` must be corrected by a
+repository maintainer to valid raw JSON containing `client_id`, `client_secret`, and `refresh_token`;
+never paste or commit those values. Do not trigger another private delivery until that secret is
+fixed. The public one-shot request remains consumed.
 
 ## Previous request result
 
