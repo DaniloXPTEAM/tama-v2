@@ -107,22 +107,37 @@ class PrivateDrive(unittest.TestCase):
         self.assertEqual(b"", http.contents)
         self.assertFalse(any(verb == "PUT" for verb, _ in http.requests))
 
-    def test_real_workflow_is_manual_for_delivery_and_has_no_public_upload(self):
+    def test_real_workflow_has_gated_private_push_delivery_and_no_public_upload(self):
         text = (ROOT / ".github/workflows/android.yml").read_text()
         self.assertIn('"arena/a4704b56-tama-v2"', text)
+        self.assertIn('"arena/cfeb18b9-tama-v2"', text)
         self.assertIn("workflow_dispatch:", text)
         self.assertIn("github.ref == 'refs/heads/main'", text)
+        self.assertIn("[tama-private-apk-delivery]", text)
+        self.assertIn("handoff/ANDROID_APK_RUN_TRIGGER.md", text)
+        self.assertIn("github.repository == 'DaniloXPTEAM/tama-v2'", text)
+        self.assertIn("github.run_attempt == '1'", text)
         self.assertEqual(
-            2,
-            text.count(
-                "if: ${{ github.event_name == 'workflow_dispatch' && inputs.deliver_to_drive }}"
-            ),
+            2, text.count("if: ${{ steps.signer.outputs.private_delivery == 'true' }}")
         )
+        self.assertIn("if: ${{ steps.signer.outputs.private_delivery != 'true' }}", text)
         self.assertLess(
             text.index("Verify separate APK identities"), text.index("Check stable signature")
         )
         self.assertLess(
             text.index("Check stable signature"), text.index("Deliver only to a new restricted")
+        )
+        self.assertLess(
+            text.index("Deliver only to a new restricted"),
+            text.index("Check Android wiring and local SQLite fixture after APK delivery"),
+        )
+        self.assertLess(
+            text.index("Check Android wiring and local SQLite fixture after APK delivery"),
+            text.index("Run parallel routing, key probe and history tests"),
+        )
+        self.assertLess(
+            text.index("Verify APK version and record build identity before QA"),
+            text.index("Check stable signature"),
         )
         self.assertNotIn("upload-artifact", text)
         self.assertNotIn("gh release", text)

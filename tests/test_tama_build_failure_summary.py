@@ -67,8 +67,16 @@ class FailureSummary(unittest.TestCase):
             workflow.index("- name: Run parallel routing, key probe and history tests"),
         )
         self.assertLess(
-            workflow.index("- name: Run normal debug isolation tests"),
+            workflow.index("- name: Verify APK version and record build identity before QA"),
             workflow.index("- name: Deliver only to a new restricted Drive folder"),
+        )
+        self.assertLess(
+            workflow.index("- name: Deliver only to a new restricted Drive folder"),
+            workflow.index("- name: Run parallel routing, key probe and history tests"),
+        )
+        self.assertLess(
+            workflow.index("- name: Deliver only to a new restricted Drive folder"),
+            workflow.index("- name: Run normal debug isolation tests"),
         )
 
     def test_compiler_locations_include_only_checkout_kotlin_file_and_line(self):

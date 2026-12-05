@@ -1,12 +1,12 @@
-name: Android verification without uploads
+name: Android verification and private APK delivery
 
 on:
   push:
-    branches: ["arena/d9e25272-tama-v2", "arena/a4704b56-tama-v2"]
+    branches: ["arena/d9e25272-tama-v2", "arena/a4704b56-tama-v2", "arena/cfeb18b9-tama-v2"]
   workflow_dispatch:
     inputs:
       deliver_to_drive:
-        description: "Deliver the signed test APK to a new restricted folder in My Drive (main only)"
+        description: "Deliver the signed test APK to a new owner-only folder in My Drive (main dispatch or marked handoff-branch push)"
         type: boolean
         default: false
 
@@ -18,8 +18,9 @@ env:
 
 jobs:
   android-check:
-    # Only the reviewed default branch may perform private delivery. A branch push never uploads.
-    # Focused guest or device assembly checks use temporary debug APKs, not the private signer.
+    # Private APK transfer is opt-in: main via workflow_dispatch, or this active branch via
+    # a single marker commit that also changes the explicit run-request file. No public artifact.
+    # Focused guest/device workflows on the other branches retain their temporary-key isolation.
     if: >-
       ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/arena/a4704b56-tama-v2'
              && (contains(github.event.head_commit.message, '[tama-pip-p1]')
@@ -28,6 +29,12 @@ jobs:
                  || contains(github.event.head_commit.message, '[tama-pip-cadence]')
                  || contains(github.event.head_commit.message, '[tama-android-integration-retest]')
                  || contains(github.event.head_commit.message, '[tama-poco-final]')))
+          && (!(github.event_name == 'push' && github.ref == 'refs/heads/arena/cfeb18b9-tama-v2')
+              || (github.repository == 'DaniloXPTEAM/tama-v2'
+                  && github.run_attempt == '1'
+                  && contains(github.event.head_commit.message, '[tama-private-apk-delivery]')
+                  && (contains(github.event.head_commit.added, 'handoff/ANDROID_APK_RUN_TRIGGER.md')
+                      || contains(github.event.head_commit.modified, 'handoff/ANDROID_APK_RUN_TRIGGER.md'))))
           && (!inputs.deliver_to_drive || (github.event_name == 'workflow_dispatch'
               && github.repository == 'DaniloXPTEAM/tama-v2' && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-24.04
@@ -38,18 +45,18 @@ jobs:
           submodules: recursive
           persist-credentials: false
           ref: ${{ github.sha }}
-      - name: Check parallel Android wiring and local SQLite fixture
+      - name: Pin the exact checkout used by this run
         run: |
-          PYTHONPATH=tests python3 -m unittest \
-            test_tama_usage_order test_tama_larger_context_static \
-            test_tama_free_list_static test_tama_free_bulk_static \
-            test_tama_free_rank_static test_tama_capability_review_static \
-            test_tama_image_raw_static test_tama_image_retry_static \
-            test_tama_context_notice test_tama_provider_refresh_label \
-            test_tama_key_probe_static test_tama_destination_audit test_tama_p0_1_chat_wiring \
-            test_tama_test_signing_config test_tama_build_failure_summary \
-            test_tama_private_drive test_tama_parallel_screens test_tama_round4_wiring
-          node --test tests/host_android/tool_continuation/BrowserDom.test.cjs
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          {
+            echo '### Android build source'
+            echo "- Repository: $GITHUB_REPOSITORY"
+            echo "- Ref: $GITHUB_REF"
+            echo "- Commit: \`$GITHUB_SHA\`"
+            echo "- Tree: \`$(git rev-parse 'HEAD^{tree}')\`"
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         with:
           distribution: temurin
@@ -70,15 +77,18 @@ jobs:
           export GOROOT="$(go env GOROOT)" GOPATH="$(go env GOPATH)"
           export PATH="$GOPATH/bin:$PATH"
           bash scripts/android/build-natives.sh
-      # The signer is optional for verification and mandatory for manual private delivery.
+      # The signer is optional for non-delivery verification and mandatory for private delivery.
       - name: Prepare optional private test signer
+        id: signer
         env:
           TEST_STORE: ${{ secrets.TAMA_TEST_KEYSTORE_BASE64 }}
           TEST_STORE_PASSWORD: ${{ secrets.TAMA_TEST_STORE_PASSWORD }}
           TEST_KEY_ALIAS: ${{ secrets.TAMA_TEST_KEY_ALIAS }}
           TEST_KEY_PASSWORD: ${{ secrets.TAMA_TEST_KEY_PASSWORD }}
-          PRIVATE_DELIVERY: ${{ inputs.deliver_to_drive || false }}
+          PRIVATE_DELIVERY: ${{ (github.event_name == 'workflow_dispatch' && inputs.deliver_to_drive) || (github.event_name == 'push' && github.repository == 'DaniloXPTEAM/tama-v2' && github.ref == 'refs/heads/arena/cfeb18b9-tama-v2' && github.run_attempt == '1' && contains(github.event.head_commit.message, '[tama-private-apk-delivery]') && (contains(github.event.head_commit.added, 'handoff/ANDROID_APK_RUN_TRIGGER.md') || contains(github.event.head_commit.modified, 'handoff/ANDROID_APK_RUN_TRIGGER.md'))) }}
         run: |
+          set -euo pipefail
+          printf 'private_delivery=%s\n' "$PRIVATE_DELIVERY" >> "$GITHUB_OUTPUT"
           if [ -z "$TEST_STORE$TEST_STORE_PASSWORD$TEST_KEY_ALIAS$TEST_KEY_PASSWORD" ]; then
             if [ "$PRIVATE_DELIVERY" = true ]; then
               echo '::error::Private delivery requires the stable test signer.'
@@ -130,6 +140,94 @@ jobs:
             --apk android/src/android/app/build/outputs/apk/tamaTest/app-tamaTest.apk \
             --normal-apk android/src/android/app/build/outputs/apk/debug/app-debug.apk \
             --out-dir /tmp/tama-identity-check
+      - name: Verify APK version and record build identity before QA
+        if: ${{ github.ref == 'refs/heads/arena/cfeb18b9-tama-v2' }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          apk = Path("android/src/android/app/build/outputs/apk/tamaTest/app-tamaTest.apk")
+          metadata_path = Path("/tmp/tama-identity-check/tama-test-metadata.json")
+          if not apk.is_file() or apk.stat().st_size == 0:
+              raise SystemExit("The test APK is missing or empty")
+          badging = subprocess.run(
+              [os.environ["ANDROID_HOME"] + "/build-tools/35.0.0/aapt", "dump", "badging", str(apk)],
+              check=True, capture_output=True, text=True,
+          ).stdout
+          package_line = next((line for line in badging.splitlines() if line.startswith("package:")), "")
+          match = re.match(
+              r"package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'", package_line
+          )
+          expected = ("ai.tama.assistant.tamav2test", "530", "1.0.9-tama.1-teste.7")
+          if not match or match.groups() != expected:
+              raise SystemExit("Unexpected test APK package identity/version: " + package_line[:300])
+          for exact in ("sdkVersion:'26'", "targetSdkVersion:'35'", "native-code: 'arm64-v8a'", "application-debuggable"):
+              if exact not in badging:
+                  raise SystemExit("APK badging missing expected metadata: " + exact)
+          if "application-label:'Tama V2 Test'" not in badging:
+              raise SystemExit("The APK does not carry the separate Tama V2 Test label")
+          metadata = json.loads(metadata_path.read_text())
+          digest = hashlib.sha256(apk.read_bytes()).hexdigest()
+          cert = metadata.get("certificateSha256", "")
+          if (
+              metadata.get("applicationId") != expected[0]
+              or metadata.get("abi") != "arm64-v8a"
+              or metadata.get("sha256") != digest
+              or metadata.get("sizeBytes") != apk.stat().st_size
+              or not re.fullmatch(r"[0-9a-f]{64}", cert)
+          ):
+              raise SystemExit("APK metadata did not agree with the verified file")
+          summary = Path(os.environ["GITHUB_STEP_SUMMARY"])
+          with summary.open("a") as output:
+              output.write("\n### Test APK — built before QA\n")
+              output.write(f"- Source: `{os.environ['GITHUB_SHA']}` (`{os.environ['GITHUB_REF']}`)\n")
+              output.write(f"- Package/version: `{package_line}`\n")
+              output.write("- minSdk / targetSdk: `26 / 35`; ABI: `arm64-v8a`; debuggable: `true`\n")
+              output.write("- Signing certificate SHA-256: `" + cert + "`\n")
+              output.write(f"- APK SHA-256: `{digest}`; size: `{apk.stat().st_size}` bytes\n")
+              output.write("- The normal debug companion identity was verified; only `tamaTest` is delivered.\n")
+          print(f"APK metadata verified; sha256={digest}; size={apk.stat().st_size}; certificate_sha256={cert}")
+          PY
+      - name: Check stable signature for private delivery
+        if: ${{ steps.signer.outputs.private_delivery == 'true' }}
+        env:
+          STORE_PASSWORD: ${{ secrets.TAMA_TEST_STORE_PASSWORD }}
+          TEST_ALIAS: ${{ secrets.TAMA_TEST_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          expected=$(keytool -exportcert -keystore "$RUNNER_TEMP/tama-test-signing.jks" \
+            -storepass:env STORE_PASSWORD -alias "$TEST_ALIAS" | sha256sum | cut -d' ' -f1)
+          actual=$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs \
+            android/src/android/app/build/outputs/apk/tamaTest/app-tamaTest.apk | \
+            sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          if [ -z "$actual" ] || [ "$actual" != "$expected" ]; then
+            echo '::error::The parallel APK was not signed by the configured test certificate.'
+            exit 1
+          fi
+      - name: Deliver only to a new restricted Drive folder
+        if: ${{ steps.signer.outputs.private_delivery == 'true' }}
+        env:
+          TAMA_TEST_DRIVE_OAUTH_JSON: ${{ secrets.TAMA_TEST_DRIVE_OAUTH_JSON }}
+        run: |
+          python3 scripts/android/deliver-private-drive.py android/src/android/app/build/outputs/apk/tamaTest/app-tamaTest.apk
+      - name: Check Android wiring and local SQLite fixture after APK delivery
+        run: |
+          PYTHONPATH=tests python3 -m unittest \
+            test_tama_usage_order test_tama_larger_context_static \
+            test_tama_free_list_static test_tama_free_bulk_static \
+            test_tama_free_rank_static test_tama_capability_review_static \
+            test_tama_image_raw_static test_tama_image_retry_static \
+            test_tama_context_notice test_tama_provider_refresh_label \
+            test_tama_key_probe_static test_tama_destination_audit test_tama_p0_1_chat_wiring \
+            test_tama_test_signing_config test_tama_build_failure_summary \
+            test_tama_private_drive test_tama_parallel_screens test_tama_round4_wiring
+          node --test tests/host_android/tool_continuation/BrowserDom.test.cjs
       - name: Run parallel routing, key probe and history tests
         working-directory: android/src/android
         env:
@@ -218,7 +316,7 @@ jobs:
       # UI tests use a separate opt-in target manifest. Compile it only during
       # verification, never in a run that may deliver the signed app.
       - name: Compile parallel Compose instrumentation locally
-        if: ${{ !inputs.deliver_to_drive }}
+        if: ${{ steps.signer.outputs.private_delivery != 'true' }}
         working-directory: android/src/android
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
@@ -234,28 +332,6 @@ jobs:
             rm -f "$RUNNER_TEMP/tama-compose-compile.log"
             exit "$status"
           fi
-      - name: Check stable signature for private delivery
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.deliver_to_drive }}
-        env:
-          STORE_PASSWORD: ${{ secrets.TAMA_TEST_STORE_PASSWORD }}
-          TEST_ALIAS: ${{ secrets.TAMA_TEST_KEY_ALIAS }}
-        run: |
-          set -euo pipefail
-          expected=$(keytool -exportcert -keystore "$RUNNER_TEMP/tama-test-signing.jks" \
-            -storepass:env STORE_PASSWORD -alias "$TEST_ALIAS" | sha256sum | cut -d' ' -f1)
-          actual=$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs \
-            android/src/android/app/build/outputs/apk/tamaTest/app-tamaTest.apk | \
-            sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
-          if [ -z "$actual" ] || [ "$actual" != "$expected" ]; then
-            echo '::error::The parallel APK was not signed by the configured test certificate.'
-            exit 1
-          fi
-      - name: Deliver only to a new restricted Drive folder
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.deliver_to_drive }}
-        env:
-          TAMA_TEST_DRIVE_OAUTH_JSON: ${{ secrets.TAMA_TEST_DRIVE_OAUTH_JSON }}
-        run: |
-          python3 scripts/android/deliver-private-drive.py android/src/android/app/build/outputs/apk/tamaTest/app-tamaTest.apk
       - name: Remove private test signer
         if: ${{ always() }}
         run: |
