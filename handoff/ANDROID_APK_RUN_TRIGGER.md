@@ -23,10 +23,13 @@ A fixture correction was pushed as `adf3f841b35a215d1688231bba47a8a707bacef2`; r
 `47549074403` then passed native builds, APK identity/signature checks and wiring checks, but the
 routing test timed out waiting for the session-owned approval request at
 `VisionGroupDispatchWireTest.kt:170`. Its test log was also inaccessible (`EOF`); no public artifact
-or Drive write occurred. The next fixture edit restores explicit Manual mode, checks the mocked
-bitmap preview, uses an explicit Mockito `Context` answer for preferences and localized strings,
-and adds failure context if the approval flow still does not publish. It is not yet validated. Continue to use only
-private delivery mode; the public one-shot request remains consumed.
+or Drive write occurred. Commit `e7dd9da2af881ad13475f0ec6ae23f7515c0de1e` made the Context, preference
+and bitmap fixtures explicit. Run `47551155813` confirmed the approval request is published but
+failed at line 183: the helper asserted a zero cumulative MockWebServer request count even when a
+test calls it twice on the same server. The next edit snapshots the request count before each
+approval and verifies it stays unchanged until that specific approval; this correction is not yet
+validated. That run skipped public artifact upload and Drive delivery. Continue using private
+delivery mode only; the public one-shot request remains consumed.
 
 ## Previous request result
 

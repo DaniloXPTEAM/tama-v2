@@ -163,6 +163,7 @@ class VisionGroupDispatchWireTest {
         fixture: Fixture,
         response: OffloadPermissionManager.Response = OffloadPermissionManager.Response.ALLOW_ONCE,
     ): VisionGroupResolver.VisionResult = coroutineScope {
+        val requestsBeforeApproval = fixture.server.requestCount
         val result = async(start = CoroutineStart.UNDISPATCHED) { fixture.describe() }
         val request = withTimeoutOrNull(2_000) {
             OffloadPermissionManager.pendingRequest.first { it?.sessionId == fixture.sessionId }
@@ -180,7 +181,7 @@ class VisionGroupDispatchWireTest {
         assertTrue(request.oneTimeOnly)
         assertTrue(request.ownerOnly)
         assertEquals(1, request.referencePreviews.size)
-        assertEquals(0, fixture.server.requestCount)
+        assertEquals(requestsBeforeApproval, fixture.server.requestCount)
         OffloadPermissionManager.respondToRequest(request.requestId, response)
         result.await()
     }
