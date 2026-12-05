@@ -21,13 +21,18 @@ class PrivateTestSigningConfig(unittest.TestCase):
         self.assertIn('required("TAMA_TEST_KEY_ALIAS")', build)
         self.assertIn('required("TAMA_TEST_KEY_PASSWORD")', build)
 
-    def test_workflow_has_private_input_no_upload_and_cleanup(self):
+    def test_workflow_has_explicit_artifact_gate_and_signer_cleanup(self):
         workflow = (ROOT / ".github/workflows/android.yml").read_text()
         self.assertIn("secrets.TAMA_TEST_KEYSTORE_BASE64", workflow)
         self.assertIn("umask 077", workflow)
         self.assertIn("if: ${{ always() }}", workflow)
         self.assertIn('rm -f "$RUNNER_TEMP/tama-test-signing.jks"', workflow)
-        self.assertNotIn("actions/upload-artifact", workflow)
+        self.assertIn("[tama-public-apk-artifact]", workflow)
+        self.assertIn("actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9", workflow)
+        self.assertIn("PUBLIC_ARTIFACT", workflow)
+        self.assertIn("REQUIRE_STABLE_SIGNER", workflow)
+        self.assertIn("retention-days: 7", workflow)
+        self.assertIn("if-no-files-found: error", workflow)
         self.assertNotIn("gh release upload", workflow)
         self.assertIn("No stable test signer configured", workflow)
 

@@ -107,13 +107,14 @@ class PrivateDrive(unittest.TestCase):
         self.assertEqual(b"", http.contents)
         self.assertFalse(any(verb == "PUT" for verb, _ in http.requests))
 
-    def test_real_workflow_has_gated_private_push_delivery_and_no_public_upload(self):
+    def test_real_workflow_separates_private_delivery_and_public_artifact_modes(self):
         text = (ROOT / ".github/workflows/android.yml").read_text()
         self.assertIn('"arena/a4704b56-tama-v2"', text)
         self.assertIn('"arena/cfeb18b9-tama-v2"', text)
         self.assertIn("workflow_dispatch:", text)
         self.assertIn("github.ref == 'refs/heads/main'", text)
         self.assertIn("[tama-private-apk-delivery]", text)
+        self.assertIn("[tama-public-apk-artifact]", text)
         self.assertIn("handoff/ANDROID_APK_RUN_TRIGGER.md", text)
         self.assertIn("github.repository == 'DaniloXPTEAM/tama-v2'", text)
         self.assertIn('fetch-depth: 2', text)
@@ -121,17 +122,39 @@ class PrivateDrive(unittest.TestCase):
         self.assertIn('git diff --name-only "$GITHUB_SHA^" "$GITHUB_SHA" -- handoff/ANDROID_APK_RUN_TRIGGER.md', text)
         self.assertIn('3f6384c70eefd1a370f121d3492a5f21f7767df9', text)
         self.assertIn('4002f4bd3dfc38eb17ab6070d4154b2843eed452', text)
+        self.assertIn("`request_id: coder-handoff-2026-11-18-03`", text)
+        self.assertIn("seven-day retention; repository is public", text)
         self.assertNotIn("github.event.head_commit.added", text)
         self.assertNotIn("github.event.head_commit.modified", text)
         self.assertEqual(
-            2, text.count("if: ${{ steps.signer.outputs.private_delivery == 'true' }}")
+            1, text.count("if: ${{ steps.signer.outputs.private_delivery == 'true' }}")
         )
         self.assertIn("if: ${{ steps.signer.outputs.private_delivery != 'true' }}", text)
+        self.assertIn("if: ${{ steps.signer.outputs.stable_signer_required == 'true' }}", text)
+        self.assertIn("if: ${{ steps.signer.outputs.public_artifact == 'true' }}", text)
+        artifact = text.split(
+            "- name: Upload only the verified Test APK as a public GitHub artifact", 1
+        )[1].split("      - name:", 1)[0]
+        self.assertIn(
+            "uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9", artifact
+        )
+        self.assertIn(
+            "path: android/src/android/app/build/outputs/apk/tamaTest/app-tamaTest.apk", artifact
+        )
+        self.assertIn("retention-days: 7", artifact)
+        self.assertIn("if-no-files-found: error", artifact)
+        self.assertIn("steps.test_apk_artifact.outputs.artifact-url", text)
+        self.assertNotIn("app-debug.apk", artifact)
         self.assertLess(
             text.index("Verify separate APK identities"), text.index("Check stable signature")
         )
+        self.assertLess(text.index("Check stable signature"), text.index("Upload only the verified Test APK"))
         self.assertLess(
-            text.index("Check stable signature"), text.index("Deliver only to a new restricted")
+            text.index("Upload only the verified Test APK"), text.index("Deliver only to a new restricted")
+        )
+        self.assertLess(
+            text.index("Upload only the verified Test APK"),
+            text.index("Check Android wiring and local SQLite fixture after APK delivery"),
         )
         self.assertLess(
             text.index("Deliver only to a new restricted"),
@@ -145,5 +168,4 @@ class PrivateDrive(unittest.TestCase):
             text.index("Verify APK version and record build identity before QA"),
             text.index("Check stable signature"),
         )
-        self.assertNotIn("upload-artifact", text)
         self.assertNotIn("gh release", text)

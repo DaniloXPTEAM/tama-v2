@@ -1,4 +1,4 @@
-name: Android verification and private APK delivery
+name: Android verification and opt-in Test APK delivery
 
 on:
   push:
@@ -18,9 +18,9 @@ env:
 
 jobs:
   android-check:
-    # Private APK transfer is opt-in: main via workflow_dispatch, or this active branch via
-    # a single marker commit that also changes the explicit run-request file. No public artifact.
-    # Focused guest/device workflows on the other branches retain their temporary-key isolation.
+    # Delivery is opt-in: main may send to Drive by workflow_dispatch; this active branch may
+    # use a one-shot private Drive or explicitly approved public-artifact request. The request file
+    # is changed in the triggering commit. Other branches retain their focused QA behavior.
     if: >-
       ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/arena/a4704b56-tama-v2'
              && (contains(github.event.head_commit.message, '[tama-pip-p1]')
@@ -31,7 +31,8 @@ jobs:
                  || contains(github.event.head_commit.message, '[tama-poco-final]')))
           && (!(github.event_name == 'push' && github.ref == 'refs/heads/arena/cfeb18b9-tama-v2')
               || (github.repository == 'DaniloXPTEAM/tama-v2'
-                  && contains(github.event.head_commit.message, '[tama-private-apk-delivery]')))
+                  && (contains(github.event.head_commit.message, '[tama-private-apk-delivery]')
+                      || contains(github.event.head_commit.message, '[tama-public-apk-artifact]'))))
           && (!inputs.deliver_to_drive || (github.event_name == 'workflow_dispatch'
               && github.repository == 'DaniloXPTEAM/tama-v2' && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-24.04
@@ -74,6 +75,16 @@ jobs:
               echo '::error::The request file does not pin the selected base source.'
               exit 1
             fi
+            commit_message=$(git log -1 --format=%B "$GITHUB_SHA")
+            if [[ "$commit_message" == *"[tama-public-apk-artifact]"* ]]; then
+              if ! grep -Fxq -- '`request_id: coder-handoff-2026-11-18-03`' \
+                   handoff/ANDROID_APK_RUN_TRIGGER.md || \
+                 ! grep -Fxq -- '- Public artifact mode: only the Test APK; seven-day retention; repository is public and artifact may be downloaded by anyone with repository access.' \
+                   handoff/ANDROID_APK_RUN_TRIGGER.md; then
+                echo '::error::The public-artifact request ID or scope does not match this workflow.'
+                exit 1
+              fi
+            fi
           fi
           {
             echo '### Android build source'
@@ -102,8 +113,8 @@ jobs:
           export GOROOT="$(go env GOROOT)" GOPATH="$(go env GOPATH)"
           export PATH="$GOPATH/bin:$PATH"
           bash scripts/android/build-natives.sh
-      # The signer is optional for non-delivery verification and mandatory for private delivery.
-      - name: Prepare optional private test signer
+      # The stable signer is optional for generic verification, but required for either delivery mode.
+      - name: Prepare stable test signer when required
         id: signer
         env:
           TEST_STORE: ${{ secrets.TAMA_TEST_KEYSTORE_BASE64 }}
@@ -111,19 +122,23 @@ jobs:
           TEST_KEY_ALIAS: ${{ secrets.TAMA_TEST_KEY_ALIAS }}
           TEST_KEY_PASSWORD: ${{ secrets.TAMA_TEST_KEY_PASSWORD }}
           PRIVATE_DELIVERY: ${{ (github.event_name == 'workflow_dispatch' && inputs.deliver_to_drive) || (github.event_name == 'push' && github.repository == 'DaniloXPTEAM/tama-v2' && github.ref == 'refs/heads/arena/cfeb18b9-tama-v2' && contains(github.event.head_commit.message, '[tama-private-apk-delivery]')) }}
+          PUBLIC_ARTIFACT: ${{ github.event_name == 'push' && github.repository == 'DaniloXPTEAM/tama-v2' && github.ref == 'refs/heads/arena/cfeb18b9-tama-v2' && contains(github.event.head_commit.message, '[tama-public-apk-artifact]') }}
+          REQUIRE_STABLE_SIGNER: ${{ (github.event_name == 'workflow_dispatch' && inputs.deliver_to_drive) || (github.event_name == 'push' && github.repository == 'DaniloXPTEAM/tama-v2' && github.ref == 'refs/heads/arena/cfeb18b9-tama-v2' && (contains(github.event.head_commit.message, '[tama-private-apk-delivery]') || contains(github.event.head_commit.message, '[tama-public-apk-artifact]'))) }}
         run: |
           set -euo pipefail
           printf 'private_delivery=%s\n' "$PRIVATE_DELIVERY" >> "$GITHUB_OUTPUT"
+          printf 'public_artifact=%s\n' "$PUBLIC_ARTIFACT" >> "$GITHUB_OUTPUT"
+          printf 'stable_signer_required=%s\n' "$REQUIRE_STABLE_SIGNER" >> "$GITHUB_OUTPUT"
           if [ -z "$TEST_STORE$TEST_STORE_PASSWORD$TEST_KEY_ALIAS$TEST_KEY_PASSWORD" ]; then
-            if [ "$PRIVATE_DELIVERY" = true ]; then
-              echo '::error::Private delivery requires the stable test signer.'
+            if [ "$REQUIRE_STABLE_SIGNER" = true ]; then
+              echo '::error::This delivery mode requires the stable test signer.'
               exit 1
             fi
             echo '::warning::No stable test signer configured; this build uses a temporary debug key.'
             exit 0
           fi
           if [ -z "$TEST_STORE" ] || [ -z "$TEST_STORE_PASSWORD" ] || [ -z "$TEST_KEY_ALIAS" ] || [ -z "$TEST_KEY_PASSWORD" ]; then
-            echo '::error::Incomplete private test signing settings.'
+            echo '::error::Incomplete stable test signing settings.'
             exit 1
           fi
           umask 077
@@ -219,8 +234,8 @@ jobs:
               output.write("- The normal debug companion identity was verified; only `tamaTest` is delivered.\n")
           print(f"APK metadata verified; sha256={digest}; size={apk.stat().st_size}; certificate_sha256={cert}")
           PY
-      - name: Check stable signature for private delivery
-        if: ${{ steps.signer.outputs.private_delivery == 'true' }}
+      - name: Check stable signature for selected delivery mode
+        if: ${{ steps.signer.outputs.stable_signer_required == 'true' }}
         env:
           STORE_PASSWORD: ${{ secrets.TAMA_TEST_STORE_PASSWORD }}
           TEST_ALIAS: ${{ secrets.TAMA_TEST_KEY_ALIAS }}
@@ -235,6 +250,28 @@ jobs:
             echo '::error::The parallel APK was not signed by the configured test certificate.'
             exit 1
           fi
+      - name: Upload only the verified Test APK as a public GitHub artifact
+        id: test_apk_artifact
+        if: ${{ steps.signer.outputs.public_artifact == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Tama-V2-Test-${{ github.sha }}
+          path: android/src/android/app/build/outputs/apk/tamaTest/app-tamaTest.apk
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - name: Record public Test APK artifact link
+        if: ${{ steps.signer.outputs.public_artifact == 'true' }}
+        env:
+          ARTIFACT_URL: ${{ steps.test_apk_artifact.outputs.artifact-url }}
+        run: |
+          set -euo pipefail
+          test -n "$ARTIFACT_URL"
+          {
+            echo
+            echo '### Public Test APK artifact'
+            echo "- Download (expires after seven days): $ARTIFACT_URL"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Deliver only to a new restricted Drive folder
         if: ${{ steps.signer.outputs.private_delivery == 'true' }}
         env:
