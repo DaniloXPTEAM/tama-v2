@@ -46,14 +46,15 @@ class KeyProbeIntegration(unittest.TestCase):
         self.assertNotIn("Log.", probe)
         self.assertNotIn(".post(", probe)
 
-    def test_generic_ci_compiles_parallel_instrumentation_only_on_no_delivery_runs(self):
+    def test_build_only_ci_compiles_parallel_instrumentation_without_delivery_gate(self):
         workflow = (ROOT / ".github/workflows/android.yml").read_text()
         step = workflow.split("- name: Compile parallel Compose instrumentation locally", 1)[
             1
         ].split("- name:", 1)[0]
-        self.assertIn("if: ${{ steps.signer.outputs.private_delivery != 'true' }}", step)
         self.assertIn("-PtamaTestInstrumentation=true :app:compileTamaTestAndroidTestKotlin", step)
-        self.assertNotIn("secrets.", step)
+        self.assertNotIn("if:", step)
+        self.assertNotIn("secrets.", workflow)
+        self.assertNotIn("steps.signer", workflow)
         for forbidden in ("connectedTamaTestAndroidTest", "adb ", "assemble", "upload-artifact"):
             self.assertNotIn(forbidden, step)
         # Since the original signed .8 smoke, either that separate evaluation
