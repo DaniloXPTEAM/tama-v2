@@ -24,7 +24,7 @@ jobs:
                  || contains(github.event.head_commit.message, '[tama-pip-device-qa]')
                  || contains(github.event.head_commit.message, '[tama-pip-cadence]')
                  || contains(github.event.head_commit.message, '[tama-android-integration-retest]')
-                 || contains(github.event.head_commit.message, '[tama-poco-final]')))) }}
+                 || contains(github.event.head_commit.message, '[tama-poco-final]'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
