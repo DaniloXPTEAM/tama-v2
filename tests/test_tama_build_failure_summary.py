@@ -40,7 +40,7 @@ class FailureSummary(unittest.TestCase):
         ):
             self.assertEqual([category], module.categories(message, 1))
 
-    def test_workflow_builds_without_secrets_or_uploads_and_cleans_logs(self):
+    def test_workflow_keeps_delivery_secrets_out_and_uploads_only_after_qa(self):
         workflow = (SCRIPT.parents[2] / ".github/workflows/android.yml").read_text()
         for step, log in (
             ("Assemble debug-signed Test APK", "tama-assemble.log"),
@@ -78,10 +78,22 @@ class FailureSummary(unittest.TestCase):
             workflow.index("- name: Run parallel routing, key probe and history tests"),
             workflow.index("- name: Run normal debug isolation tests"),
         )
-        self.assertLess(
-            workflow.index("- name: Run normal debug isolation tests"),
-            workflow.index("- name: Compile parallel Compose instrumentation locally"),
+        compose = workflow.index("- name: Compile parallel Compose instrumentation locally")
+        artifact = workflow.index("- name: Upload verified Test APK as a GitHub Actions artifact")
+        cleanup_step = workflow.index("- name: Remove temporary build logs")
+        self.assertLess(workflow.index("- name: Run normal debug isolation tests"), compose)
+        self.assertLess(compose, artifact)
+        self.assertLess(artifact, cleanup_step)
+        artifact_config = workflow[artifact:cleanup_step]
+        self.assertIn("if: ${{ success() }}", artifact_config)
+        self.assertIn("actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9", artifact_config)
+        self.assertIn(
+            "path: android/src/android/app/build/outputs/apk/tamaTest/app-tamaTest.apk",
+            artifact_config,
         )
+        self.assertIn("retention-days: 7", artifact_config)
+        self.assertIn("steps.test_apk_artifact.outputs.artifact-url", workflow)
+        self.assertNotIn("app-debug.apk", artifact_config)
         for forbidden in (
             "TAMA_TEST_DRIVE_OAUTH_JSON",
             "TAMA_TEST_KEYSTORE_BASE64",
@@ -90,7 +102,6 @@ class FailureSummary(unittest.TestCase):
             "TAMA_TEST_KEY_PASSWORD",
             "deliver-private-drive.py",
             "deliver_to_drive",
-            "actions/upload-artifact",
             "steps.signer",
             "tama-private-apk-delivery",
             "tama-public-apk-artifact",

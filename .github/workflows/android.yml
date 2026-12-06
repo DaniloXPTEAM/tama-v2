@@ -13,7 +13,7 @@ env:
 
 jobs:
   android-check:
-    # Build and verify only; credentials and artifact publication are not configured here.
+    # Build and verify without delivery credentials; publish only the Test APK after all QA passes.
     if: >-
       ${{ (github.event_name != 'workflow_dispatch'
              || (github.repository == 'DaniloXPTEAM/tama-v2'
@@ -162,7 +162,7 @@ jobs:
               output.write("- minSdk / targetSdk: `26 / 35`; ABI: `arm64-v8a`; debuggable: `true`\n")
               output.write("- Signing certificate SHA-256: `" + cert + "`\n")
               output.write(f"- APK SHA-256: `{digest}`; size: `{apk.stat().st_size}` bytes\n")
-              output.write("- The normal debug companion identity was verified; only the Test APK is built, with no upload.\n")
+              output.write("- The normal debug companion identity was verified; only the Test APK is eligible for upload after all QA passes.\n")
           print(f"APK metadata verified; sha256={digest}; size={apk.stat().st_size}; certificate_sha256={cert}")
           PY
       - name: Check Android wiring and local SQLite fixture
@@ -257,7 +257,7 @@ jobs:
             --max-workers=1 --console=plain --no-daemon \
             '-Dorg.gradle.jvmargs=-Xmx4608m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8' \
             -Pkotlin.compiler.execution.strategy=in-process -Pkotlin.incremental=false
-      # UI tests use a separate opt-in target manifest; this build-only workflow compiles it.
+      # UI tests use a separate opt-in target manifest; compile it before publishing the Test APK.
       - name: Compile parallel Compose instrumentation locally
         working-directory: android/src/android
         run: |
@@ -274,6 +274,28 @@ jobs:
             rm -f "$RUNNER_TEMP/tama-compose-compile.log"
             exit "$status"
           fi
+      - name: Upload verified Test APK as a GitHub Actions artifact
+        id: test_apk_artifact
+        if: ${{ success() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Tama-V2-Test-${{ github.sha }}
+          path: android/src/android/app/build/outputs/apk/tamaTest/app-tamaTest.apk
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - name: Show Test APK download link
+        if: ${{ success() }}
+        env:
+          ARTIFACT_URL: ${{ steps.test_apk_artifact.outputs.artifact-url }}
+        run: |
+          set -euo pipefail
+          test -n "$ARTIFACT_URL"
+          {
+            echo
+            echo '### Test APK download'
+            echo "- Download the verified Test APK (expires in seven days): $ARTIFACT_URL"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Remove temporary build logs
         if: ${{ always() }}
         run: |

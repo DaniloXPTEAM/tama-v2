@@ -46,7 +46,7 @@ class KeyProbeIntegration(unittest.TestCase):
         self.assertNotIn("Log.", probe)
         self.assertNotIn(".post(", probe)
 
-    def test_build_only_ci_compiles_parallel_instrumentation_without_delivery_gate(self):
+    def test_ci_compiles_parallel_instrumentation_without_delivery_gate(self):
         workflow = (ROOT / ".github/workflows/android.yml").read_text()
         step = workflow.split("- name: Compile parallel Compose instrumentation locally", 1)[
             1

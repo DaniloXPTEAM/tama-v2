@@ -185,7 +185,7 @@ class PrivateDrive(unittest.TestCase):
             any(url.startswith(DELIVERY.DRIVE + "/files/new-file?") for _, url in http.requests)
         )
 
-    def test_android_workflow_is_build_only_and_has_no_secret_or_upload_path(self):
+    def test_android_workflow_publishes_only_the_verified_test_apk_without_secrets(self):
         text = (ROOT / ".github/workflows/android.yml").read_text()
         self.assertIn("workflow_dispatch:", text)
         self.assertIn("3f6384c70eefd1a370f121d3492a5f21f7767df9", text)
@@ -206,20 +206,39 @@ class PrivateDrive(unittest.TestCase):
             "deliver_to_drive",
             "tama-private-apk-delivery",
             "tama-public-apk-artifact",
-            "actions/upload-artifact",
             "secrets.",
         ):
             self.assertNotIn(forbidden, text)
+
+        artifact = text.split(
+            "- name: Upload verified Test APK as a GitHub Actions artifact", 1
+        )[1].split("- name: Show Test APK download link", 1)[0]
+        self.assertIn(
+            "uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+            artifact,
+        )
+        self.assertIn(
+            "path: android/src/android/app/build/outputs/apk/tamaTest/app-tamaTest.apk",
+            artifact,
+        )
+        self.assertIn("retention-days: 7", artifact)
+        self.assertIn("if-no-files-found: error", artifact)
+        self.assertIn("compression-level: 0", artifact)
+        self.assertNotIn("app-debug.apk", artifact)
+        self.assertIn("steps.test_apk_artifact.outputs.artifact-url", text)
+
         build = text.index("Assemble debug-signed Test APK")
         identity = text.index("Verify separate APK identities locally")
         wiring = text.index("Check Android wiring and local SQLite fixture")
         unit = text.index("Run parallel routing, key probe and history tests")
         debug = text.index("Run normal debug isolation tests")
         compose = text.index("Compile parallel Compose instrumentation locally")
+        artifact_index = text.index("Upload verified Test APK as a GitHub Actions artifact")
         cleanup = text.index("Remove temporary build logs")
         self.assertLess(build, identity)
         self.assertLess(identity, wiring)
         self.assertLess(wiring, unit)
         self.assertLess(unit, debug)
         self.assertLess(debug, compose)
-        self.assertLess(compose, cleanup)
+        self.assertLess(compose, artifact_index)
+        self.assertLess(artifact_index, cleanup)
