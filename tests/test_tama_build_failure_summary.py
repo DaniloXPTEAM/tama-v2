@@ -40,10 +40,10 @@ class FailureSummary(unittest.TestCase):
         ):
             self.assertEqual([category], module.categories(message, 1))
 
-    def test_workflow_preserves_failure_and_cleans_log(self):
+    def test_workflow_builds_without_secrets_or_uploads_and_cleans_logs(self):
         workflow = (SCRIPT.parents[2] / ".github/workflows/android.yml").read_text()
         for step, log in (
-            ("Assemble parallel test locally", "tama-assemble.log"),
+            ("Assemble debug-signed Test APK", "tama-assemble.log"),
             ("Run parallel routing, key probe and history tests", "tama-unit-tests.log"),
             ("Compile parallel Compose instrumentation locally", "tama-compose-compile.log"),
         ):
@@ -57,27 +57,46 @@ class FailureSummary(unittest.TestCase):
                 f'rm -f "$RUNNER_TEMP/{log}"',
             ):
                 self.assertIn(part, body)
-            self.assertIn(
-                f'"$RUNNER_TEMP/{log}"', workflow.split("- name: Remove private test signer", 1)[1]
-            )
+            cleanup = workflow.split("- name: Remove temporary build logs", 1)[1]
+            self.assertIn(f'"$RUNNER_TEMP/{log}"', cleanup)
             self.assertNotIn(f'cat "$RUNNER_TEMP/{log}"', workflow)
             self.assertNotIn(f'tee "$RUNNER_TEMP/{log}"', workflow)
+
+        self.assertLess(
+            workflow.index("- name: Assemble debug-signed Test APK"),
+            workflow.index("- name: Verify separate APK identities locally"),
+        )
         self.assertLess(
             workflow.index("- name: Verify separate APK identities locally"),
-            workflow.index("- name: Run parallel routing, key probe and history tests"),
+            workflow.index("- name: Check Android wiring and local SQLite fixture"),
         )
-        delivery = workflow.index("- name: Deliver the fully checked APK to a new restricted Drive folder")
-        self.assertIn("if: ${{ success() && steps.signer.outputs.private_delivery == 'true' }}", workflow)
         self.assertLess(
-            workflow.index("- name: Verify APK version and record build identity before QA"),
-            delivery,
+            workflow.index("- name: Check Android wiring and local SQLite fixture"),
+            workflow.index("- name: Run parallel routing, key probe and history tests"),
         )
         self.assertLess(
             workflow.index("- name: Run parallel routing, key probe and history tests"),
-            delivery,
+            workflow.index("- name: Run normal debug isolation tests"),
         )
-        self.assertLess(workflow.index("- name: Run normal debug isolation tests"), delivery)
-        self.assertLess(workflow.index("- name: Compile parallel Compose instrumentation locally"), delivery)
+        self.assertLess(
+            workflow.index("- name: Run normal debug isolation tests"),
+            workflow.index("- name: Compile parallel Compose instrumentation locally"),
+        )
+        for forbidden in (
+            "TAMA_TEST_DRIVE_OAUTH_JSON",
+            "TAMA_TEST_KEYSTORE_BASE64",
+            "TAMA_TEST_STORE_PASSWORD",
+            "TAMA_TEST_KEY_ALIAS",
+            "TAMA_TEST_KEY_PASSWORD",
+            "deliver-private-drive.py",
+            "deliver_to_drive",
+            "actions/upload-artifact",
+            "steps.signer",
+            "tama-private-apk-delivery",
+            "tama-public-apk-artifact",
+            "secrets.",
+        ):
+            self.assertNotIn(forbidden, workflow)
 
     def test_compiler_locations_include_only_checkout_kotlin_file_and_line(self):
         with tempfile.TemporaryDirectory() as tmp:

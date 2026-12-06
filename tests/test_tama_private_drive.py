@@ -181,76 +181,45 @@ class PrivateDrive(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run_delivery(http)
         self.assertEqual(self.apk.read_bytes(), http.contents)
-        self.assertTrue(any(url.startswith(DELIVERY.DRIVE + "/files/new-file?") for _, url in http.requests))
+        self.assertTrue(
+            any(url.startswith(DELIVERY.DRIVE + "/files/new-file?") for _, url in http.requests)
+        )
 
-    def test_real_workflow_separates_private_delivery_and_public_artifact_modes(self):
+    def test_android_workflow_is_build_only_and_has_no_secret_or_upload_path(self):
         text = (ROOT / ".github/workflows/android.yml").read_text()
-        self.assertIn('"arena/a4704b56-tama-v2"', text)
-        self.assertIn('"arena/cfeb18b9-tama-v2"', text)
         self.assertIn("workflow_dispatch:", text)
-        self.assertIn("github.ref == 'refs/heads/main'", text)
-        self.assertIn("[tama-private-apk-delivery]", text)
-        self.assertIn("[tama-public-apk-artifact]", text)
-        self.assertIn("handoff/ANDROID_APK_RUN_TRIGGER.md", text)
-        self.assertIn("github.repository == 'DaniloXPTEAM/tama-v2'", text)
-        self.assertIn('fetch-depth: 2', text)
-        self.assertIn("if [ \"$GITHUB_RUN_ATTEMPT\" != '1' ]", text)
-        self.assertIn('git diff --name-only "$GITHUB_SHA^" "$GITHUB_SHA" -- handoff/ANDROID_APK_RUN_TRIGGER.md', text)
-        self.assertIn('3f6384c70eefd1a370f121d3492a5f21f7767df9', text)
-        self.assertIn('4002f4bd3dfc38eb17ab6070d4154b2843eed452', text)
-        self.assertIn("`request_id: coder-handoff-2026-11-18-04`", text)
-        self.assertIn("- Selected remote base: `45c3a4f13b7d778ab9ad41280cf64639cffc3f52`", text)
-        self.assertIn("seven-day retention; repository is public", text)
-        trigger = (ROOT / "handoff/ANDROID_APK_RUN_TRIGGER.md").read_text()
-        self.assertIn("authorization is consumed", trigger)
-        self.assertNotIn(
-            "- Public artifact mode: only the Test APK; seven-day retention; repository is public "
-            "and artifact may be downloaded by anyone with repository access.",
-            trigger,
-        )
-        self.assertNotIn("github.event.head_commit.added", text)
-        self.assertNotIn("github.event.head_commit.modified", text)
-        self.assertEqual(
-            1, text.count("if: ${{ success() && steps.signer.outputs.private_delivery == 'true' }}")
-        )
-        self.assertIn("if: ${{ steps.signer.outputs.private_delivery != 'true' }}", text)
-        self.assertIn("if: ${{ steps.signer.outputs.stable_signer_required == 'true' }}", text)
-        self.assertIn("if: ${{ steps.signer.outputs.public_artifact == 'true' }}", text)
-        artifact = text.split(
-            "- name: Upload only the verified Test APK as a public GitHub artifact", 1
-        )[1].split("      - name:", 1)[0]
-        self.assertIn(
-            "uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9", artifact
-        )
-        self.assertIn(
-            "path: android/src/android/app/build/outputs/apk/tamaTest/app-tamaTest.apk", artifact
-        )
-        self.assertIn("retention-days: 7", artifact)
-        self.assertIn("if-no-files-found: error", artifact)
-        self.assertIn("steps.test_apk_artifact.outputs.artifact-url", text)
-        self.assertNotIn("app-debug.apk", artifact)
-        self.assertLess(
-            text.index("Verify separate APK identities"), text.index("Check stable signature")
-        )
-        self.assertLess(text.index("Check stable signature"), text.index("Upload only the verified Test APK"))
-        delivery = text.index("Deliver the fully checked APK to a new restricted Drive folder")
-        self.assertIn("if: ${{ success() && steps.signer.outputs.private_delivery == 'true' }}", text)
-        self.assertLess(text.index("Upload only the verified Test APK"), delivery)
-        self.assertLess(
-            text.index("Upload only the verified Test APK"),
-            text.index("Check Android wiring and local SQLite fixture"),
-        )
+        self.assertIn("3f6384c70eefd1a370f121d3492a5f21f7767df9", text)
+        self.assertIn("4002f4bd3dfc38eb17ab6070d4154b2843eed452", text)
+        self.assertIn("Assemble debug-signed Test APK", text)
+        self.assertIn("Verify separate APK identities locally", text)
+        self.assertIn("Run parallel routing, key probe and history tests", text)
+        self.assertIn("Run normal debug isolation tests", text)
+        self.assertIn("Compile parallel Compose instrumentation locally", text)
+        self.assertIn("Remove temporary build logs", text)
+        for forbidden in (
+            "TAMA_TEST_DRIVE_OAUTH_JSON",
+            "TAMA_TEST_KEYSTORE_BASE64",
+            "TAMA_TEST_STORE_PASSWORD",
+            "TAMA_TEST_KEY_ALIAS",
+            "TAMA_TEST_KEY_PASSWORD",
+            "deliver-private-drive.py",
+            "deliver_to_drive",
+            "tama-private-apk-delivery",
+            "tama-public-apk-artifact",
+            "actions/upload-artifact",
+            "secrets.",
+        ):
+            self.assertNotIn(forbidden, text)
+        build = text.index("Assemble debug-signed Test APK")
+        identity = text.index("Verify separate APK identities locally")
         wiring = text.index("Check Android wiring and local SQLite fixture")
-        junit = text.index("Run parallel routing, key probe and history tests")
+        unit = text.index("Run parallel routing, key probe and history tests")
         debug = text.index("Run normal debug isolation tests")
         compose = text.index("Compile parallel Compose instrumentation locally")
-        self.assertLess(text.index("Upload only the verified Test APK"), wiring)
-        self.assertLess(wiring, junit)
-        self.assertLess(junit, delivery)
-        self.assertLess(debug, delivery)
-        self.assertLess(compose, delivery)
-        self.assertLess(
-            text.index("Verify APK version and record build identity before QA"),
-            text.index("Check stable signature"),
-        )
-        self.assertNotIn("gh release", text)
+        cleanup = text.index("Remove temporary build logs")
+        self.assertLess(build, identity)
+        self.assertLess(identity, wiring)
+        self.assertLess(wiring, unit)
+        self.assertLess(unit, debug)
+        self.assertLess(debug, compose)
+        self.assertLess(compose, cleanup)

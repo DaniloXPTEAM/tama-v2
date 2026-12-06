@@ -1,14 +1,9 @@
-name: Android verification and opt-in Test APK delivery
+name: Android verification and Test APK build
 
 on:
   push:
     branches: ["arena/d9e25272-tama-v2", "arena/a4704b56-tama-v2", "arena/cfeb18b9-tama-v2"]
   workflow_dispatch:
-    inputs:
-      deliver_to_drive:
-        description: "Deliver the signed test APK to a new owner-only folder in My Drive (main dispatch or marked handoff-branch push)"
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -18,29 +13,24 @@ env:
 
 jobs:
   android-check:
-    # Delivery is opt-in: main may send to Drive by workflow_dispatch; this active branch may
-    # use a one-shot private Drive or explicitly approved public-artifact request. The request file
-    # is changed in the triggering commit. Other branches retain their focused QA behavior.
+    # Build and verify only; credentials and artifact publication are not configured here.
     if: >-
-      ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/arena/a4704b56-tama-v2'
+      ${{ (github.event_name != 'workflow_dispatch'
+             || (github.repository == 'DaniloXPTEAM/tama-v2'
+                 && github.ref == 'refs/heads/arena/cfeb18b9-tama-v2'))
+          && !(github.event_name == 'push' && github.ref == 'refs/heads/arena/a4704b56-tama-v2'
              && (contains(github.event.head_commit.message, '[tama-pip-p1]')
                  || contains(github.event.head_commit.message, '[tama-agnes-regression]')
                  || contains(github.event.head_commit.message, '[tama-pip-device-qa]')
                  || contains(github.event.head_commit.message, '[tama-pip-cadence]')
                  || contains(github.event.head_commit.message, '[tama-android-integration-retest]')
-                 || contains(github.event.head_commit.message, '[tama-poco-final]')))
-          && (!(github.event_name == 'push' && github.ref == 'refs/heads/arena/cfeb18b9-tama-v2')
-              || (github.repository == 'DaniloXPTEAM/tama-v2'
-                  && (contains(github.event.head_commit.message, '[tama-private-apk-delivery]')
-                      || contains(github.event.head_commit.message, '[tama-public-apk-artifact]'))))
-          && (!inputs.deliver_to_drive || (github.event_name == 'workflow_dispatch'
-              && github.repository == 'DaniloXPTEAM/tama-v2' && github.ref == 'refs/heads/main')) }}
+                 || contains(github.event.head_commit.message, '[tama-poco-final]')))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 1
           submodules: recursive
           persist-credentials: false
           ref: ${{ github.sha }}
@@ -53,37 +43,12 @@ jobs:
             exit 1
           fi
           if [ "$GITHUB_REF" = 'refs/heads/arena/cfeb18b9-tama-v2' ]; then
-            if [ "$GITHUB_RUN_ATTEMPT" != '1' ]; then
-              echo '::error::This delivery request is one-shot; reruns are disabled.'
-              exit 1
-            fi
             ish=$(git -C android/deps/ish rev-parse HEAD)
             proot=$(git -C android/deps/proot rev-parse HEAD)
             if [ "$ish" != '3f6384c70eefd1a370f121d3492a5f21f7767df9' ] || \
                [ "$proot" != '4002f4bd3dfc38eb17ab6070d4154b2843eed452' ]; then
               echo '::error::The Android submodule commits differ from the pinned source tree.'
               exit 1
-            fi
-            test -f handoff/ANDROID_APK_RUN_TRIGGER.md
-            if ! git diff --name-only "$GITHUB_SHA^" "$GITHUB_SHA" -- handoff/ANDROID_APK_RUN_TRIGGER.md | \
-                 grep -Fxq 'handoff/ANDROID_APK_RUN_TRIGGER.md'; then
-              echo '::error::The one-shot request file was not changed in the triggering commit.'
-              exit 1
-            fi
-            if ! grep -Fxq -- '- Selected remote base: `45c3a4f13b7d778ab9ad41280cf64639cffc3f52`' \
-                 handoff/ANDROID_APK_RUN_TRIGGER.md; then
-              echo '::error::The request file does not pin the selected base source.'
-              exit 1
-            fi
-            commit_message=$(git log -1 --format=%B "$GITHUB_SHA")
-            if [[ "$commit_message" == *"[tama-public-apk-artifact]"* ]]; then
-              if ! grep -Fxq -- '`request_id: coder-handoff-2026-11-18-04`' \
-                   handoff/ANDROID_APK_RUN_TRIGGER.md || \
-                 ! grep -Fxq -- '- Public artifact mode: only the Test APK; seven-day retention; repository is public and artifact may be downloaded by anyone with repository access.' \
-                   handoff/ANDROID_APK_RUN_TRIGGER.md; then
-                echo '::error::The public-artifact request ID or scope does not match this workflow.'
-                exit 1
-              fi
             fi
           fi
           {
@@ -113,45 +78,11 @@ jobs:
           export GOROOT="$(go env GOROOT)" GOPATH="$(go env GOPATH)"
           export PATH="$GOPATH/bin:$PATH"
           bash scripts/android/build-natives.sh
-      # The stable signer is optional for generic verification, but required for either delivery mode.
-      - name: Prepare stable test signer when required
-        id: signer
-        env:
-          TEST_STORE: ${{ secrets.TAMA_TEST_KEYSTORE_BASE64 }}
-          TEST_STORE_PASSWORD: ${{ secrets.TAMA_TEST_STORE_PASSWORD }}
-          TEST_KEY_ALIAS: ${{ secrets.TAMA_TEST_KEY_ALIAS }}
-          TEST_KEY_PASSWORD: ${{ secrets.TAMA_TEST_KEY_PASSWORD }}
-          PRIVATE_DELIVERY: ${{ (github.event_name == 'workflow_dispatch' && inputs.deliver_to_drive) || (github.event_name == 'push' && github.repository == 'DaniloXPTEAM/tama-v2' && github.ref == 'refs/heads/arena/cfeb18b9-tama-v2' && contains(github.event.head_commit.message, '[tama-private-apk-delivery]')) }}
-          PUBLIC_ARTIFACT: ${{ github.event_name == 'push' && github.repository == 'DaniloXPTEAM/tama-v2' && github.ref == 'refs/heads/arena/cfeb18b9-tama-v2' && contains(github.event.head_commit.message, '[tama-public-apk-artifact]') }}
-          REQUIRE_STABLE_SIGNER: ${{ (github.event_name == 'workflow_dispatch' && inputs.deliver_to_drive) || (github.event_name == 'push' && github.repository == 'DaniloXPTEAM/tama-v2' && github.ref == 'refs/heads/arena/cfeb18b9-tama-v2' && (contains(github.event.head_commit.message, '[tama-private-apk-delivery]') || contains(github.event.head_commit.message, '[tama-public-apk-artifact]'))) }}
-        run: |
-          set -euo pipefail
-          printf 'private_delivery=%s\n' "$PRIVATE_DELIVERY" >> "$GITHUB_OUTPUT"
-          printf 'public_artifact=%s\n' "$PUBLIC_ARTIFACT" >> "$GITHUB_OUTPUT"
-          printf 'stable_signer_required=%s\n' "$REQUIRE_STABLE_SIGNER" >> "$GITHUB_OUTPUT"
-          if [ -z "$TEST_STORE$TEST_STORE_PASSWORD$TEST_KEY_ALIAS$TEST_KEY_PASSWORD" ]; then
-            if [ "$REQUIRE_STABLE_SIGNER" = true ]; then
-              echo '::error::This delivery mode requires the stable test signer.'
-              exit 1
-            fi
-            echo '::warning::No stable test signer configured; this build uses a temporary debug key.'
-            exit 0
-          fi
-          if [ -z "$TEST_STORE" ] || [ -z "$TEST_STORE_PASSWORD" ] || [ -z "$TEST_KEY_ALIAS" ] || [ -z "$TEST_KEY_PASSWORD" ]; then
-            echo '::error::Incomplete stable test signing settings.'
-            exit 1
-          fi
-          umask 077
-          printf '%s' "$TEST_STORE" | base64 --decode > "$RUNNER_TEMP/tama-test-signing.jks"
+      # The tamaTest variant uses the Android debug signer; no signing secrets are loaded.
       # Separate Gradle processes prevent two variant compilers sharing the same heap.
-      - name: Assemble parallel test locally
+      - name: Assemble debug-signed Test APK
         working-directory: android/src/android
-        env:
-          TAMA_TEST_STORE_PASSWORD: ${{ secrets.TAMA_TEST_STORE_PASSWORD }}
-          TAMA_TEST_KEY_ALIAS: ${{ secrets.TAMA_TEST_KEY_ALIAS }}
-          TAMA_TEST_KEY_PASSWORD: ${{ secrets.TAMA_TEST_KEY_PASSWORD }}
         run: |
-          if [ -f "$RUNNER_TEMP/tama-test-signing.jks" ]; then export TAMA_TEST_KEYSTORE_FILE="$RUNNER_TEMP/tama-test-signing.jks"; fi
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
           # Keep raw Gradle output in the runner; publish only the exit category and source locations.
           umask 077
@@ -231,47 +162,9 @@ jobs:
               output.write("- minSdk / targetSdk: `26 / 35`; ABI: `arm64-v8a`; debuggable: `true`\n")
               output.write("- Signing certificate SHA-256: `" + cert + "`\n")
               output.write(f"- APK SHA-256: `{digest}`; size: `{apk.stat().st_size}` bytes\n")
-              output.write("- The normal debug companion identity was verified; only `tamaTest` is delivered.\n")
+              output.write("- The normal debug companion identity was verified; only the Test APK is built, with no upload.\n")
           print(f"APK metadata verified; sha256={digest}; size={apk.stat().st_size}; certificate_sha256={cert}")
           PY
-      - name: Check stable signature for selected delivery mode
-        if: ${{ steps.signer.outputs.stable_signer_required == 'true' }}
-        env:
-          STORE_PASSWORD: ${{ secrets.TAMA_TEST_STORE_PASSWORD }}
-          TEST_ALIAS: ${{ secrets.TAMA_TEST_KEY_ALIAS }}
-        run: |
-          set -euo pipefail
-          expected=$(keytool -exportcert -keystore "$RUNNER_TEMP/tama-test-signing.jks" \
-            -storepass:env STORE_PASSWORD -alias "$TEST_ALIAS" | sha256sum | cut -d' ' -f1)
-          actual=$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs \
-            android/src/android/app/build/outputs/apk/tamaTest/app-tamaTest.apk | \
-            sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
-          if [ -z "$actual" ] || [ "$actual" != "$expected" ]; then
-            echo '::error::The parallel APK was not signed by the configured test certificate.'
-            exit 1
-          fi
-      - name: Upload only the verified Test APK as a public GitHub artifact
-        id: test_apk_artifact
-        if: ${{ steps.signer.outputs.public_artifact == 'true' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: Tama-V2-Test-${{ github.sha }}
-          path: android/src/android/app/build/outputs/apk/tamaTest/app-tamaTest.apk
-          if-no-files-found: error
-          retention-days: 7
-          compression-level: 0
-      - name: Record public Test APK artifact link
-        if: ${{ steps.signer.outputs.public_artifact == 'true' }}
-        env:
-          ARTIFACT_URL: ${{ steps.test_apk_artifact.outputs.artifact-url }}
-        run: |
-          set -euo pipefail
-          test -n "$ARTIFACT_URL"
-          {
-            echo
-            echo '### Public Test APK artifact'
-            echo "- Download (expires after seven days): $ARTIFACT_URL"
-          } >> "$GITHUB_STEP_SUMMARY"
       - name: Check Android wiring and local SQLite fixture
         run: |
           PYTHONPATH=tests python3 -m unittest \
@@ -282,16 +175,11 @@ jobs:
             test_tama_context_notice test_tama_provider_refresh_label \
             test_tama_key_probe_static test_tama_destination_audit test_tama_p0_1_chat_wiring \
             test_tama_test_signing_config test_tama_build_failure_summary \
-            test_tama_private_drive test_tama_parallel_screens test_tama_round4_wiring
+            test_tama_parallel_screens test_tama_round4_wiring
           node --test tests/host_android/tool_continuation/BrowserDom.test.cjs
       - name: Run parallel routing, key probe and history tests
         working-directory: android/src/android
-        env:
-          TAMA_TEST_STORE_PASSWORD: ${{ secrets.TAMA_TEST_STORE_PASSWORD }}
-          TAMA_TEST_KEY_ALIAS: ${{ secrets.TAMA_TEST_KEY_ALIAS }}
-          TAMA_TEST_KEY_PASSWORD: ${{ secrets.TAMA_TEST_KEY_PASSWORD }}
         run: |
-          if [ -f "$RUNNER_TEMP/tama-test-signing.jks" ]; then export TAMA_TEST_KEYSTORE_FILE="$RUNNER_TEMP/tama-test-signing.jks"; fi
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
           umask 077
           if ./gradlew :app:testTamaTestUnitTest \
@@ -369,10 +257,8 @@ jobs:
             --max-workers=1 --console=plain --no-daemon \
             '-Dorg.gradle.jvmargs=-Xmx4608m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8' \
             -Pkotlin.compiler.execution.strategy=in-process -Pkotlin.incremental=false
-      # UI tests use a separate opt-in target manifest. Compile it only during
-      # verification, never in a run that may deliver the signed app.
+      # UI tests use a separate opt-in target manifest; this build-only workflow compiles it.
       - name: Compile parallel Compose instrumentation locally
-        if: ${{ steps.signer.outputs.private_delivery != 'true' }}
         working-directory: android/src/android
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
@@ -388,14 +274,8 @@ jobs:
             rm -f "$RUNNER_TEMP/tama-compose-compile.log"
             exit "$status"
           fi
-      - name: Deliver the fully checked APK to a new restricted Drive folder
-        if: ${{ success() && steps.signer.outputs.private_delivery == 'true' }}
-        env:
-          TAMA_TEST_DRIVE_OAUTH_JSON: ${{ secrets.TAMA_TEST_DRIVE_OAUTH_JSON }}
-        run: |
-          python3 scripts/android/deliver-private-drive.py android/src/android/app/build/outputs/apk/tamaTest/app-tamaTest.apk
-      - name: Remove private test signer
+      - name: Remove temporary build logs
         if: ${{ always() }}
         run: |
-          rm -f "$RUNNER_TEMP/tama-test-signing.jks" "$RUNNER_TEMP/tama-assemble.log" \
-            "$RUNNER_TEMP/tama-unit-tests.log" "$RUNNER_TEMP/tama-compose-compile.log"
+          rm -f "$RUNNER_TEMP/tama-assemble.log" "$RUNNER_TEMP/tama-unit-tests.log" \
+            "$RUNNER_TEMP/tama-compose-compile.log"
